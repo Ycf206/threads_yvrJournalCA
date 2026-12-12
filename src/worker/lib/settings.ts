@@ -1,10 +1,12 @@
-import { decryptSecret, encryptSecret } from "./crypto";
+import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
+import type { ThinkingLevel } from "../../shared/types";
 import type { WorkerEnv } from "../types";
 
 export interface SettingsMap {
   crawler_enabled: boolean;
   log_retention_days: number;
   gemini_model: string;
+  gemini_thinking_level: ThinkingLevel;
   amazon_marketplace: string;
   amazon_credential_version: string;
   amazon_partner_tag: string;
@@ -13,9 +15,23 @@ export interface SettingsMap {
   threads_token_encrypted: string | null;
   threads_token_refreshed_at: string | null;
   threads_token_expires_at: string | null;
+  threads_env_token_hash: string | null;
   threads_username: string | null;
   amazon_oauth_token_encrypted: string | null;
   amazon_oauth_expires_at: string | null;
+}
+
+const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+];
+
+function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
+  const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
+  return VALID_THINKING_LEVELS.includes(lower) ? lower : fallback;
 }
 
 export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<SettingsMap> {
@@ -31,7 +47,11 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
     log_retention_days: Math.max(1, Math.min(365, Number(raw.get("log_retention_days") ?? "14") || 14)),
-    gemini_model: raw.get("gemini_model") || env.GEMINI_DEFAULT_MODEL || "gemini-2.5-flash",
+    gemini_model: raw.get("gemini_model") || env.GEMINI_DEFAULT_MODEL || "gemini-4-hydrogen",
+    gemini_thinking_level: parseThinkingLevel(
+      raw.get("gemini_thinking_level") || env.GEMINI_DEFAULT_THINKING_LEVEL,
+      "low"
+    ),
     amazon_marketplace: raw.get("amazon_marketplace") || env.AMAZON_MARKETPLACE || "www.amazon.ca",
     amazon_credential_version: raw.get("amazon_credential_version") || env.AMAZON_CREDENTIAL_VERSION || "3.1",
     amazon_partner_tag: raw.get("amazon_partner_tag") || env.AMAZON_PARTNER_TAG || "",
@@ -40,6 +60,7 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
     threads_token_encrypted: raw.get("threads_token_encrypted") ?? null,
     threads_token_refreshed_at: raw.get("threads_token_refreshed_at") ?? null,
     threads_token_expires_at: raw.get("threads_token_expires_at") ?? null,
+    threads_env_token_hash: raw.get("threads_env_token_hash") ?? null,
     threads_username: raw.get("threads_username") ?? null,
     amazon_oauth_token_encrypted: raw.get("amazon_oauth_token_encrypted") ?? null,
     amazon_oauth_expires_at: raw.get("amazon_oauth_expires_at") ?? null,
@@ -88,8 +109,15 @@ export async function getEffectiveThreadsToken(
 }> {
   const settings = await getAllSettings(db, env);
   const masterKey = getMasterEncryptionSecret(env);
+  const envToken = env.THREADS_ACCESS_TOKEN?.trim() || "";
+  const envTokenHash = envToken ? await sha256Hex(envToken) : null;
 
-  if (settings.threads_token_encrypted) {
+  // If the user explicitly rotated THREADS_ACCESS_TOKEN in GitHub/Worker Secrets, adopt the new seed!
+  const envTokenRotated = Boolean(
+    envTokenHash && settings.threads_env_token_hash && envTokenHash !== settings.threads_env_token_hash
+  );
+
+  if (!envTokenRotated && settings.threads_token_encrypted) {
     const decrypted = await decryptSecret(settings.threads_token_encrypted, masterKey);
     if (decrypted) {
       const expiresMs = settings.threads_token_expires_at
@@ -108,12 +136,15 @@ export async function getEffectiveThreadsToken(
     }
   }
 
-  if (env.THREADS_ACCESS_TOKEN) {
+  if (envToken) {
+    if (envTokenHash && envTokenHash !== settings.threads_env_token_hash) {
+      await upsertSetting(db, "threads_env_token_hash", envTokenHash);
+    }
     return {
-      token: env.THREADS_ACCESS_TOKEN,
+      token: envToken,
       source: "env_seed",
-      refreshedAt: settings.threads_token_refreshed_at,
-      expiresAt: settings.threads_token_expires_at,
+      refreshedAt: envTokenRotated ? null : settings.threads_token_refreshed_at,
+      expiresAt: envTokenRotated ? null : settings.threads_token_expires_at,
       username: settings.threads_username,
     };
   }
@@ -144,6 +175,9 @@ export async function saveRefreshedThreadsToken(
     ["threads_token_refreshed_at", refreshedAt],
     ["threads_token_expires_at", expiresAt],
   ];
+  if (env.THREADS_ACCESS_TOKEN?.trim()) {
+    batch.push(["threads_env_token_hash", await sha256Hex(env.THREADS_ACCESS_TOKEN.trim())]);
+  }
   if (username) {
     batch.push(["threads_username", username]);
   }

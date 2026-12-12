@@ -67,9 +67,17 @@ export const LOG_CATEGORY_LABELS: Record<LogCategory, string> = {
   system: "系統設定",
 };
 
-export const LOG_LEVEL_META: Record<LogLevel, { label: string; className: string }> = {
-  info: { label: "資訊", className: "bg-slate-100 text-slate-700" },
-  success: { label: "成功", className: "bg-emerald-50 text-emerald-700" },
-  warn: { label: "警告", className: "bg-amber-50 text-amber-700" },
-  error: { label: "錯誤", className: "bg-rose-50 text-rose-700" },
+export const LOG_LEVEL_META: Record<LogLevel, { label: string; badge: string; className: string }> = {
+  info: { label: "INFO", badge: "INFO", className: "bg-sky-50 text-sky-700 border-sky-200" },
+  success: {
+    label: "SUCCESS",
+    badge: "SUCCESS",
+    className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
+  warn: {
+    label: "WARNING",
+    badge: "WARNING",
+    className: "bg-amber-50 text-amber-800 border-amber-200",
+  },
+  error: { label: "ERROR", badge: "ERROR", className: "bg-rose-50 text-rose-700 border-rose-200" },
 };

@@ -207,6 +207,7 @@ app.get("/api/status", async (c) => {
     crawlerEnabled: settings.crawler_enabled,
     logRetentionDays: settings.log_retention_days,
     geminiModel: settings.gemini_model,
+    geminiThinkingLevel: settings.gemini_thinking_level,
     amazonMarketplace: settings.amazon_marketplace,
     amazonCredentialVersion: settings.amazon_credential_version,
     amazonPartnerTag: settings.amazon_partner_tag,
@@ -244,6 +245,7 @@ app.put("/api/settings", async (c) => {
     crawlerEnabled: boolean;
     logRetentionDays: number;
     geminiModel: string;
+    geminiThinkingLevel: string;
     amazonMarketplace: string;
     amazonCredentialVersion: string;
     amazonPartnerTag: string;
@@ -261,6 +263,12 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.geminiModel === "string" && body.geminiModel.trim()) {
     updates.push(["gemini_model", body.geminiModel.trim()]);
+  }
+  if (
+    typeof body.geminiThinkingLevel === "string" &&
+    ["minimal", "low", "medium", "high", "xhigh"].includes(body.geminiThinkingLevel.toLowerCase())
+  ) {
+    updates.push(["gemini_thinking_level", body.geminiThinkingLevel.toLowerCase()]);
   }
   if (typeof body.amazonMarketplace === "string" && body.amazonMarketplace.trim()) {
     updates.push(["amazon_marketplace", body.amazonMarketplace.trim()]);
@@ -292,12 +300,18 @@ app.post("/api/connections/test/:service", async (c) => {
   const settings = await getAllSettings(c.env.DB, c.env);
 
   if (service === "gemini") {
-    const result = await testGeminiConnection(c.env, settings.gemini_model);
+    const result = await testGeminiConnection(
+      c.env,
+      settings.gemini_model,
+      settings.gemini_thinking_level
+    );
     await writeLog(
       c.env.DB,
       result.ok ? "success" : "error",
       "gemini",
-      result.ok ? `Gemini API (${result.model}) 連線測試成功` : `Gemini API 測試失敗：${result.error}`
+      result.ok
+        ? `Gemini API (${result.model} · thinking: ${result.thinkingLevel}) 連線測試成功`
+        : `Gemini API 測試失敗：${result.error}`
     );
     return c.json(result, result.ok ? 200 : 400);
   }

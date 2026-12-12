@@ -6,7 +6,7 @@ import { type CrawledItemCandidate, fetchAmazonDeals } from "./amazon";
 import { computeDedupeKeys } from "./dedupe";
 
 const USER_AGENT =
-  "Mozilla/5.0 (compatible; YVRJournalBot/1.0; +https://github.com/Ycf206/threads_yvrJournalCA)";
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const MAX_RESPONSE_BYTES = 512 * 1024; // 512 KB cap protects Workers 128MB RAM & 10ms CPU
 
@@ -287,7 +287,12 @@ async function fetchUrlCandidates(
   });
 
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} ${response.statusText}`);
+    if (response.status === 403) {
+      throw new Error(
+        `HTTP 403 Forbidden（目標網站啟用防爬蟲防火牆 WAF 阻擋自動化抓取，建議改用其他開放 RSS 來源）`
+      );
+    }
+    throw new Error(`HTTP ${response.status} ${response.statusText || ""}`.trim());
   }
 
   const bodyText = await readBoundedText(response);

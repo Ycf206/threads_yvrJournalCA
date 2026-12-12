@@ -1,4 +1,10 @@
-import type { Channel, FeedItem, PostStyle } from "../../shared/types";
+import {
+  GEMINI_MODELS,
+  type Channel,
+  type FeedItem,
+  type PostStyle,
+  type ThinkingLevel,
+} from "../../shared/types";
 import { FREE_TIER_LIMITS } from "../../shared/quota";
 import { writeLog } from "../lib/logger";
 import { getAllSettings } from "../lib/settings";
@@ -8,6 +14,19 @@ export interface GeneratedPostResult {
   content: string;
   topicTag: string;
   model: string;
+  thinkingLevel: ThinkingLevel;
+}
+
+export function resolveValidThinkingLevel(
+  modelId: string,
+  requested: ThinkingLevel
+): ThinkingLevel {
+  const modelMeta = GEMINI_MODELS.find((m) => m.id === modelId);
+  if (!modelMeta) return requested;
+  if (modelMeta.supportedThinkingLevels.includes(requested)) {
+    return requested;
+  }
+  return modelMeta.defaultThinkingLevel;
 }
 
 const EMOJI_INSTRUCTIONS: Record<string, string> = {
@@ -39,7 +58,8 @@ export async function generateThreadsPostWithGemini(
   }
 
   const settings = await getAllSettings(db, env);
-  const model = settings.gemini_model || "gemini-2.5-flash";
+  const model = settings.gemini_model || "gemini-4-hydrogen";
+  const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
   const maxLength = Math.min(
     FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 10,
     Math.max(120, params.style.max_length || 450)
@@ -100,8 +120,11 @@ export async function generateThreadsPostWithGemini(
       ],
       generationConfig: {
         temperature: 0.75,
-        maxOutputTokens: 1024,
+        maxOutputTokens: 2048,
         responseMimeType: "application/json",
+        thinkingConfig: {
+          thinkingLevel: thinkingLevel.toUpperCase(),
+        },
       },
     }),
     signal: AbortSignal.timeout(25_000),
@@ -119,13 +142,14 @@ export async function generateThreadsPostWithGemini(
 
   const data = (await response.json()) as {
     candidates?: Array<{
-      content?: { parts?: Array<{ text?: string }> };
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }>;
   };
 
   const rawText =
     data.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? "")
+      ?.filter((p) => !p.thought && p.text)
+      .map((p) => p.text ?? "")
       .join("")
       .trim() ?? "";
 
@@ -162,25 +186,41 @@ export async function generateThreadsPostWithGemini(
     content = `${content.slice(0, FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 1).trim()}…`;
   }
 
-  await writeLog(db, "success", "gemini", `已使用 ${model} 生成「${params.style.name}」帖文`, {
-    itemId: params.item.id,
-    channel: params.channel?.name ?? null,
-    charLength: content.length,
-  });
+  await writeLog(
+    db,
+    "success",
+    "gemini",
+    `已使用 ${model} (thinking: ${thinkingLevel}) 生成「${params.style.name}」帖文`,
+    {
+      itemId: params.item.id,
+      channel: params.channel?.name ?? null,
+      charLength: content.length,
+      thinkingLevel,
+    }
+  );
 
   return {
     content,
     topicTag: sanitizeTopicTag(topicTag || params.channel?.default_topic_tag || ""),
     model,
+    thinkingLevel,
   };
 }
 
 export async function testGeminiConnection(
   env: WorkerEnv,
-  model: string
-): Promise<{ ok: boolean; model: string; reply?: string; error?: string }> {
+  model: string,
+  thinkingLevel: ThinkingLevel = "low"
+): Promise<{
+  ok: boolean;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  reply?: string;
+  error?: string;
+}> {
+  const effectiveLevel = resolveValidThinkingLevel(model, thinkingLevel);
   if (!env.GEMINI_API_KEY) {
-    return { ok: false, model, error: "未設定 GEMINI_API_KEY" };
+    return { ok: false, model, thinkingLevel: effectiveLevel, error: "未設定 GEMINI_API_KEY" };
   }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
@@ -192,18 +232,33 @@ export async function testGeminiConnection(
     },
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: "回覆 OK 即可" }] }],
-      generationConfig: { maxOutputTokens: 16 },
+      generationConfig: {
+        maxOutputTokens: 256,
+        thinkingConfig: {
+          thinkingLevel: effectiveLevel.toUpperCase(),
+        },
+      },
     }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(15_000),
   });
 
   if (!resp.ok) {
-    const err = (await resp.text()).slice(0, 250);
-    return { ok: false, model, error: `HTTP ${resp.status}: ${err}` };
+    const err = (await resp.text()).slice(0, 320);
+    return {
+      ok: false,
+      model,
+      thinkingLevel: effectiveLevel,
+      error: `HTTP ${resp.status}: ${err}`,
+    };
   }
   const data = (await resp.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
   };
-  const reply = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() ?? "OK";
-  return { ok: true, model, reply };
+  const reply =
+    data.candidates?.[0]?.content?.parts
+      ?.filter((p) => !p.thought && p.text)
+      .map((p) => p.text)
+      .join("")
+      .trim() || "OK";
+  return { ok: true, model, thinkingLevel: effectiveLevel, reply };
 }

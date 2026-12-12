@@ -24,6 +24,55 @@ export type PostStatus =
 
 export type EmojiLevel = "none" | "light" | "moderate" | "high";
 
+export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
+
+export interface GeminiModelOption {
+  id: string;
+  label: string;
+  tier: "free" | "paid";
+  defaultThinkingLevel: ThinkingLevel;
+  supportedThinkingLevels: readonly ThinkingLevel[];
+}
+
+export const GEMINI_MODELS: readonly GeminiModelOption[] = [
+  {
+    id: "gemini-4-hydrogen",
+    label: "Gemini 4 Hydrogen（推薦 · 免費額度可用 · 快速高產出）",
+    tier: "free",
+    defaultThinkingLevel: "low",
+    supportedThinkingLevels: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Flash-Lite（免費額度最高 · 超低延遲）",
+    tier: "free",
+    defaultThinkingLevel: "minimal",
+    supportedThinkingLevels: ["minimal", "low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-carbon",
+    label: "Gemini 4 Carbon（高階推理 · 需付費 API 方案）",
+    tier: "paid",
+    defaultThinkingLevel: "medium",
+    supportedThinkingLevels: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-4-neon",
+    label: "Gemini 4 Neon（深度推理 · 需付費 API 方案）",
+    tier: "paid",
+    defaultThinkingLevel: "high",
+    supportedThinkingLevels: ["low", "medium", "high", "xhigh"],
+  },
+];
+
+export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
+  minimal: "Minimal（極速 / 最省 Token）",
+  low: "Low（低思考 · 推薦日常生成）",
+  medium: "Medium（中等推理）",
+  high: "High（深度思考）",
+  xhigh: "XHigh（最高深度推理）",
+};
+
 export type LogLevel = "info" | "success" | "warn" | "error";
 
 export type LogCategory =
@@ -202,6 +251,7 @@ export interface SystemStatus {
   crawlerEnabled: boolean;
   logRetentionDays: number;
   geminiModel: string;
+  geminiThinkingLevel: ThinkingLevel;
   amazonMarketplace: string;
   amazonCredentialVersion: string;
   amazonPartnerTag: string;

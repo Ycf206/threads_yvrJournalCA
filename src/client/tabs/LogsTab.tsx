@@ -16,6 +16,18 @@ import { formatVancouverTime, LOG_CATEGORY_LABELS, LOG_LEVEL_META } from "../uti
 
 const RETENTION_OPTIONS = [3, 7, 14, 30, 90];
 
+const LEVEL_FILTER_PILLS: Array<{
+  value: "" | LogLevel;
+  label: string;
+  activeClass: string;
+}> = [
+  { value: "", label: "ALL（全部）", activeClass: "bg-slate-900 text-white border-slate-900" },
+  { value: "info", label: "INFO", activeClass: "bg-sky-600 text-white border-sky-600" },
+  { value: "success", label: "SUCCESS", activeClass: "bg-emerald-600 text-white border-emerald-600" },
+  { value: "warn", label: "WARNING", activeClass: "bg-amber-500 text-white border-amber-500" },
+  { value: "error", label: "ERROR", activeClass: "bg-rose-600 text-white border-rose-600" },
+];
+
 interface LogsTabProps {
   retentionDays: number;
   onRetentionUpdated: () => Promise<void>;
@@ -29,8 +41,8 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   // Filters
+  const [level, setLevel] = useState<"" | LogLevel>("");
   const [category, setCategory] = useState<string>("");
-  const [level, setLevel] = useState<string>("");
   const [search, setSearch] = useState("");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
@@ -50,8 +62,8 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
     setLoading(true);
     try {
       const res = await api.getLogs({
-        category: category || undefined,
         level: level || undefined,
+        category: category || undefined,
         search: search.trim() || undefined,
         from: fromDate || undefined,
         to: toDate || undefined,
@@ -65,7 +77,7 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
     } finally {
       setLoading(false);
     }
-  }, [category, level, search, fromDate, toDate, offset, notify]);
+  }, [level, category, search, fromDate, toDate, offset, notify]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -129,7 +141,7 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
             <div>
               <h2 className="text-base font-semibold text-slate-900">系統日誌與執行記錄</h2>
               <p className="text-xs text-slate-500">
-                共 {total} 筆記錄 · 追蹤爬蟲抓取、Gemini AI、Threads 發佈/自動續期及免費額度警告
+                共 {total} 筆記錄 · 依日誌 Level（INFO / SUCCESS / WARNING / ERROR）快速篩選與搜尋
               </p>
             </div>
           </div>
@@ -183,42 +195,32 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
           </div>
         </div>
 
-        {/* Category Pills */}
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            onClick={() => {
-              setCategory("");
-              setOffset(0);
-            }}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-              category === ""
-                ? "bg-slate-900 text-white"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            全部分類
-          </button>
-          {(Object.keys(LOG_CATEGORY_LABELS) as LogCategory[]).map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => {
-                setCategory(category === cat ? "" : cat);
-                setOffset(0);
-              }}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                category === cat
-                  ? "bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {LOG_CATEGORY_LABELS[cat]}
-            </button>
-          ))}
+        {/* Primary Log Level Pills (INFO, SUCCESS, WARNING, ERROR) */}
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+          <span className="text-xs font-medium text-slate-500 mr-1">日誌等級 (Level)：</span>
+          {LEVEL_FILTER_PILLS.map((pill) => {
+            const active = level === pill.value;
+            return (
+              <button
+                key={pill.value || "all"}
+                type="button"
+                onClick={() => {
+                  setLevel(active && pill.value !== "" ? "" : pill.value);
+                  setOffset(0);
+                }}
+                className={`rounded-full border px-3.5 py-1 text-xs font-mono font-semibold transition ${
+                  active
+                    ? pill.activeClass
+                    : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                {pill.label}
+              </button>
+            );
+          })}
         </div>
 
-        {/* Search, Severity & Date Range */}
+        {/* Search, Category & Date Range */}
         <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
           <div className="relative sm:col-span-5">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -234,18 +236,19 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
             />
           </div>
           <select
-            value={level}
+            value={category}
             onChange={(e) => {
-              setLevel(e.target.value);
+              setCategory(e.target.value);
               setOffset(0);
             }}
             className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
           >
-            <option value="">全部等級</option>
-            <option value="success">✅ 成功</option>
-            <option value="info">ℹ️ 資訊</option>
-            <option value="warn">⚠️ 警告</option>
-            <option value="error">❌ 錯誤</option>
+            <option value="">全部分類</option>
+            {(Object.keys(LOG_CATEGORY_LABELS) as LogCategory[]).map((cat) => (
+              <option key={cat} value={cat}>
+                {LOG_CATEGORY_LABELS[cat]}
+              </option>
+            ))}
           </select>
           <input
             type="date"
@@ -330,9 +333,9 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
                       {formatVancouverTime(log.created_at)}
                     </span>
                     <span
-                      className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${levelMeta.className}`}
+                      className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${levelMeta.className}`}
                     >
-                      {levelMeta.label}
+                      {levelMeta.badge}
                     </span>
                     <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
                       {catLabel}
