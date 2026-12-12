@@ -1,0 +1,85 @@
+name: Exchange Threads Short-Lived Token (60-Day + Auto-Refresh)
+
+on:
+  workflow_dispatch:
+    inputs:
+      short_lived_token:
+        description: "貼上剛從 Meta User Token Generator 取得的 1 小時短期 Token"
+        required: true
+        type: string
+
+jobs:
+  exchange:
+    name: Exchange for 60-Day Long-Lived Token & Sync to Worker
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Wrangler CLI
+        run: npm ci --ignore-scripts
+
+      - name: Exchange Short-Lived Token for 60-Day Long-Lived Token
+        env:
+          THREADS_APP_SECRET: ${{ secrets.THREADS_APP_SECRET }}
+          SHORT_TOKEN: ${{ inputs.short_lived_token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node << 'EOF'
+          const fs = require("fs");
+          const { execFileSync } = require("child_process");
+
+          (async () => {
+            const appSecret = (process.env.THREADS_APP_SECRET || "").trim();
+            const shortToken = (process.env.SHORT_TOKEN || "").trim();
+            if (!appSecret) throw new Error("GitHub Secret THREADS_APP_SECRET 未設定");
+            if (!shortToken) throw new Error("未提供 short_lived_token");
+
+            console.log(`::add-mask::${shortToken}`);
+
+            const url = `https://graph.threads.net/access_token?grant_type=th_exchange_token&client_secret=${encodeURIComponent(appSecret)}&access_token=${encodeURIComponent(shortToken)}`;
+            const res = await fetch(url);
+            const data = await res.json();
+            if (!res.ok || !data.access_token) {
+              throw new Error(`Meta 換取長效 Token 失敗 (${res.status}): ${JSON.stringify(data)}`);
+            }
+
+            const longToken = data.access_token;
+            const expiresIn = Number(data.expires_in || 5184000);
+            const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+            console.log(`::add-mask::${longToken}`);
+
+            // Verify with /me
+            const meRes = await fetch(`https://graph.threads.net/v1.0/me?fields=id,username&access_token=${encodeURIComponent(longToken)}`);
+            const me = await meRes.json();
+
+            // Upload directly to Cloudflare Worker Secret via wrangler secret put (stdin)
+            execFileSync("npx", ["wrangler", "secret", "put", "THREADS_ACCESS_TOKEN", "--name", "threads-yvr-journal-ca"], {
+              input: longToken,
+              stdio: ["pipe", "inherit", "inherit"],
+              env: process.env,
+            });
+
+            fs.appendFileSync(
+              process.env.GITHUB_STEP_SUMMARY,
+              [
+                "## ✅ Threads 60 天長效憑證已產生並寫入 Cloudflare Worker",
+                "",
+                `- **帳號**：@${me.username || "(unknown)"} (ID: \`${me.id || "-"}\`)`,
+                `- **有效期**：約 ${Math.round(expiresIn / 86400)} 天（至 \`${expiresAt}\`）`,
+                "- **自動續期**：Worker 每日 UTC 09:00 Cron 將於到期前自動呼叫 `refresh_access_token` 續期 60 天並加密存於 D1，無需再手動操作！",
+              ].join("\n") + "\n"
+            );
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF

@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   deploy:
-    name: Build, Migrate D1 & Deploy Worker
+    name: Provision D1, Migrate & Deploy Worker
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -36,17 +36,78 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Inject D1 Database ID (if set in GitHub Secrets)
-        if: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID != '' }}
+      - name: Ensure D1 Database Exists & Resolve CLOUDFLARE_D1_DATABASE_ID
+        id: d1
         env:
-          D1_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          PRESET_D1_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
         run: |
-          node -e '
-            const fs = require("fs");
+          node << 'EOF'
+          const fs = require("fs");
+
+          async function cfApi(path, init = {}) {
+            const res = await fetch(`https://api.cloudflare.com/client/v4${path}`, {
+              ...init,
+              headers: {
+                Authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`,
+                "Content-Type": "application/json",
+                ...(init.headers || {}),
+              },
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+              throw new Error(`Cloudflare API ${path} failed (${res.status}): ${JSON.stringify(data.errors || data)}`);
+            }
+            return data.result;
+          }
+
+          (async () => {
+            const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+            let dbId = (process.env.PRESET_D1_ID || "").trim();
+
+            if (!dbId) {
+              const list = await cfApi(`/accounts/${accountId}/d1/database?name=threads_yvr_db`);
+              const existing = (list || []).find((db) => db.name === "threads_yvr_db");
+              if (existing && existing.uuid) {
+                dbId = existing.uuid;
+                console.log("Found existing D1 database threads_yvr_db:", dbId);
+              } else {
+                const created = await cfApi(`/accounts/${accountId}/d1/database`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    name: "threads_yvr_db",
+                    primary_location_hint: "wnam",
+                  }),
+                });
+                dbId = created.uuid;
+                console.log("Created new D1 database threads_yvr_db (wnam):", dbId);
+              }
+            } else {
+              console.log("Using CLOUDFLARE_D1_DATABASE_ID from GitHub Secret.");
+            }
+
             const cfg = fs.readFileSync("wrangler.jsonc", "utf8");
-            const updated = cfg.replace("REPLACE_WITH_YOUR_D1_DATABASE_ID", process.env.D1_ID);
+            const updated = cfg.replace("REPLACE_WITH_YOUR_D1_DATABASE_ID", dbId);
             fs.writeFileSync("wrangler.jsonc", updated);
-          '
+
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `database_id=${dbId}\n`);
+
+            let workerUrl = "https://threads-yvr-journal-ca.<your-subdomain>.workers.dev";
+            try {
+              const sub = await cfApi(`/accounts/${accountId}/workers/subdomain`);
+              if (sub && sub.subdomain) {
+                workerUrl = `https://threads-yvr-journal-ca.${sub.subdomain}.workers.dev`;
+              }
+            } catch {
+              // Subdomain lookup is optional
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `worker_url=${workerUrl}\n`);
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
 
       - name: Build Client & Worker
         run: npm run build
@@ -57,7 +118,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npx wrangler d1 migrations apply threads_yvr_db --remote
 
-      - name: Deploy Worker
+      - name: Deploy Cloudflare Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -76,25 +137,44 @@ jobs:
           THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
         run: |
-          node -e '
-            const keys = [
-              "GEMINI_API_KEY",
-              "AMAZON_CREDENTIAL_ID",
-              "AMAZON_CREDENTIAL_SECRET",
-              "AMAZON_PARTNER_TAG",
-              "THREADS_ACCESS_TOKEN",
-              "THREADS_APP_SECRET",
-              "THREADS_USER_ID",
-              "ADMIN_PASSWORD"
-            ];
-            const payload = {};
-            for (const k of keys) {
-              if (process.env[k] && process.env[k].trim()) {
-                payload[k] = process.env[k].trim();
-              }
+          node << 'EOF'
+          const fs = require("fs");
+          const keys = [
+            "GEMINI_API_KEY",
+            "AMAZON_CREDENTIAL_ID",
+            "AMAZON_CREDENTIAL_SECRET",
+            "AMAZON_PARTNER_TAG",
+            "THREADS_ACCESS_TOKEN",
+            "THREADS_APP_SECRET",
+            "THREADS_USER_ID",
+            "ADMIN_PASSWORD"
+          ];
+          const payload = {};
+          for (const k of keys) {
+            if (process.env[k] && process.env[k].trim()) {
+              payload[k] = process.env[k].trim();
             }
-            require("fs").writeFileSync("/tmp/worker-secrets.json", JSON.stringify(payload), { mode: 0o600 });
-            console.log("Prepared secrets:", Object.keys(payload).join(", "));
-          '
-          npx wrangler secret bulk /tmp/worker-secrets.json --name threads-yvr-journal-ca
+          }
+          const names = Object.keys(payload);
+          console.log("Secrets ready to sync:", names.join(", ") || "(none)");
+          fs.writeFileSync("/tmp/worker-secrets.json", JSON.stringify(payload), { mode: 0o600 });
+          fs.appendFileSync(process.env.GITHUB_OUTPUT || "/dev/null", `has_secrets=${names.length > 0}\n`);
+          EOF
+          if [ "$(node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync("/tmp/worker-secrets.json","utf8"))).length)')" -gt 0 ]; then
+            npx wrangler secret bulk /tmp/worker-secrets.json --name threads-yvr-journal-ca
+          fi
           rm -f /tmp/worker-secrets.json
+
+      - name: Write Deployment Summary
+        run: |
+          {
+            echo "## ✅ Cloudflare Workers 部署成功"
+            echo ""
+            echo "- **Worker URL**: ${{ steps.d1.outputs.worker_url }}"
+            echo "- **CLOUDFLARE_D1_DATABASE_ID**: \`${{ steps.d1.outputs.database_id }}\`"
+            echo "- **Cron Triggers**: 每 10 分鐘自動爬取（免費額度分批保護） + 每日 UTC 09:00 自動續期 Threads 60 天憑證、同步數據與清理過期日誌"
+            echo ""
+            echo "### 下一步（若尚未設定長效 Threads Token）"
+            echo "1. 可將上方 \`CLOUDFLARE_D1_DATABASE_ID\` 加入 GitHub Secrets（選填，此工作流程也會自動查找）。"
+            echo "2. 打開上方 Worker URL 進入「設定」→ 貼上短期 Token 一鍵換取 60 天長效憑證，或執行 **Exchange Threads Short-Lived Token** Workflow。"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -81,7 +81,9 @@ curl -s "https://graph.threads.net/access_token?grant_type=th_exchange_token&cli
 ```
 其中的 `"access_token"`（有效 60 天）就是 **`THREADS_ACCESS_TOKEN`**！
 
-> **自動續期說明**：只要系統部署完成，每天 UTC 09:00（溫哥華凌晨 1:00/2:00）的 Cron 任務會自動檢查 Token 剩餘天數，當少於 15 天時自動呼叫 `/refresh_access_token` 延長 60 天並以 AES-GCM 加密存於 Cloudflare D1，之後無需再手動更換！
+> **一鍵換取與自動續期說明**：
+> - 若你已於 GitHub Secrets 設定 `THREADS_APP_SECRET`，部署完成後可直接進入網站後台「**設定 → Meta Threads API**」貼上短期 Token 一鍵轉換為 60 天長效憑證（或執行 GitHub Actions 的 **Exchange Threads Short-Lived Token** 工作流程）。
+> - 系統每天 UTC 09:00（溫哥華凌晨 1:00/2:00）的 Cron 任務會自動檢查 Token 剩餘天數，當少於 15 天時自動呼叫 `https://graph.threads.net/refresh_access_token` 延長 60 天並以 AES-GCM 加密存於 Cloudflare D1，之後無需再手動更換！
 
 ### 步驟 5：取得 `THREADS_USER_ID`
 使用剛才拿到的長效 `THREADS_ACCESS_TOKEN` 執行：

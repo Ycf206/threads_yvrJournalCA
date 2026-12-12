@@ -7,7 +7,8 @@ import {
 } from "../lib/settings";
 import type { WorkerEnv } from "../types";
 
-const THREADS_API_BASE = "https://graph.threads.net/v1.0";
+const THREADS_API_ROOT = "https://graph.threads.net";
+const THREADS_API_BASE = `${THREADS_API_ROOT}/v1.0`;
 
 export interface ThreadsProfile {
   id: string;
@@ -24,6 +25,94 @@ export async function getThreadsProfile(accessToken: string): Promise<ThreadsPro
     throw new Error(`Threads /me 查詢失敗 (HTTP ${resp.status}): ${err}`);
   }
   return (await resp.json()) as ThreadsProfile;
+}
+
+/**
+ * Exchanges a 1-hour short-lived Threads User Token for a 60-day long-lived token
+ * using `THREADS_APP_SECRET`, saves it encrypted in D1, and enables auto-refresh.
+ */
+export async function exchangeShortLivedThreadsToken(
+  db: D1Database,
+  env: WorkerEnv,
+  shortLivedToken: string
+): Promise<{
+  accessToken: string;
+  expiresInSeconds: number;
+  expiresAt: string;
+  username: string | null;
+  userId: string | null;
+}> {
+  const appSecret = env.THREADS_APP_SECRET?.trim();
+  if (!appSecret) {
+    throw new Error("尚未設定 THREADS_APP_SECRET，無法執行短期 Token 換取長效憑證。");
+  }
+  const cleanToken = shortLivedToken.trim();
+  if (!cleanToken) {
+    throw new Error("請提供有效的短期 Token。");
+  }
+
+  const exchangeUrl = `${THREADS_API_ROOT}/access_token?grant_type=th_exchange_token&client_secret=${encodeURIComponent(appSecret)}&access_token=${encodeURIComponent(cleanToken)}`;
+  const resp = await fetch(exchangeUrl, { signal: AbortSignal.timeout(15_000) });
+
+  if (!resp.ok) {
+    const errText = (await resp.text()).slice(0, 350);
+    await writeLog(db, "error", "threads", `短期 Token 換取 60 天長效憑證失敗 (HTTP ${resp.status})`, {
+      error: errText,
+    });
+    throw new Error(`換取 60 天長效憑證失敗 (HTTP ${resp.status}): ${errText}`);
+  }
+
+  const data = (await resp.json()) as {
+    access_token?: string;
+    token_type?: string;
+    expires_in?: number;
+  };
+
+  if (!data.access_token) {
+    throw new Error("Threads API 回應缺少 access_token");
+  }
+
+  const expiresInSeconds = Number(data.expires_in ?? 5_184_000); // 60 days
+  let username: string | null = null;
+  let userId: string | null = env.THREADS_USER_ID?.trim() ?? null;
+
+  try {
+    const profile = await getThreadsProfile(data.access_token);
+    username = profile.username ?? null;
+    userId = profile.id ?? userId;
+  } catch {
+    // Non-fatal; token itself is already valid
+  }
+
+  const saved = await saveRefreshedThreadsToken(
+    db,
+    env,
+    data.access_token,
+    expiresInSeconds,
+    username
+  );
+  await upsertSetting(db, "auto_refresh_threads_token", "true");
+
+  await writeLog(
+    db,
+    "success",
+    "threads",
+    `已將短期 Token 成功轉換為 60 天長效憑證並啟用自動續期${username ? ` (@${username})` : ""}`,
+    {
+      username,
+      userId,
+      expiresAt: saved.expiresAt,
+      expiresInDays: Math.round(expiresInSeconds / 86400),
+    }
+  );
+
+  return {
+    accessToken: data.access_token,
+    expiresInSeconds,
+    expiresAt: saved.expiresAt,
+    username,
+    userId,
+  };
 }
 
 export async function refreshThreadsAccessToken(
@@ -47,7 +136,7 @@ export async function refreshThreadsAccessToken(
     const hoursSinceRefresh = (now - lastRefreshedMs) / (1000 * 60 * 60);
     const daysRemaining = (expiresMs - now) / (1000 * 60 * 60 * 24);
 
-    // Threads API requires token to be >= 24 hours old before refresh; auto-refresh when <= 15 days remain
+    // Threads API requires token to be >= 24 hours old before refresh; auto-refresh before 60-day expiry (when <= 15 days remain)
     if (hoursSinceRefresh < 25) {
       return {
         refreshed: false,
@@ -58,13 +147,13 @@ export async function refreshThreadsAccessToken(
     if (daysRemaining > 15) {
       return {
         refreshed: false,
-        reason: `Token 尚餘約 ${Math.floor(daysRemaining)} 天有效，無需立即更新`,
+        reason: `Token 尚餘約 ${Math.floor(daysRemaining)} 天有效，系統將於到期前自動續期 60 天`,
         expiresAt: tokenInfo.expiresAt,
       };
     }
   }
 
-  const refreshUrl = `${THREADS_API_BASE}/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(tokenInfo.token)}`;
+  const refreshUrl = `${THREADS_API_ROOT}/refresh_access_token?grant_type=th_refresh_token&access_token=${encodeURIComponent(tokenInfo.token)}`;
   const resp = await fetch(refreshUrl, { signal: AbortSignal.timeout(12_000) });
 
   if (!resp.ok) {

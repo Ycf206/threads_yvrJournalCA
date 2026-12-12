@@ -45,6 +45,9 @@ export function SettingsTab({
   // Connection Testing & Token Refresh
   const [testingSvc, setTestingSvc] = useState<string | null>(null);
   const [refreshingToken, setRefreshingToken] = useState(false);
+  const [shortTokenInput, setShortTokenInput] = useState("");
+  const [exchangingToken, setExchangingToken] = useState(false);
+  const [exchangedLongToken, setExchangedLongToken] = useState<string | null>(null);
 
   // Style Modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
@@ -124,6 +127,28 @@ export function SettingsTab({
       notify("error", err instanceof Error ? err.message : "刷新 Threads Token 失敗");
     } finally {
       setRefreshingToken(false);
+    }
+  }
+
+  async function handleExchangeShortToken() {
+    if (!shortTokenInput.trim()) {
+      notify("error", "請貼上短期 Token");
+      return;
+    }
+    setExchangingToken(true);
+    try {
+      const res = await api.exchangeShortThreadsToken(shortTokenInput.trim());
+      setExchangedLongToken(res.accessToken);
+      setShortTokenInput("");
+      notify(
+        "success",
+        `已成功換取 60 天長效憑證並加密儲存於 D1（到期：${formatVancouverTime(res.expiresAt)}），系統將自動續期！`
+      );
+      await onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "換取長效憑證失敗");
+    } finally {
+      setExchangingToken(false);
     }
   }
 
@@ -505,6 +530,48 @@ export function SettingsTab({
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshingToken ? "animate-spin" : ""}`} />
                 立即刷新 Token
               </button>
+            </div>
+            <div className="mt-3 border-t border-slate-200 pt-2.5 space-y-2">
+              <label className="block text-[11px] font-medium text-slate-600">
+                短期 Token 一鍵換取 60 天長效憑證（並自動續期）
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="password"
+                  value={shortTokenInput}
+                  onChange={(e) => setShortTokenInput(e.target.value)}
+                  placeholder="貼上 1 小時短期 Token..."
+                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-slate-900 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={exchangingToken || !shortTokenInput.trim()}
+                  onClick={handleExchangeShortToken}
+                  className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {exchangingToken ? "換取中..." : "換取 60 天"}
+                </button>
+              </div>
+              {exchangedLongToken && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-900 space-y-1">
+                  <p className="font-semibold">已自動儲存於 D1！如需備份至 GitHub Secret：</p>
+                  <div className="flex items-center gap-1.5">
+                    <code className="flex-1 truncate rounded bg-white px-1.5 py-0.5 font-mono text-[10px]">
+                      {exchangedLongToken}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(exchangedLongToken);
+                        notify("info", "已複製 60 天長效 Token");
+                      }}
+                      className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-800"
+                    >
+                      複製
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

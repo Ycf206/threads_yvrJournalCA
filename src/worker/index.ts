@@ -39,6 +39,7 @@ import {
 } from "./services/gemini";
 import {
   deletePostFromThreads,
+  exchangeShortLivedThreadsToken,
   getThreadsProfile,
   publishPostToThreads,
   refreshThreadsAccessToken,
@@ -348,6 +349,26 @@ app.post("/api/connections/test/:service", async (c) => {
 app.post("/api/threads/refresh-token", async (c) => {
   try {
     const res = await refreshThreadsAccessToken(c.env.DB, c.env, true);
+    return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+app.post("/api/threads/exchange-short-token", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { shortLivedToken?: string };
+  if (!body.shortLivedToken?.trim()) {
+    return c.json({ ok: false, error: "請輸入短期 Token" }, 400);
+  }
+  try {
+    const res = await exchangeShortLivedThreadsToken(
+      c.env.DB,
+      c.env,
+      body.shortLivedToken.trim()
+    );
     return c.json({ ok: true, ...res });
   } catch (err) {
     return c.json(

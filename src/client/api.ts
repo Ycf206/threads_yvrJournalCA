@@ -73,6 +73,18 @@ export const api = {
       "/api/threads/refresh-token",
       { method: "POST" }
     ),
+  exchangeShortThreadsToken: (shortLivedToken: string) =>
+    request<{
+      ok: boolean;
+      accessToken: string;
+      expiresInSeconds: number;
+      expiresAt: string;
+      username: string | null;
+      userId: string | null;
+    }>("/api/threads/exchange-short-token", {
+      method: "POST",
+      body: JSON.stringify({ shortLivedToken }),
+    }),
 
   // Feed (Tab 1)
   getFeed: (params: {
