@@ -1,0 +1,36 @@
+{
+  "name": "threads-yvr-journal-ca",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Workers + D1 Threads content curation, Gemini AI writer, Amazon Creators API & analytics dashboard for YVR Journal CA",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite build && vite preview",
+    "deploy": "vite build && wrangler deploy",
+    "cf-typegen": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply threads_yvr_db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply threads_yvr_db --remote",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "hono": "^4.7.6",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.3.0",
+    "@tailwindcss/vite": "^4.1.4",
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "tailwindcss": "^4.1.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.3",
+    "wrangler": "^4.14.0"
+  }
+}

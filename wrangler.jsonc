@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "threads-yvr-journal-ca",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-12-12",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist/client",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.05
+    }
+  },
+  "triggers": {
+    "crons": [
+      // Every 10 minutes: crawl due sources within Workers Free Tier subrequest/CPU budgets
+      "*/10 * * * *",
+      // Daily at 09:00 UTC (01:00/02:00 Vancouver): auto-refresh Threads token, prune expired logs, sync insights
+      "0 9 * * *"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "threads_yvr_db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_NAME": "YVR Journal Threads 帖文系統",
+    "TIMEZONE": "America/Vancouver",
+    "GEMINI_DEFAULT_MODEL": "gemini-2.5-flash",
+    "AMAZON_MARKETPLACE": "www.amazon.ca",
+    "AMAZON_CREDENTIAL_VERSION": "3.1"
+  }
+}

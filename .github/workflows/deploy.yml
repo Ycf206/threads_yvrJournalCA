@@ -1,0 +1,100 @@
+name: Deploy to Cloudflare Workers
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: cloudflare-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build, Migrate D1 & Deploy Worker
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck & Unit Tests
+        run: |
+          npm run cf-typegen
+          npm run typecheck
+          npm test
+
+      - name: Inject D1 Database ID (if set in GitHub Secrets)
+        if: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID != '' }}
+        env:
+          D1_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const cfg = fs.readFileSync("wrangler.jsonc", "utf8");
+            const updated = cfg.replace("REPLACE_WITH_YOUR_D1_DATABASE_ID", process.env.D1_ID);
+            fs.writeFileSync("wrangler.jsonc", updated);
+          '
+
+      - name: Build Client & Worker
+        run: npm run build
+
+      - name: Apply D1 Migrations (Remote)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply threads_yvr_db --remote
+
+      - name: Deploy Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy
+
+      - name: Sync Runtime Secrets to Cloudflare Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AMAZON_CREDENTIAL_ID: ${{ secrets.AMAZON_CREDENTIAL_ID }}
+          AMAZON_CREDENTIAL_SECRET: ${{ secrets.AMAZON_CREDENTIAL_SECRET }}
+          AMAZON_PARTNER_TAG: ${{ secrets.AMAZON_PARTNER_TAG }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          THREADS_APP_SECRET: ${{ secrets.THREADS_APP_SECRET }}
+          THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
+          ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+        run: |
+          node -e '
+            const keys = [
+              "GEMINI_API_KEY",
+              "AMAZON_CREDENTIAL_ID",
+              "AMAZON_CREDENTIAL_SECRET",
+              "AMAZON_PARTNER_TAG",
+              "THREADS_ACCESS_TOKEN",
+              "THREADS_APP_SECRET",
+              "THREADS_USER_ID",
+              "ADMIN_PASSWORD"
+            ];
+            const payload = {};
+            for (const k of keys) {
+              if (process.env[k] && process.env[k].trim()) {
+                payload[k] = process.env[k].trim();
+              }
+            }
+            require("fs").writeFileSync("/tmp/worker-secrets.json", JSON.stringify(payload), { mode: 0o600 });
+            console.log("Prepared secrets:", Object.keys(payload).join(", "));
+          '
+          npx wrangler secret bulk /tmp/worker-secrets.json --name threads-yvr-journal-ca
+          rm -f /tmp/worker-secrets.json

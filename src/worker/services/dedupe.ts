@@ -1,0 +1,91 @@
+import { sha256Hex } from "../lib/crypto";
+
+const TRACKING_PARAMS = new Set([
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "fbclid",
+  "gclid",
+  "mc_cid",
+  "mc_eid",
+  "ref",
+  "ref_",
+  "qid",
+  "sr",
+  "sprefix",
+  "crid",
+  "dib",
+  "dib_tag",
+  "keywords",
+  "psc",
+]);
+
+export function normalizeCanonicalUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  try {
+    const parsed = new URL(trimmed);
+    parsed.hash = "";
+    parsed.hostname = parsed.hostname.toLowerCase();
+
+    // Canonicalize Amazon product URLs down to /dp/ASIN so affiliate/tracking variants dedupe cleanly
+    const amazonAsinMatch = parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+    if (parsed.hostname.includes("amazon.") && amazonAsinMatch) {
+      return `https://${parsed.hostname}/dp/${amazonAsinMatch[1].toUpperCase()}`;
+    }
+
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (TRACKING_PARAMS.has(key.toLowerCase()) || key.toLowerCase().startsWith("utm_")) {
+        parsed.searchParams.delete(key);
+      }
+    }
+    parsed.searchParams.sort();
+
+    // Remove trailing slash except root
+    if (parsed.pathname.length > 1 && parsed.pathname.endsWith("/")) {
+      parsed.pathname = parsed.pathname.slice(0, -1);
+    }
+
+    return parsed.toString();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+export function normalizeTitleForFingerprint(title: string): string {
+  return title
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/\[[^\]]*\]/g, " ") // remove bracket tags like [Amazon.ca] if minor variations occur? Actually keep retailer? No, keep core words
+    .replace(/[^\p{L}\p{N}]+/gu, "")
+    .slice(0, 120);
+}
+
+export async function computeDedupeKeys(
+  url: string,
+  title: string,
+  externalId?: string | null
+): Promise<{
+  canonicalUrl: string;
+  dedupeHash: string;
+  titleFingerprint: string;
+}> {
+  const canonicalUrl = normalizeCanonicalUrl(url);
+  const hashSource = externalId && externalId.startsWith("amazon:")
+    ? externalId.toLowerCase()
+    : canonicalUrl;
+
+  const cleanTitle = title
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, "")
+    .slice(0, 140);
+
+  const [dedupeHash, titleFingerprint] = await Promise.all([
+    sha256Hex(hashSource),
+    sha256Hex(cleanTitle || canonicalUrl),
+  ]);
+
+  return { canonicalUrl, dedupeHash, titleFingerprint };
+}

@@ -1,0 +1,18 @@
+# Copy this file to .dev.vars for local development (never commit .dev.vars)
+# For production, set these as Cloudflare Workers Secrets or GitHub Repository Secrets
+
+# Gemini API Key (Google AI Studio)
+GEMINI_API_KEY=
+
+# Amazon Creators API (Amazon Associates)
+AMAZON_CREDENTIAL_ID=
+AMAZON_CREDENTIAL_SECRET=
+AMAZON_PARTNER_TAG=
+
+# Meta Threads API
+THREADS_ACCESS_TOKEN=
+THREADS_APP_SECRET=
+THREADS_USER_ID=
+
+# Optional dashboard protection password (leave empty to bypass login during local dev)
+ADMIN_PASSWORD=

@@ -1,0 +1,12 @@
+// Augmented runtime Env combining generated Cloudflare bindings from `wrangler types`
+// with optional Cloudflare Workers Secrets (never stored in wrangler.jsonc)
+export interface WorkerEnv extends Env {
+  GEMINI_API_KEY?: string;
+  AMAZON_CREDENTIAL_ID?: string;
+  AMAZON_CREDENTIAL_SECRET?: string;
+  AMAZON_PARTNER_TAG?: string;
+  THREADS_ACCESS_TOKEN?: string;
+  THREADS_APP_SECRET?: string;
+  THREADS_USER_ID?: string;
+  ADMIN_PASSWORD?: string;
+}
