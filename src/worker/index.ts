@@ -338,7 +338,8 @@ app.put("/api/settings", async (c) => {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
   }
   if (typeof body.logRetentionDays === "number") {
-    const days = Math.max(1, Math.min(365, Math.floor(body.logRetentionDays)));
+    const raw = Math.floor(body.logRetentionDays);
+    const days = raw <= 1 ? 1 : raw <= 3 ? 3 : 7;
     updates.push(["log_retention_days", String(days)]);
   }
   if (typeof body.feedRetentionDays === "number") {
@@ -608,8 +609,8 @@ app.get("/api/feed", async (c) => {
     c.env.DB.prepare(
       `${selectJoin}
        WHERE ${futureWhereSql}
-       ORDER BY COALESCE(f.event_start_date, substr(f.published_at, 1, 10)) DESC,
-                COALESCE(f.published_at, f.fetched_at) DESC
+       ORDER BY COALESCE(f.event_start_date, substr(f.published_at, 1, 10)) ASC,
+                COALESCE(f.published_at, f.fetched_at) ASC
        LIMIT 100`
     )
       .bind(...futureParams)

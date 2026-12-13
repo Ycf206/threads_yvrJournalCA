@@ -33,7 +33,13 @@ import {
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
 
-const LOG_RETENTION_OPTIONS = [3, 7, 14, 30, 90];
+const LOG_RETENTION_OPTIONS = [1, 3, 7];
+
+function normalizeLogRetention(days: number): number {
+  if (days <= 1) return 1;
+  if (days <= 3) return 3;
+  return 7;
+}
 
 interface SettingsTabProps {
   channels: Channel[];
@@ -67,7 +73,9 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     String(status.maxSourcesPerCron)
   );
   const [feedRetentionDays, setFeedRetentionDays] = useState(status.feedRetentionDays);
-  const [logRetentionDays, setLogRetentionDays] = useState(status.logRetentionDays);
+  const [logRetentionDays, setLogRetentionDays] = useState(() =>
+    normalizeLogRetention(status.logRetentionDays)
+  );
 
   // Subtle auto-save indicator
   const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
@@ -96,7 +104,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     setAutoRefreshToken(status.autoRefreshThreadsToken);
     setMaxSourcesPerCronInput(String(status.maxSourcesPerCron));
     setFeedRetentionDays(status.feedRetentionDays);
-    setLogRetentionDays(status.logRetentionDays);
+    setLogRetentionDays(normalizeLogRetention(status.logRetentionDays));
     setUsePastPosts(status.geminiUsePastPosts);
     setPastPostsLimit(status.geminiPastPostsLimit);
     setDefaultMaxLengthInput(String(status.geminiDefaultMaxLength));
@@ -440,21 +448,21 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
             <h2 className="text-sm font-semibold text-slate-900">Gemini 帖文風格</h2>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-            <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={usePastPosts}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setUsePastPosts(next);
-                  void autoSavePatch({ geminiUsePastPosts: next });
-                }}
-                className="rounded border-slate-300"
-              />
-              自動打包 Threads 過往帖文給 Gemini 參考風格
-            </label>
-            <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch gap-2 text-xs">
+            <div className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+              <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={usePastPosts}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setUsePastPosts(next);
+                    void autoSavePatch({ geminiUsePastPosts: next });
+                  }}
+                  className="rounded border-slate-300"
+                />
+                自動打包 Threads 過往帖文給 Gemini 參考風格
+              </label>
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-500">參考篇數</span>
                 <select
@@ -475,24 +483,25 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
                   ))}
                 </select>
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-500">字數上限</span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  aria-label="字數上限"
-                  value={defaultMaxLengthInput}
-                  onChange={(e) => setDefaultMaxLengthInput(e.target.value.replace(/\D/g, ""))}
-                  onBlur={commitMaxLength}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                  placeholder="450"
-                  className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-center font-mono text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
-                />
-              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center justify-between sm:justify-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+              <span className="font-medium text-slate-600 whitespace-nowrap">字數上限</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="字數上限"
+                value={defaultMaxLengthInput}
+                onChange={(e) => setDefaultMaxLengthInput(e.target.value.replace(/\D/g, ""))}
+                onBlur={commitMaxLength}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="450"
+                className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-center font-mono text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
+              />
             </div>
           </div>
 

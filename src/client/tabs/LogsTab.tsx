@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Eraser,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -16,7 +15,13 @@ import type { LogCategory, LogLevel, SystemLog } from "../../shared/types";
 import { api } from "../api";
 import { formatVancouverTime, LOG_CATEGORY_LABELS, LOG_LEVEL_META } from "../utils";
 
-const RETENTION_OPTIONS = [3, 7, 14, 30, 90];
+const RETENTION_OPTIONS = [1, 3, 7];
+
+function normalizeLogRetention(days: number): number {
+  if (days <= 1) return 1;
+  if (days <= 3) return 3;
+  return 7;
+}
 
 const LEVEL_FILTER_PILLS: Array<{
   value: "" | LogLevel;
@@ -50,12 +55,14 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
   const [offset, setOffset] = useState(0);
   const limit = 50;
 
-  const [selectedRetention, setSelectedRetention] = useState(retentionDays);
+  const [selectedRetention, setSelectedRetention] = useState(() =>
+    normalizeLogRetention(retentionDays)
+  );
   const [savingRetention, setSavingRetention] = useState(false);
   const [pruning, setPruning] = useState(false);
 
   useEffect(() => {
-    setSelectedRetention(retentionDays);
+    setSelectedRetention(normalizeLogRetention(retentionDays));
   }, [retentionDays]);
 
   const loadLogs = useCallback(async () => {
@@ -97,20 +104,6 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
       notify("error", err instanceof Error ? err.message : "更新保存時限失敗");
     } finally {
       setSavingRetention(false);
-    }
-  }
-
-  async function handlePruneNow() {
-    setPruning(true);
-    try {
-      const res = await api.pruneLogs();
-      notify("info", `已清理 ${res.deleted} 筆過期日誌`);
-      setOffset(0);
-      await loadLogs();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "清理失敗");
-    } finally {
-      setPruning(false);
     }
   }
 
@@ -179,17 +172,6 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
                 ))}
               </select>
             </div>
-
-            <button
-              type="button"
-              disabled={pruning}
-              onClick={() => void handlePruneNow()}
-              title="清理過期日誌"
-              aria-label="清理過期日誌"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-            >
-              <Eraser className="h-3.5 w-3.5" />
-            </button>
 
             <button
               type="button"
