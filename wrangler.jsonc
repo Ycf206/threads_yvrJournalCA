@@ -36,6 +36,12 @@
       "migrations_dir": "migrations"
     }
   ],
+  "r2_buckets": [
+    {
+      "binding": "UPLOADS_BUCKET",
+      "bucket_name": "threads-yvr-uploads"
+    }
+  ],
   "vars": {
     "APP_NAME": "YVR Journal Threads 帖文系統",
     "TIMEZONE": "America/Vancouver",

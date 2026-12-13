@@ -348,6 +348,7 @@ export interface SystemStatus {
     threadsAppSecretConfigured: boolean;
     threadsUserIdConfigured: boolean;
     adminPasswordConfigured: boolean;
+    r2UploadsConfigured: boolean;
   };
   threadsToken: {
     source: "d1_refreshed" | "env_seed" | "missing";

@@ -36,12 +36,14 @@ jobs:
           npm run typecheck
           npm test
 
-      - name: Ensure D1 Database Exists & Resolve CLOUDFLARE_D1_DATABASE_ID
+      - name: Ensure D1 Database & Resolve R2 Bucket Binding
         id: d1
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PRESET_D1_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+          PRESET_R2_BUCKET: ${{ secrets.R2_BUCKET_NAME }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
         run: |
           node << 'EOF'
           const fs = require("fs");
@@ -87,11 +89,73 @@ jobs:
               console.log("Using CLOUDFLARE_D1_DATABASE_ID from GitHub Secret.");
             }
 
-            const cfg = fs.readFileSync("wrangler.jsonc", "utf8");
-            const updated = cfg.replace("REPLACE_WITH_YOUR_D1_DATABASE_ID", dbId);
-            fs.writeFileSync("wrangler.jsonc", updated);
+            let r2BucketName = (process.env.PRESET_R2_BUCKET || "").trim();
+            const r2PublicBase = (process.env.R2_PUBLIC_BASE_URL || "").trim();
+
+            if (!r2BucketName && r2PublicBase) {
+              try {
+                const targetHost = new URL(r2PublicBase).hostname.toLowerCase();
+                const listed = await cfApi(`/accounts/${accountId}/r2/buckets`);
+                const buckets = Array.isArray(listed?.buckets) ? listed.buckets : [];
+
+                for (const b of buckets) {
+                  if (!b?.name) continue;
+                  try {
+                    const managed = await cfApi(
+                      `/accounts/${accountId}/r2/buckets/${encodeURIComponent(b.name)}/domains/managed`
+                    );
+                    if (managed?.domain && String(managed.domain).toLowerCase() === targetHost) {
+                      r2BucketName = b.name;
+                      console.log(`Matched R2 bucket "${b.name}" by r2.dev domain ${targetHost}`);
+                      break;
+                    }
+                  } catch {
+                    // Ignore per-bucket managed domain lookup errors
+                  }
+                  try {
+                    const custom = await cfApi(
+                      `/accounts/${accountId}/r2/buckets/${encodeURIComponent(b.name)}/domains/custom`
+                    );
+                    const domains = Array.isArray(custom?.domains) ? custom.domains : [];
+                    if (domains.some((d) => String(d?.domain || "").toLowerCase() === targetHost)) {
+                      r2BucketName = b.name;
+                      console.log(`Matched R2 bucket "${b.name}" by custom domain ${targetHost}`);
+                      break;
+                    }
+                  } catch {
+                    // Ignore per-bucket custom domain lookup errors
+                  }
+                }
+
+                if (!r2BucketName && buckets.some((b) => b?.name === "threads-yvr-uploads")) {
+                  r2BucketName = "threads-yvr-uploads";
+                } else if (!r2BucketName && buckets.length === 1 && buckets[0]?.name) {
+                  r2BucketName = buckets[0].name;
+                  console.log(`Using sole R2 bucket "${r2BucketName}" in account.`);
+                }
+              } catch (err) {
+                console.log(
+                  "Skipping automatic R2 bucket discovery (using default threads-yvr-uploads):",
+                  err instanceof Error ? err.message : String(err)
+                );
+              }
+            }
+
+            r2BucketName = r2BucketName || "threads-yvr-uploads";
+            console.log("Resolved R2 uploads bucket:", r2BucketName);
+
+            let cfg = fs.readFileSync("wrangler.jsonc", "utf8");
+            cfg = cfg.replace("REPLACE_WITH_YOUR_D1_DATABASE_ID", dbId);
+            if (r2BucketName !== "threads-yvr-uploads") {
+              cfg = cfg.replace(
+                '"bucket_name": "threads-yvr-uploads"',
+                `"bucket_name": "${r2BucketName}"`
+              );
+            }
+            fs.writeFileSync("wrangler.jsonc", cfg);
 
             fs.appendFileSync(process.env.GITHUB_OUTPUT, `database_id=${dbId}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `r2_bucket=${r2BucketName}\n`);
 
             let workerUrl = "https://threads-yvr-journal-ca.<your-subdomain>.workers.dev";
             try {
@@ -139,6 +203,7 @@ jobs:
           CF_ACCESS_TEAM_DOMAIN: ${{ secrets.CF_ACCESS_TEAM_DOMAIN }}
           CF_ACCESS_AUD: ${{ secrets.CF_ACCESS_AUD }}
           CF_ACCESS_ALLOWED_EMAIL: ${{ secrets.CF_ACCESS_ALLOWED_EMAIL }}
+          R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
         run: |
           node << 'EOF'
           const fs = require("fs");
@@ -153,7 +218,8 @@ jobs:
             "ADMIN_PASSWORD",
             "CF_ACCESS_TEAM_DOMAIN",
             "CF_ACCESS_AUD",
-            "CF_ACCESS_ALLOWED_EMAIL"
+            "CF_ACCESS_ALLOWED_EMAIL",
+            "R2_PUBLIC_BASE_URL"
           ];
           const payload = {};
           for (const k of keys) {

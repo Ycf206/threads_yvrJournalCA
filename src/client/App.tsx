@@ -383,6 +383,7 @@ export function App() {
           channels={channels}
           defaultTone={status.geminiDefaultTone}
           username={status.threadsToken.username ?? "yvr_journal.ca"}
+          r2UploadsConfigured={status.secrets.r2UploadsConfigured}
           onClose={() => setEditorOpen(false)}
           onPublished={() => {
             void loadBootstrap();

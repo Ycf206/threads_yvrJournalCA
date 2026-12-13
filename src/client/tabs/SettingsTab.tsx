@@ -944,6 +944,11 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
               />
             </div>
           </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-xs">
+            <span className="font-medium text-slate-700">Cloudflare R2 圖片上傳</span>
+            <SecretBadge ok={status.secrets.r2UploadsConfigured} />
+          </div>
         </section>
       </div>
     </div>

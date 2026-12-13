@@ -515,89 +515,149 @@ export function parseEventbriteJsonLd(
   return candidates;
 }
 
-function prettifyEventSlug(slug: string): string {
-  return slug
-    .replace(/-\d{8,}$/, "")
-    .replace(/-/g, " ")
-    .replace(/\btm\b/gi, "")
+const DESTINATION_VANCOUVER_SANITY_API =
+  "https://flus6j8v.apicdn.sanity.io/v2024-02-13/data/query/production";
+
+export function buildDestinationVancouverSanityUrl(maxItems = 20): string {
+  const limit = Math.max(1, Math.min(30, Math.floor(maxItems)));
+  const groq = `*[
+    _type == "event" &&
+    defined(slug.current) &&
+    !defined(postOptions[destination == "ai-concierge-database" && (selected == true || selected == "true")][0]) &&
+    count(postOptions[destination == "vancouver" && (selected == true || selected == "true")]) > 0 &&
+    endDate > now()
+  ] | order(coalesce(nextDate, startDate) asc)[0...${limit}]{
+    _id,
+    title,
+    "slug": slug.current,
+    startDate,
+    endDate,
+    nextDate,
+    description,
+    venue,
+    "address": address.formattedAddress,
+    isFree,
+    categories,
+    "imageUrl": media.image.asset->url
+  }`
     .replace(/\s+/g, " ")
     .trim();
+
+  return `${DESTINATION_VANCOUVER_SANITY_API}?query=${encodeURIComponent(groq)}`;
+}
+
+function formatVancouverEventDate(rawIso: string): string {
+  if (!rawIso) return "";
+  const ms = Date.parse(rawIso);
+  if (!Number.isFinite(ms)) return rawIso.slice(0, 10);
+  return getVancouverDateString(new Date(ms));
+}
+
+function normalizeSanityImageUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.hostname === "cdn.sanity.io") {
+      // Force crisp JPEG (<= 1600px wide) so Meta Threads API accepts WebP or giant source assets
+      parsed.searchParams.set("w", "1600");
+      parsed.searchParams.set("fm", "jpg");
+      parsed.searchParams.set("q", "85");
+      parsed.searchParams.set("fit", "max");
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
 }
 
 export function parseDestinationVancouverEvents(
-  html: string,
-  baseUrl: string,
-  maxItems = 20
+  jsonText: string,
+  maxItems = 20,
+  now: Date = new Date()
 ): CrawledItemCandidate[] {
-  const candidates: CrawledItemCandidate[] = [];
-  const seenUrls = new Set<string>();
-  const nowIso = new Date().toISOString();
-  const excludedSlugs = new Set([
-    "events-calendar",
-    "annual-events",
-    "sporting-events",
-    "legacy-events",
-  ]);
-
-  // 1. Extract rich event links embedded in Next.js RSC Sanity payloads (href + surrounding text)
-  const rscUrlRegex =
-    /https:\/\/www\.destinationvancouver\.com\/events\/([A-Za-z0-9][A-Za-z0-9_-]{4,})/g;
-  let m: RegExpExecArray | null;
-  while ((m = rscUrlRegex.exec(html)) !== null && candidates.length < maxItems) {
-    const url = m[0];
-    const slug = m[1];
-    if (excludedSlugs.has(slug.toLowerCase()) || seenUrls.has(url)) continue;
-    seenUrls.add(url);
-
-    // Look backward up to 600 chars for Sanity text block describing this event
-    const windowBefore = html.slice(Math.max(0, m.index - 650), m.index);
-    const textChunks = [...windowBefore.matchAll(/\\"text\\":\\"([^\\"]{8,220})\\"/g)].map((t) =>
-      t[1].replace(/\\u0026/g, "&").replace(/\\n/g, " ").trim()
-    );
-    const summary = textChunks.slice(-3).join(" ").trim().slice(0, 600);
-    const title = prettifyEventSlug(slug);
-    if (!title || title.length < 4) continue;
-
-    candidates.push({
-      externalId: `dv-event:${slug}`,
-      title: title.slice(0, 260),
-      summary,
-      url,
-      affiliateUrl: null,
-      imageUrl: null,
-      author: "Destination Vancouver",
-      priceText: null,
-      publishedAt: nowIso,
-      metadata: { parser: "destination_vancouver", isUpcomingEvent: true },
-    });
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return [];
   }
 
-  // 2. Fallback to standard anchor links if RSC didn't yield enough
-  if (candidates.length < maxItems) {
-    const anchorRegex = /<a\b[^>]*href=["'](\/events\/([A-Za-z0-9_-]{6,}))["'][^>]*>([\s\S]*?)<\/a>/gi;
-    while ((m = anchorRegex.exec(html)) !== null && candidates.length < maxItems) {
-      const slug = m[2];
-      if (excludedSlugs.has(slug.toLowerCase())) continue;
-      const url = resolveUrl(m[1], baseUrl);
-      if (!url || seenUrls.has(url)) continue;
-      seenUrls.add(url);
+  const rows =
+    parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).result)
+      ? ((parsed as Record<string, unknown>).result as Array<Record<string, unknown>>)
+      : [];
 
-      const text = stripHtmlTags(m[3]).trim() || prettifyEventSlug(slug);
-      if (text.length < 4) continue;
+  const nowIso = now.toISOString();
+  const seenSlugs = new Set<string>();
+  const candidates: CrawledItemCandidate[] = [];
 
-      candidates.push({
-        externalId: `dv-event:${slug}`,
-        title: text.slice(0, 260),
-        summary: "",
-        url,
-        affiliateUrl: null,
-        imageUrl: null,
-        author: "Destination Vancouver",
-        priceText: null,
-        publishedAt: nowIso,
-        metadata: { parser: "destination_vancouver", isUpcomingEvent: true },
-      });
+  for (const row of rows) {
+    if (candidates.length >= maxItems) break;
+    if (!row || typeof row !== "object") continue;
+
+    const slug = String(row.slug ?? "").trim();
+    const title = stripHtmlTags(String(row.title ?? "")).trim();
+    if (!slug || !title || seenSlugs.has(slug)) continue;
+    seenSlugs.add(slug);
+
+    const id = String(row._id ?? slug).trim();
+    const url = `https://www.destinationvancouver.com/events/listings/${encodeURIComponent(slug)}`;
+
+    const startRaw = String(row.nextDate ?? row.startDate ?? "").trim();
+    const endRaw = String(row.endDate ?? "").trim();
+    const startDate = formatVancouverEventDate(startRaw);
+    const endDate = formatVancouverEventDate(endRaw);
+    const dateRange =
+      startDate && endDate && endDate !== startDate
+        ? `${startDate} 至 ${endDate}`
+        : startDate || endDate;
+
+    const venue = stripHtmlTags(String(row.venue ?? "")).trim();
+    const address = stripHtmlTags(String(row.address ?? "")).trim();
+    const isFree = row.isFree === true;
+    const desc = stripHtmlTags(String(row.description ?? "")).trim();
+    const imageUrl = normalizeSanityImageUrl(String(row.imageUrl ?? ""));
+
+    const summaryParts: string[] = [];
+    if (dateRange) summaryParts.push(`活動日期：${dateRange}`);
+    if (venue) {
+      summaryParts.push(
+        address && !address.toLowerCase().startsWith(venue.toLowerCase())
+          ? `地點：${venue}（${address}）`
+          : `地點：${venue}`
+      );
+    } else if (address) {
+      summaryParts.push(`地點：${address}`);
     }
+    if (isFree) summaryParts.push("費用：免費入場");
+    if (desc) summaryParts.push(desc);
+
+    const priceBits: string[] = [];
+    if (isFree) priceBits.push("免費");
+    if (dateRange) priceBits.push(`📅 ${dateRange}`);
+
+    candidates.push({
+      externalId: `dv-event:${id}`,
+      title: title.slice(0, 260),
+      summary: summaryParts.join("\n").slice(0, 600),
+      url,
+      affiliateUrl: null,
+      imageUrl,
+      author: "Destination Vancouver",
+      priceText: priceBits.length > 0 ? priceBits.join(" · ") : null,
+      publishedAt: nowIso,
+      metadata: {
+        parser: "destination_vancouver",
+        isUpcomingEvent: true,
+        startDate,
+        endDate,
+        venue,
+        isFree,
+      },
+    });
   }
 
   return candidates;
@@ -924,15 +984,18 @@ async function fetchUrlCandidates(
   cutoffIso?: string
 ): Promise<CrawledItemCandidate[]> {
   const parser = config.parser;
+  const maxItems = Math.max(1, Math.min(30, Number(config.maxItems ?? 20)));
+  const fetchTargetUrl =
+    parser === "destination_vancouver" ? buildDestinationVancouverSanityUrl(maxItems) : url;
   const isJsonParser =
     parser === "translink_alerts" ||
     parser === "translink_banner" ||
+    parser === "destination_vancouver" ||
     parser === "flipp_flyers" ||
     parser === "tnt_eflyer";
-  const isLargeHtmlParser =
-    parser === "eventbrite_jsonld" || parser === "destination_vancouver";
+  const isLargeHtmlParser = parser === "eventbrite_jsonld";
 
-  const response = await fetch(url, {
+  const response = await fetch(fetchTargetUrl, {
     headers: {
       "User-Agent": USER_AGENT,
       Accept: isJsonParser
@@ -957,7 +1020,6 @@ async function fetchUrlCandidates(
 
   const maxBytes = isLargeHtmlParser ? LARGE_HTML_MAX_RESPONSE_BYTES : DEFAULT_MAX_RESPONSE_BYTES;
   const bodyText = await readBoundedText(response, maxBytes);
-  const maxItems = Math.max(1, Math.min(30, Number(config.maxItems ?? 20)));
 
   if (parser === "translink_alerts") {
     return parseTranslinkAlertsJson(bodyText, maxItems, cutoffIso);
@@ -969,7 +1031,7 @@ async function fetchUrlCandidates(
     return parseEventbriteJsonLd(bodyText, url, maxItems);
   }
   if (parser === "destination_vancouver") {
-    return parseDestinationVancouverEvents(bodyText, url, maxItems);
+    return parseDestinationVancouverEvents(bodyText, maxItems);
   }
   if (parser === "flipp_flyers") {
     return parseFlippFlyersJson(bodyText, maxItems);

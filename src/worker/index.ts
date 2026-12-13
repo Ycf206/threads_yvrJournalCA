@@ -44,6 +44,14 @@ import {
   testGeminiConnection,
 } from "./services/gemini";
 import {
+  deleteManagedR2Image,
+  extractManagedR2KeyFromUrl,
+  isSafeManagedUploadKey,
+  normalizeR2PublicBaseUrl,
+  pruneOrphanedR2Uploads,
+  uploadTempThreadsImage,
+} from "./services/media";
+import {
   deletePostFromThreads,
   exchangeShortLivedThreadsToken,
   fetchThreadsAccountInsightsRange,
@@ -286,6 +294,9 @@ app.get("/api/status", async (c) => {
       threadsAppSecretConfigured: Boolean(c.env.THREADS_APP_SECRET?.trim()),
       threadsUserIdConfigured: Boolean(c.env.THREADS_USER_ID?.trim()),
       adminPasswordConfigured: Boolean(c.env.ADMIN_PASSWORD?.trim()),
+      r2UploadsConfigured: Boolean(
+        c.env.UPLOADS_BUCKET && normalizeR2PublicBaseUrl(c.env.R2_PUBLIC_BASE_URL)
+      ),
     },
     threadsToken: {
       source: tokenInfo.source,
@@ -907,6 +918,54 @@ app.get("/api/posts", async (c) => {
   });
 });
 
+// ========================
+// Temporary Media Upload to R2 (/api/media/*)
+// ========================
+
+app.post("/api/media/upload", async (c) => {
+  try {
+    const form = await c.req.formData();
+    const rawFile = form.get("file");
+    if (!rawFile || typeof rawFile === "string") {
+      return c.json({ error: "請選擇要上傳的圖片檔案" }, 400);
+    }
+
+    const uploaded = await uploadTempThreadsImage(c.env, rawFile);
+    await writeLog(
+      c.env.DB,
+      "info",
+      "threads",
+      `已上傳暫存圖片至 R2（${Math.round(uploaded.sizeBytes / 1024)} KB）`,
+      { key: uploaded.key, contentType: uploaded.contentType, sizeBytes: uploaded.sizeBytes }
+    );
+    return c.json({ ok: true, ...uploaded }, 201);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ ok: false, error: msg }, 400);
+  }
+});
+
+app.post("/api/media/delete", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { key?: string; url?: string };
+  const key =
+    (body.key && isSafeManagedUploadKey(body.key.trim()) ? body.key.trim() : null) ??
+    extractManagedR2KeyFromUrl(body.url, c.env.R2_PUBLIC_BASE_URL);
+
+  if (!key) {
+    return c.json({ ok: true, deleted: false });
+  }
+
+  try {
+    const deleted = await deleteManagedR2Image(c.env, key);
+    return c.json({ ok: true, deleted });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
 // Direct publish to Threads (no approval step)
 app.post("/api/posts/publish", async (c) => {
   const body = (await c.req.json()) as {
@@ -945,6 +1004,10 @@ app.post("/api/posts/publish", async (c) => {
   const imageUrl = body.image_url?.trim() || null;
   const mediaType: "TEXT" | "IMAGE" = body.media_type === "IMAGE" && imageUrl ? "IMAGE" : "TEXT";
   const topicTag = body.topic_tag?.trim() || DEFAULT_TOPIC_TAG;
+  const managedR2Key =
+    mediaType === "IMAGE"
+      ? extractManagedR2KeyFromUrl(imageUrl, c.env.R2_PUBLIC_BASE_URL)
+      : null;
 
   try {
     const published = await publishPostToThreads(c.env.DB, c.env, {
@@ -953,6 +1016,27 @@ app.post("/api/posts/publish", async (c) => {
       imageUrl,
       topicTag,
     });
+
+    // Clean up temporary R2 upload immediately after Meta finishes publishing the Threads post
+    let cleanedTempMedia = false;
+    if (managedR2Key) {
+      try {
+        cleanedTempMedia = await deleteManagedR2Image(c.env, managedR2Key);
+      } catch (cleanupErr) {
+        console.error(
+          JSON.stringify({
+            message: "r2 temp image cleanup failed after publish",
+            key: managedR2Key,
+            error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+          })
+        );
+      }
+    }
+
+    const persistedImageUrl =
+      mediaType === "IMAGE"
+        ? published.mediaUrl || (managedR2Key ? null : imageUrl)
+        : null;
 
     const postId = `th_${published.threadsPostId}`;
     const now = new Date().toISOString();
@@ -977,7 +1061,7 @@ app.post("/api/posts/publish", async (c) => {
         channel?.id ?? null,
         finalText,
         mediaType,
-        mediaType === "IMAGE" ? imageUrl : null,
+        persistedImageUrl,
         topicTag,
         body.source_url?.trim() || null,
         published.containerId,
@@ -999,12 +1083,19 @@ app.post("/api/posts/publish", async (c) => {
 
     await c.env.DB.batch(batch);
 
-    await writeLog(c.env.DB, "success", "threads", `帖文已直接發佈至 Threads (${published.threadsPostId})`, {
-      postId,
-      threadsPostId: published.threadsPostId,
-      permalink: published.permalink,
-      channel: channel?.name ?? null,
-    });
+    await writeLog(
+      c.env.DB,
+      "success",
+      "threads",
+      `帖文已直接發佈至 Threads (${published.threadsPostId})${cleanedTempMedia ? "，並已自動清理暫存圖" : ""}`,
+      {
+        postId,
+        threadsPostId: published.threadsPostId,
+        permalink: published.permalink,
+        channel: channel?.name ?? null,
+        cleanedTempMedia,
+      }
+    );
 
     const saved = await c.env.DB.prepare(
       `SELECT p.*, ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color
@@ -1457,6 +1548,26 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   await env.DB.prepare(`DELETE FROM account_insights_snapshots WHERE snapshot_date < ?`)
     .bind(snapCutoff)
     .run();
+
+  // 2.5 Prune abandoned R2 temporary image uploads older than 24 hours
+  try {
+    const deletedMedia = await pruneOrphanedR2Uploads(env.UPLOADS_BUCKET, 24);
+    if (deletedMedia > 0) {
+      await writeLog(
+        env.DB,
+        "info",
+        "system",
+        `排程清理超過 24 小時的未發佈暫存圖片 ${deletedMedia} 張`
+      );
+    }
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        message: "daily r2 temp media pruning failed",
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
+  }
 
   // 3. Auto-refresh Threads Long-Lived Access Token
   if (settings.auto_refresh_threads_token) {

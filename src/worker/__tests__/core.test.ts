@@ -15,6 +15,7 @@ import {
 } from "../lib/crypto";
 import { buildAmazonAffiliateUrl } from "../services/amazon";
 import {
+  buildDestinationVancouverSanityUrl,
   decodeHtmlEntities,
   getVancouverDayStartUtcIso,
   getVancouverRetentionCutoffIso,
@@ -33,6 +34,12 @@ import {
   buildGeminiSystemInstruction,
   resolveValidThinkingLevel,
 } from "../services/gemini";
+import {
+  detectAllowedImageType,
+  extractManagedR2KeyFromUrl,
+  isSafeManagedUploadKey,
+  normalizeR2PublicBaseUrl,
+} from "../services/media";
 import { detectChannelIdFromText } from "../services/threads";
 import type { Channel } from "../../shared/types";
 
@@ -179,7 +186,7 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(banners[0].title).toContain("Snow storm transit advisory");
   });
 
-  it("parses Eventbrite JSON-LD and Destination Vancouver RSC events", () => {
+  it("parses Eventbrite JSON-LD and Destination Vancouver Sanity API events", () => {
     const ebHtml = `<script type="application/ld+json">${JSON.stringify({
       "@type": "ItemList",
       itemListElement: [
@@ -202,14 +209,34 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(ebItems[0].title).toBe("Vancouver Winter Market");
     expect(ebItems[0].imageUrl).toBe("https://img.evbuc.com/market.jpg");
 
-    const dvHtml = `\\"text\\":\\"Transforms Stanley Park into an illuminated trail.\\",\\"href\\":\\"https://www.destinationvancouver.com/events/Harry-Potter-Forest-Experience-2511071645\\"`;
-    const dvItems = parseDestinationVancouverEvents(
-      dvHtml,
-      "https://www.destinationvancouver.com/events/events-calendar"
-    );
+    const dvJson = JSON.stringify({
+      result: [
+        {
+          _id: "0J1yBNdN9GTnE4zRJrDD",
+          title: "VanDusen Festival of Lights",
+          slug: "VanDusen-Festival-of-Lights-2611271500",
+          startDate: "2026-11-27T23:00:00.000Z",
+          nextDate: "2026-12-13T23:00:00.000Z",
+          endDate: "2027-01-05T05:00:00.000Z",
+          description: "Millions of sparkling holiday lights across VanDusen Botanical Garden.",
+          venue: "VanDusen Botanical Garden",
+          address: "5251 Oak St, Vancouver, BC",
+          isFree: false,
+          imageUrl:
+            "https://cdn.sanity.io/images/flus6j8v/production/sample-1920x1080.webp",
+        },
+      ],
+    });
+    const dvItems = parseDestinationVancouverEvents(dvJson, 10);
     expect(dvItems).toHaveLength(1);
-    expect(dvItems[0].title).toBe("Harry Potter Forest Experience");
-    expect(dvItems[0].summary).toContain("Stanley Park");
+    expect(dvItems[0].title).toBe("VanDusen Festival of Lights");
+    expect(dvItems[0].url).toBe(
+      "https://www.destinationvancouver.com/events/listings/VanDusen-Festival-of-Lights-2611271500"
+    );
+    expect(dvItems[0].imageUrl).toContain("fm=jpg");
+    expect(dvItems[0].imageUrl).toContain("w=1600");
+    expect(dvItems[0].summary).toContain("VanDusen Botanical Garden");
+    expect(dvItems[0].summary).toContain("活動日期：");
   });
 
   it("parses Flipp (today valid_from only) and T&T eFlyer V3 JSON responses", () => {
@@ -497,5 +524,54 @@ describe("Cloudflare Access RS256 JWT verification", () => {
       }
     );
     expect((await verifyAccessJwtWithJwks(expiredJwt, [pubJwk], config, nowSec)).ok).toBe(false);
+  });
+});
+
+describe("R2 temporary image upload helpers & Destination Vancouver API query", () => {
+  it("validates JPEG/PNG magic bytes and rejects non-Threads formats", () => {
+    const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const webp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]);
+
+    expect(detectAllowedImageType(jpeg)).toEqual({ mime: "image/jpeg", ext: "jpg" });
+    expect(detectAllowedImageType(png)).toEqual({ mime: "image/png", ext: "png" });
+    expect(detectAllowedImageType(webp)).toBeNull();
+  });
+
+  it("normalizes R2_PUBLIC_BASE_URL and extracts only safe managed upload keys", () => {
+    const base = normalizeR2PublicBaseUrl("https://pub-abc123.r2.dev///");
+    expect(base).toBe("https://pub-abc123.r2.dev");
+    expect(normalizeR2PublicBaseUrl("http://pub-abc123.r2.dev")).toBeNull();
+
+    expect(
+      extractManagedR2KeyFromUrl(
+        "https://pub-abc123.r2.dev/threads-uploads/1734000000_uuid.jpg",
+        "https://pub-abc123.r2.dev/"
+      )
+    ).toBe("threads-uploads/1734000000_uuid.jpg");
+
+    // Different origin or non-managed path must never be treated as deletable temp upload
+    expect(
+      extractManagedR2KeyFromUrl(
+        "https://cdn.example.com/threads-uploads/1734000000_uuid.jpg",
+        "https://pub-abc123.r2.dev"
+      )
+    ).toBeNull();
+    expect(
+      extractManagedR2KeyFromUrl(
+        "https://pub-abc123.r2.dev/other-folder/file.jpg",
+        "https://pub-abc123.r2.dev"
+      )
+    ).toBeNull();
+    expect(isSafeManagedUploadKey("threads-uploads/../secret.jpg")).toBe(false);
+  });
+
+  it("builds Destination Vancouver Sanity query filtering active public Vancouver events", () => {
+    const apiUrl = buildDestinationVancouverSanityUrl(15);
+    expect(apiUrl).toContain("flus6j8v.apicdn.sanity.io/v2024-02-13/data/query/production");
+    const decoded = decodeURIComponent(apiUrl);
+    expect(decoded).toContain('destination == "vancouver"');
+    expect(decoded).toContain("endDate > now()");
+    expect(decoded).toContain("[0...15]");
   });
 });

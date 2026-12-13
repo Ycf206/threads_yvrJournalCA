@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   AlertTriangle,
+  CheckCircle2,
   ExternalLink,
   Image as ImageIcon,
   Link2,
@@ -8,6 +9,8 @@ import {
   Send,
   Sparkles,
   Tag,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import {
@@ -20,14 +23,96 @@ import {
 import { api } from "../api";
 import { buildPreviewContent } from "../utils";
 
+const MAX_THREADS_BYTES = 8 * 1024 * 1024;
+const DIRECT_PASSTHROUGH_BYTES = 2.5 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 2048;
+
 interface PostEditorModalProps {
   draft: PostComposeDraft | null; // null = compose manual new Threads post
   channels: Channel[];
   defaultTone: PostTone;
   username: string | null;
+  r2UploadsConfigured: boolean;
   onClose: () => void;
   onPublished: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
+}
+
+/**
+ * Loads an image file into an HTMLImageElement so we can inspect dimensions
+ * and convert/compress into a Threads-compatible JPEG (<= 2048px, <= 8 MB).
+ */
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("無法讀取此圖片檔案，請改用常見的 JPG、PNG 或 WebP 圖片"));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        if (blob) resolve(blob);
+        else reject(new Error("圖片壓縮轉換失敗"));
+      },
+      "image/jpeg",
+      quality
+    );
+  });
+}
+
+async function prepareImageForThreads(file: File): Promise<{ blob: Blob; filename: string }> {
+  const isJpegOrPng = file.type === "image/jpeg" || file.type === "image/png";
+  const img = await loadImageElement(file);
+  const { naturalWidth: w, naturalHeight: h } = img;
+
+  // Keep original untouched if already JPEG/PNG, modest size, and within 2048px
+  if (
+    isJpegOrPng &&
+    file.size <= DIRECT_PASSTHROUGH_BYTES &&
+    w <= MAX_IMAGE_DIMENSION &&
+    h <= MAX_IMAGE_DIMENSION
+  ) {
+    return { blob: file, filename: file.name || (file.type === "image/png" ? "image.png" : "image.jpg") };
+  }
+
+  const scale = Math.min(1, MAX_IMAGE_DIMENSION / Math.max(w, h, 1));
+  const targetW = Math.max(1, Math.round(w * scale));
+  const targetH = Math.max(1, Math.round(h * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("瀏覽器不支援圖片畫布壓縮");
+  }
+
+  // White background avoids black transparency edges when converting PNG/WebP -> JPEG
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, targetW, targetH);
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  let blob = await canvasToBlob(canvas, 0.88);
+  if (blob.size > MAX_THREADS_BYTES) {
+    blob = await canvasToBlob(canvas, 0.76);
+  }
+  if (blob.size > MAX_THREADS_BYTES) {
+    throw new Error("圖片壓縮後仍超過 Threads 8 MB 上限，請改用較小尺寸的圖片");
+  }
+
+  const baseName = (file.name || "upload").replace(/\.[^.]+$/, "");
+  return { blob, filename: `${baseName}.jpg` };
 }
 
 export function PostEditorModal({
@@ -35,6 +120,7 @@ export function PostEditorModal({
   channels,
   defaultTone,
   username,
+  r2UploadsConfigured,
   onClose,
   onPublished,
   notify,
@@ -45,6 +131,8 @@ export function PostEditorModal({
   const [topicTag, setTopicTag] = useState(draft?.topic_tag || DEFAULT_TOPIC_TAG);
   const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(draft?.media_type ?? "TEXT");
   const [imageUrl, setImageUrl] = useState(draft?.image_url ?? "");
+  const [uploadedR2Key, setUploadedR2Key] = useState<string | null>(null);
+  const [uploadedSizeKb, setUploadedSizeKb] = useState<number | null>(null);
   const [sourceUrl] = useState(draft?.source_url ?? "");
   const [includeSourceUrl, setIncludeSourceUrl] = useState<boolean>(
     draft?.include_source_url ?? false
@@ -52,9 +140,14 @@ export function PostEditorModal({
   const [customInstruction, setCustomInstruction] = useState("");
   const [pastPostsUsed, setPastPostsUsed] = useState(draft?.pastPostsUsed ?? 0);
   const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
+  const [imgLoadFailed, setImgLoadFailed] = useState(false);
 
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
 
@@ -68,6 +161,81 @@ export function PostEditorModal({
 
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
+
+  function cleanupTempUploadKey(key: string | null) {
+    if (!key) return;
+    void api.deleteUploadedImage({ key }).catch(() => undefined);
+  }
+
+  function handleCloseModal() {
+    // Delete abandoned temporary R2 image if user closes modal without publishing
+    cleanupTempUploadKey(uploadedR2Key);
+    onClose();
+  }
+
+  async function handleImageFileSelected(file: File | null | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      notify("error", "請選擇圖片檔案（JPG、PNG、WebP 等）");
+      return;
+    }
+    if (!r2UploadsConfigured) {
+      notify("error", "尚未偵測到 R2_PUBLIC_BASE_URL，請確認 GitHub Secret 已同步部署");
+      return;
+    }
+
+    setUploadingImage(true);
+    try {
+      const { blob, filename } = await prepareImageForThreads(file);
+      const uploaded = await api.uploadImage(blob, filename);
+
+      // Clean up any previously uploaded temp image from this composer session
+      if (uploadedR2Key && uploadedR2Key !== uploaded.key) {
+        cleanupTempUploadKey(uploadedR2Key);
+      }
+
+      setMediaType("IMAGE");
+      setImageUrl(uploaded.url);
+      setUploadedR2Key(uploaded.key);
+      setUploadedSizeKb(Math.max(1, Math.round(uploaded.sizeBytes / 1024)));
+      setImgDimensions(null);
+      setImgLoadFailed(false);
+      notify("success", `圖片已上傳至 R2（${Math.max(1, Math.round(uploaded.sizeBytes / 1024))} KB）`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "圖片上傳失敗");
+    } finally {
+      setUploadingImage(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  }
+
+  function handleClearImage() {
+    if (uploadedR2Key) {
+      cleanupTempUploadKey(uploadedR2Key);
+      setUploadedR2Key(null);
+      setUploadedSizeKb(null);
+    }
+    setImageUrl("");
+    setImgDimensions(null);
+    setImgLoadFailed(false);
+  }
+
+  function handlePaste(e: React.ClipboardEvent) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.type.startsWith("image/")) {
+        const pastedFile = item.getAsFile();
+        if (pastedFile) {
+          e.preventDefault();
+          void handleImageFileSelected(pastedFile);
+          return;
+        }
+      }
+    }
+  }
 
   async function handleRegenerate() {
     if (!draft?.feed_item_id) return;
@@ -104,16 +272,22 @@ export function PostEditorModal({
 
     setPublishing(true);
     try {
+      const finalMediaType = mediaType === "IMAGE" && imageUrl.trim() ? "IMAGE" : "TEXT";
       await api.publishDirectPost({
         content,
         channel_id: channelId || null,
         feed_item_id: draft?.feed_item_id ?? null,
-        media_type: mediaType === "IMAGE" && imageUrl.trim() ? "IMAGE" : "TEXT",
-        image_url: mediaType === "IMAGE" ? imageUrl.trim() || null : null,
+        media_type: finalMediaType,
+        image_url: finalMediaType === "IMAGE" ? imageUrl.trim() || null : null,
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
         source_url: sourceUrl || null,
         include_source_url: includeSourceUrl,
       });
+      // If user uploaded a temp R2 image but switched back to TEXT before publishing, clean it up
+      if (uploadedR2Key && finalMediaType !== "IMAGE") {
+        cleanupTempUploadKey(uploadedR2Key);
+      }
+      setUploadedR2Key(null);
       notify("success", "已發佈至 Threads！");
       onPublished();
       onClose();
@@ -125,7 +299,10 @@ export function PostEditorModal({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-2 sm:p-6">
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-2 sm:p-6"
+      onPaste={handlePaste}
+    >
       <div className="flex max-h-[95vh] sm:max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
@@ -141,7 +318,7 @@ export function PostEditorModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseModal}
             title="關閉"
             aria-label="關閉"
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -253,7 +430,7 @@ export function PostEditorModal({
                 rows={7}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder="輸入或由 Gemini 生成 Threads 帖文內容..."
+                placeholder="輸入或由 Gemini 生成 Threads 帖文內容（亦可直接貼上截圖）..."
                 className={`w-full rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none ${
                   isOverLimit
                     ? "border-rose-400 focus:border-rose-600"
@@ -325,20 +502,102 @@ export function PostEditorModal({
             </div>
 
             {mediaType === "IMAGE" && (
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  公開圖片網址 (HTTPS)
-                </label>
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                {/* Local R2 Upload Dropzone */}
                 <input
-                  type="url"
-                  value={imageUrl}
-                  onChange={(e) => {
-                    setImageUrl(e.target.value);
-                    setImgDimensions(null);
-                  }}
-                  placeholder="https://..."
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => void handleImageFileSelected(e.target.files?.[0])}
                 />
+
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragActive(false);
+                    void handleImageFileSelected(e.dataTransfer.files?.[0]);
+                  }}
+                  className={`flex flex-col sm:flex-row items-center justify-between gap-2 rounded-xl border border-dashed px-3 py-2.5 transition ${
+                    dragActive
+                      ? "border-indigo-500 bg-indigo-50"
+                      : "border-slate-300 bg-white"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0 text-xs text-slate-600">
+                    {uploadingImage ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
+                    ) : (
+                      <Upload className="h-4 w-4 shrink-0 text-slate-500" />
+                    )}
+                    <span className="truncate">
+                      {uploadingImage
+                        ? "壓縮並上傳至 R2 中..."
+                        : r2UploadsConfigured
+                          ? "選擇、拖放或直接貼上圖片（自動轉 JPEG）"
+                          : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={uploadingImage || !r2UploadsConfigured}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      上傳圖片
+                    </button>
+                    {imageUrl.trim() && (
+                      <button
+                        type="button"
+                        onClick={handleClearImage}
+                        title="移除圖片"
+                        aria-label="移除圖片"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {uploadedR2Key && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
+                    <span className="inline-flex items-center gap-1 font-medium">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      已上傳至 R2{uploadedSizeKb ? `（${uploadedSizeKb} KB）` : ""} · 發佈後自動清除
+                    </span>
+                  </div>
+                )}
+
+                <div>
+                  <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                    或貼上公開圖片網址 (HTTPS)
+                  </label>
+                  <input
+                    type="url"
+                    value={imageUrl}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      if (uploadedR2Key && nextVal !== imageUrl) {
+                        cleanupTempUploadKey(uploadedR2Key);
+                        setUploadedR2Key(null);
+                        setUploadedSizeKb(null);
+                      }
+                      setImageUrl(nextVal);
+                      setImgDimensions(null);
+                      setImgLoadFailed(false);
+                    }}
+                    placeholder="https://..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
               </div>
             )}
           </div>
@@ -384,25 +643,34 @@ export function PostEditorModal({
 
                     {mediaType === "IMAGE" && imageUrl.trim() && (
                       <div className="mt-3 space-y-1">
-                        <div className="flex items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                          <img
-                            src={imageUrl}
-                            alt="預覽圖片"
-                            className="max-h-60 w-auto max-w-full object-contain"
-                            onLoad={(e) => {
-                              const img = e.currentTarget;
-                              setImgDimensions({
-                                w: img.naturalWidth,
-                                h: img.naturalHeight,
-                              });
-                            }}
-                            onError={(e) => {
-                              (e.currentTarget as HTMLImageElement).style.display = "none";
-                              setImgDimensions(null);
-                            }}
-                          />
-                        </div>
-                        {imgDimensions && (
+                        {imgLoadFailed ? (
+                          <div className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs text-amber-800">
+                            <AlertTriangle className="h-4 w-4 shrink-0" />
+                            <span>無法載入此圖片預覽，請確認公開網址正確或重新上傳圖片</span>
+                          </div>
+                        ) : (
+                          <div className="flex items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                            <img
+                              key={imageUrl}
+                              src={imageUrl}
+                              alt="預覽圖片"
+                              className="max-h-60 w-auto max-w-full object-contain"
+                              onLoad={(e) => {
+                                const img = e.currentTarget;
+                                setImgLoadFailed(false);
+                                setImgDimensions({
+                                  w: img.naturalWidth,
+                                  h: img.naturalHeight,
+                                });
+                              }}
+                              onError={() => {
+                                setImgLoadFailed(true);
+                                setImgDimensions(null);
+                              }}
+                            />
+                          </div>
+                        )}
+                        {imgDimensions && !imgLoadFailed && (
                           <div className="flex items-center justify-between text-[10px] text-slate-500">
                             <span className="font-mono">
                               原圖尺寸：{imgDimensions.w} × {imgDimensions.h} px
@@ -434,14 +702,14 @@ export function PostEditorModal({
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCloseModal}
             className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
           >
             取消
           </button>
           <button
             type="button"
-            disabled={publishing || isOverLimit || !content.trim()}
+            disabled={publishing || uploadingImage || isOverLimit || !content.trim()}
             onClick={() => void handlePublish()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >

@@ -309,6 +309,7 @@ export async function publishPostToThreads(
   containerId: string;
   threadsPostId: string;
   permalink: string | null;
+  mediaUrl: string | null;
 }> {
   const tokenInfo = await getEffectiveThreadsToken(db, env);
   if (!tokenInfo.token) {
@@ -442,16 +443,18 @@ export async function publishPostToThreads(
     );
   }
 
-  // Step 4: Fetch live permalink (non-fatal)
+  // Step 4: Fetch live permalink & Meta-hosted media_url (non-fatal)
   let permalink: string | null = null;
+  let mediaUrl: string | null = null;
   try {
     const metaResp = await fetch(
-      `${THREADS_API_BASE}/${encodeURIComponent(publishedPostId)}?fields=id,permalink&access_token=${encodeURIComponent(tokenInfo.token)}`,
+      `${THREADS_API_BASE}/${encodeURIComponent(publishedPostId)}?fields=id,permalink,media_url&access_token=${encodeURIComponent(tokenInfo.token)}`,
       { signal: AbortSignal.timeout(8_000) }
     );
     if (metaResp.ok) {
-      const meta = (await metaResp.json()) as { permalink?: string };
+      const meta = (await metaResp.json()) as { permalink?: string; media_url?: string };
       permalink = meta.permalink ?? null;
+      mediaUrl = meta.media_url ?? null;
     }
   } catch {
     // Non-fatal
@@ -461,6 +464,7 @@ export async function publishPostToThreads(
     containerId,
     threadsPostId: publishedPostId,
     permalink,
+    mediaUrl,
   };
 }
 

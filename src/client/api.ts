@@ -208,6 +208,44 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  uploadImage: async (file: Blob, filename = "upload.jpg") => {
+    const form = new FormData();
+    form.append("file", file, filename);
+    const res = await fetch("/api/media/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      key?: string;
+      url?: string;
+      contentType?: string;
+      sizeBytes?: number;
+      error?: string;
+      code?: string;
+    };
+    if (!res.ok || !data.ok || !data.url || !data.key) {
+      throw new ApiError(
+        data.error || `圖片上傳失敗 (HTTP ${res.status})`,
+        res.status,
+        data.code,
+        data
+      );
+    }
+    return data as {
+      ok: true;
+      key: string;
+      url: string;
+      contentType: string;
+      sizeBytes: number;
+    };
+  },
+  deleteUploadedImage: (payload: { key?: string; url?: string }) =>
+    request<{ ok: boolean; deleted: boolean }>("/api/media/delete", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   deletePost: (id: string, deleteFromThreads = false) =>
     request<{ ok: boolean; deletedRemote: boolean }>(
       `/api/posts/${encodeURIComponent(id)}?deleteFromThreads=${deleteFromThreads}`,
