@@ -17,6 +17,14 @@ export const PRESET_TOPIC_TAGS: readonly string[] = [
   "溫哥華溫哥華溫哥華",
 ];
 
+export const PRESET_SOURCE_CATEGORIES: readonly string[] = [
+  "時事",
+  "活動",
+  "交通",
+  "購物",
+  "餐飲",
+];
+
 export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
   { days: 1, label: "僅當日" },
   { days: 3, label: "最近 3 天" },
@@ -118,20 +126,6 @@ export const GEMINI_MODELS: readonly GeminiModelOption[] = [
     defaultThinkingLevel: "minimal",
     supportedThinkingLevels: ["minimal", "low", "medium", "high"],
   },
-  {
-    id: "gemini-4-carbon",
-    label: "Gemini 4 Carbon",
-    tier: "paid",
-    defaultThinkingLevel: "medium",
-    supportedThinkingLevels: ["low", "medium", "high"],
-  },
-  {
-    id: "gemini-4-neon",
-    label: "Gemini 4 Neon",
-    tier: "paid",
-    defaultThinkingLevel: "high",
-    supportedThinkingLevels: ["low", "medium", "high", "xhigh"],
-  },
 ];
 
 export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
@@ -203,6 +197,7 @@ export interface SourceConfig {
 export interface DataSource {
   id: string;
   name: string;
+  category?: string;
   type: SourceType;
   url: string;
   fallback_url: string | null;

@@ -3,6 +3,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import {
   ALLOWED_FREQUENCIES,
   DEFAULT_TOPIC_TAG,
+  GEMINI_MODELS,
   type AnalyticsSummary,
   type Channel,
   type DataSource,
@@ -351,7 +352,10 @@ app.put("/api/settings", async (c) => {
     updates.push(["threads_sync_limit", String(capped)]);
   }
   if (typeof body.geminiModel === "string" && body.geminiModel.trim()) {
-    updates.push(["gemini_model", body.geminiModel.trim()]);
+    const requestedModel = body.geminiModel.trim();
+    if (GEMINI_MODELS.some((m) => m.id === requestedModel)) {
+      updates.push(["gemini_model", requestedModel]);
+    }
   }
   if (
     typeof body.geminiThinkingLevel === "string" &&
@@ -620,8 +624,8 @@ app.get("/api/feed", async (c) => {
     c.env.DB.prepare(
       `${selectJoin}
        WHERE ${ongoingWhereSql}
-       ORDER BY COALESCE(f.event_start_date, '') DESC,
-                COALESCE(f.published_at, f.fetched_at) DESC
+       ORDER BY COALESCE(f.event_start_date, '') ASC,
+                COALESCE(f.published_at, f.fetched_at) ASC
        LIMIT 100`
     )
       .bind(...ongoingParams)
@@ -836,11 +840,16 @@ app.put("/api/sources/:id", async (c) => {
   const body = (await c.req.json()) as Partial<{
     frequency_minutes: FrequencyMinutes;
     enabled: boolean | number;
+    category: string;
   }>;
 
   const freq = (body.frequency_minutes ?? existing.frequency_minutes) as FrequencyMinutes;
   const enabled =
     body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled;
+  const category =
+    body.category !== undefined
+      ? String(body.category).trim().slice(0, 24)
+      : (existing.category ?? "");
 
   if (!ALLOWED_FREQUENCIES.includes(freq)) {
     return c.json({ error: "更新頻率僅支援 10 分鐘、1 小時、6 小時、12 小時或 1 天" }, 400);
@@ -889,17 +898,17 @@ app.put("/api/sources/:id", async (c) => {
 
   await c.env.DB.prepare(
     `UPDATE data_sources
-     SET frequency_minutes = ?, enabled = ?, next_fetch_at = ?, updated_at = ?
+     SET frequency_minutes = ?, enabled = ?, category = ?, next_fetch_at = ?, updated_at = ?
      WHERE id = ?`
   )
-    .bind(freq, enabled, nextFetchAt, now, id)
+    .bind(freq, enabled, category, nextFetchAt, now, id)
     .run();
 
   await writeLog(
     c.env.DB,
     "info",
     "crawler",
-    `已更新「${existing.name}」設定（頻率 ${freq} 分鐘，${enabled ? "啟用" : "暫停"}）`,
+    `已更新「${existing.name}」設定（${category ? `類別 ${category}，` : ""}頻率 ${freq} 分鐘，${enabled ? "啟用" : "暫停"}）`,
     { sourceId: id }
   );
 

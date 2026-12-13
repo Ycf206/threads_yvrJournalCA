@@ -153,7 +153,10 @@ export const api = {
         body: JSON.stringify({ enabled }),
       }
     ),
-  updateSource: (id: string, payload: { frequency_minutes?: number; enabled?: boolean }) =>
+  updateSource: (
+    id: string,
+    payload: { frequency_minutes?: number; enabled?: boolean; category?: string }
+  ) =>
     request<{ ok: boolean; quota: QuotaEstimate }>(`/api/sources/${encodeURIComponent(id)}`, {
       method: "PUT",
       body: JSON.stringify(payload),

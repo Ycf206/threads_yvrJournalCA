@@ -427,11 +427,11 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(await verifySessionToken(token, "wrong_pw")).toBe(false);
   });
 
-  it("validates Gemini model thinking levels accurately", () => {
+  it("validates Gemini Free-tier model thinking levels accurately", () => {
     expect(resolveValidThinkingLevel("gemini-4-hydrogen", "low")).toBe("low");
     expect(resolveValidThinkingLevel("gemini-4-hydrogen", "minimal")).toBe("low");
     expect(resolveValidThinkingLevel("gemini-3.5-flash-lite", "minimal")).toBe("minimal");
-    expect(resolveValidThinkingLevel("gemini-4-carbon", "xhigh")).toBe("medium");
+    expect(resolveValidThinkingLevel("gemini-3.5-flash-lite", "xhigh")).toBe("minimal");
   });
 });
 

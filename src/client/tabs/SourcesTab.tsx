@@ -1,26 +1,36 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
+  Check,
   ChevronDown,
   ChevronRight,
   Pause,
   Play,
   RefreshCw,
   Search,
+  Tag,
+  X,
 } from "lucide-react";
 import {
   ALLOWED_FREQUENCIES,
   FREQUENCY_LABELS,
+  PRESET_SOURCE_CATEGORIES,
   type DataSource,
   type FrequencyMinutes,
 } from "../../shared/types";
 import { api } from "../api";
 import { formatRelativeTime, formatVancouverTime } from "../utils";
 
-type SortKey = "name" | "frequency" | "last_fetched" | "status";
+type SortKey = "category" | "name" | "frequency" | "last_fetched" | "status";
 
 const SOURCES_SORT_STORAGE_KEY = "yvr_sources_sort_by";
-const VALID_SORT_KEYS: readonly SortKey[] = ["name", "frequency", "last_fetched", "status"];
+const VALID_SORT_KEYS: readonly SortKey[] = [
+  "category",
+  "name",
+  "frequency",
+  "last_fetched",
+  "status",
+];
 
 function readStoredSortBy(): SortKey {
   try {
@@ -31,7 +41,26 @@ function readStoredSortBy(): SortKey {
   } catch {
     // Ignore storage access errors
   }
-  return "name";
+  return "category";
+}
+
+function getCategoryBadgeStyle(category: string): string {
+  switch (category) {
+    case "時事":
+      return "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100";
+    case "活動":
+      return "border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100";
+    case "交通":
+      return "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100";
+    case "購物":
+      return "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100";
+    case "餐飲":
+      return "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100";
+    default:
+      return category
+        ? "border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200/80"
+        : "border-dashed border-slate-300 bg-white text-slate-400 hover:border-slate-400 hover:text-slate-600";
+  }
 }
 
 interface SourcesTabProps {
@@ -56,6 +85,16 @@ export function SourcesTab({
   const [sortBy, setSortBy] = useState<SortKey>(() => readStoredSortBy());
   const [showPaused, setShowPaused] = useState(false);
 
+  // Collect preset categories + any custom categories already used across sources
+  const allCategorySuggestions = useMemo(() => {
+    const set = new Set<string>(PRESET_SOURCE_CATEGORIES);
+    for (const s of sources) {
+      const cat = (s.category ?? "").trim();
+      if (cat) set.add(cat);
+    }
+    return [...set];
+  }, [sources]);
+
   function handleSortChange(next: SortKey) {
     setSortBy(next);
     try {
@@ -69,11 +108,29 @@ export function SourcesTab({
     const q = search.trim().toLowerCase();
     const list = q
       ? sources.filter(
-          (s) => s.name.toLowerCase().includes(q) || s.url.toLowerCase().includes(q)
+          (s) =>
+            s.name.toLowerCase().includes(q) ||
+            s.url.toLowerCase().includes(q) ||
+            (s.category ?? "").toLowerCase().includes(q)
         )
       : [...sources];
 
     list.sort((a, b) => {
+      if (sortBy === "category") {
+        const catA = (a.category ?? "").trim();
+        const catB = (b.category ?? "").trim();
+        if (!catA && catB) return 1;
+        if (catA && !catB) return -1;
+        if (catA !== catB) {
+          const idxA = PRESET_SOURCE_CATEGORIES.indexOf(catA);
+          const idxB = PRESET_SOURCE_CATEGORIES.indexOf(catB);
+          if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+          if (idxA !== -1) return -1;
+          if (idxB !== -1) return 1;
+          return catA.localeCompare(catB, "zh-Hant");
+        }
+        return a.name.localeCompare(b.name);
+      }
       if (sortBy === "frequency") {
         return a.frequency_minutes - b.frequency_minutes || a.name.localeCompare(b.name);
       }
@@ -160,6 +217,24 @@ export function SourcesTab({
     }
   }
 
+  async function handleQuickCategoryChange(src: DataSource, nextCategory: string) {
+    const cleaned = nextCategory.trim().slice(0, 24);
+    if (cleaned === (src.category ?? "").trim()) return;
+    setUpdatingId(src.id);
+    try {
+      await api.updateSource(src.id, { category: cleaned });
+      notify(
+        "success",
+        cleaned ? `「${src.name}」類別已設為「${cleaned}」` : `已清除「${src.name}」類別`
+      );
+      await onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "更新類別失敗");
+    } finally {
+      setUpdatingId(null);
+    }
+  }
+
   async function handleQuickToggleSource(src: DataSource) {
     setUpdatingId(src.id);
     try {
@@ -188,17 +263,28 @@ export function SourcesTab({
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${
-                        src.last_status === "ok"
-                          ? "bg-emerald-500"
-                          : src.last_status === "error"
-                            ? "bg-rose-500"
-                            : "bg-slate-300"
-                      }`}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          src.last_status === "ok"
+                            ? "bg-emerald-500"
+                            : src.last_status === "error"
+                              ? "bg-rose-500"
+                              : "bg-slate-300"
+                        }`}
+                      />
+                      <span className="truncate text-xs font-semibold text-slate-900">
+                        {src.name}
+                      </span>
+                    </div>
+                    <CategoryTagEditor
+                      value={src.category ?? ""}
+                      suggestions={allCategorySuggestions}
+                      disabled={isBusy}
+                      align="right"
+                      onSave={(cat) => void handleQuickCategoryChange(src, cat)}
                     />
-                    <span className="truncate text-xs font-semibold text-slate-900">{src.name}</span>
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-slate-400">{src.url}</p>
                   {src.last_error && (
@@ -272,15 +358,16 @@ export function SourcesTab({
         </div>
 
         {/* Desktop Table (>= md) */}
-        <div className="hidden md:block overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-          <div className="overflow-x-auto">
+        <div className="hidden md:block rounded-2xl border border-slate-200 bg-white shadow-xs">
+          <div className="overflow-visible">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5">資料來源</th>
+                  <th className="px-4 py-2.5 rounded-tl-2xl">資料來源</th>
+                  <th className="px-4 py-2.5">類別</th>
                   <th className="px-4 py-2.5">更新頻率</th>
                   <th className="px-4 py-2.5">狀態</th>
-                  <th className="px-4 py-2.5 text-right">操作</th>
+                  <th className="px-4 py-2.5 text-right rounded-tr-2xl">操作</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -306,6 +393,15 @@ export function SourcesTab({
                             </p>
                           )}
                         </div>
+                      </td>
+
+                      <td className="px-4 py-3 whitespace-nowrap">
+                        <CategoryTagEditor
+                          value={src.category ?? ""}
+                          suggestions={allCategorySuggestions}
+                          disabled={isBusy}
+                          onSave={(cat) => void handleQuickCategoryChange(src, cat)}
+                        />
                       </td>
 
                       <td className="px-4 py-3 whitespace-nowrap">
@@ -389,7 +485,7 @@ export function SourcesTab({
                 })}
                 {list.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-xs text-slate-400">
+                    <td colSpan={5} className="px-4 py-8 text-center text-xs text-slate-400">
                       {emptyText}
                     </td>
                   </tr>
@@ -454,7 +550,7 @@ export function SourcesTab({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜尋來源名稱或網址..."
+              placeholder="搜尋來源名稱、類別或網址..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
@@ -467,6 +563,7 @@ export function SourcesTab({
               onChange={(e) => handleSortChange(e.target.value as SortKey)}
               className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
             >
+              <option value="category">類別排序</option>
               <option value="name">名稱 A–Z</option>
               <option value="frequency">更新頻率</option>
               <option value="last_fetched">上次抓取</option>
@@ -480,11 +577,13 @@ export function SourcesTab({
       {renderSourceList(activeSources, "找不到符合條件的啟用資料來源")}
 
       {/* Bottom Collapsible Paused Sources Section (hidden by default) */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div className="rounded-2xl border border-slate-200 bg-white shadow-xs">
         <button
           type="button"
           onClick={() => setShowPaused((prev) => !prev)}
-          className="flex w-full items-center justify-between gap-2 bg-slate-50 px-4 py-2.5 text-left transition hover:bg-slate-100/80"
+          className={`flex w-full items-center justify-between gap-2 bg-slate-50 px-4 py-2.5 text-left transition hover:bg-slate-100/80 ${
+            showPaused ? "rounded-t-2xl" : "rounded-2xl"
+          }`}
         >
           <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700">
             <Pause className="h-3.5 w-3.5 text-slate-500" />
@@ -506,6 +605,131 @@ export function SourcesTab({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function CategoryTagEditor({
+  value,
+  suggestions,
+  disabled,
+  align = "left",
+  onSave,
+}: {
+  value: string;
+  suggestions: string[];
+  disabled: boolean;
+  align?: "left" | "right";
+  onSave: (nextCategory: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState(value);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleOutside(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [open]);
+
+  function commit(nextVal: string) {
+    setOpen(false);
+    onSave(nextVal.trim());
+  }
+
+  return (
+    <div ref={rootRef} className="relative inline-block shrink-0">
+      <button
+        type="button"
+        disabled={disabled}
+        onClick={() => {
+          setDraft(value);
+          setOpen((v) => !v);
+        }}
+        title="設定類別標籤"
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-50 ${getCategoryBadgeStyle(
+          value
+        )}`}
+      >
+        <Tag className="h-2.5 w-2.5 shrink-0" />
+        <span>{value || "類別"}</span>
+      </button>
+
+      {open && (
+        <div
+          className={`absolute ${
+            align === "right" ? "right-0" : "left-0"
+          } z-30 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white p-2.5 shadow-xl space-y-2`}
+        >
+          <div className="flex flex-wrap gap-1">
+            {suggestions.map((cat) => {
+              const active = value === cat;
+              return (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => commit(cat)}
+                  className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                    active
+                      ? "border-slate-900 bg-slate-900 text-white"
+                      : getCategoryBadgeStyle(cat)
+                  }`}
+                >
+                  {cat}
+                </button>
+              );
+            })}
+            {value && (
+              <button
+                type="button"
+                onClick={() => commit("")}
+                title="清除類別"
+                className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+              >
+                <X className="h-2.5 w-2.5" /> 清除
+              </button>
+            )}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              commit(draft);
+            }}
+            className="flex items-center gap-1"
+          >
+            <input
+              type="text"
+              autoFocus
+              maxLength={24}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setOpen(false);
+              }}
+              placeholder="輸入自定類別..."
+              className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2 py-1 text-xs focus:border-slate-900 focus:outline-none"
+            />
+            <button
+              type="submit"
+              title="套用類別"
+              aria-label="套用類別"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800"
+            >
+              <Check className="h-3 w-3" />
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
