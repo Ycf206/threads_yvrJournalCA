@@ -256,18 +256,38 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(tntItems[0].summary).toContain("2026-12-11 至 2026-12-17");
   });
 
-  it("computes exact Vancouver PST & PDT retention cutoffs", () => {
-    // PST (UTC-8) in December
-    expect(getVancouverDayStartUtcIso("2026-12-13")).toBe("2026-12-13T08:00:00.000Z");
-    // PDT (UTC-7) in July
+  it("computes exact Vancouver midnight retention cutoffs regardless of tzdata version", () => {
+    const formatVancouverWallClock = (iso: string) => {
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Vancouver",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      }).formatToParts(new Date(iso));
+      const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+      const hour = map.hour === "24" ? "00" : map.hour;
+      return `${map.year}-${map.month}-${map.day} ${hour}:${map.minute}:${map.second}`;
+    };
+
+    // Historical PST (UTC-8) in December 2025 & PDT (UTC-7) in July 2026
+    expect(getVancouverDayStartUtcIso("2025-12-13")).toBe("2025-12-13T08:00:00.000Z");
     expect(getVancouverDayStartUtcIso("2026-07-15")).toBe("2026-07-15T07:00:00.000Z");
-    // 1-day retention = today midnight Vancouver
-    expect(getVancouverRetentionCutoffIso(1, new Date("2026-12-13T18:00:00Z"))).toBe(
-      "2026-12-13T08:00:00.000Z"
+
+    // Works across both legacy PST and updated permanent-PDT (2026+) tzdata on CI
+    const dec2026Start = getVancouverDayStartUtcIso("2026-12-13");
+    expect(formatVancouverWallClock(dec2026Start)).toBe("2026-12-13 00:00:00");
+
+    // 1-day retention = today midnight Vancouver; 3-day retention = 2 calendar days earlier midnight
+    const now = new Date("2026-12-13T18:00:00Z");
+    expect(formatVancouverWallClock(getVancouverRetentionCutoffIso(1, now))).toBe(
+      "2026-12-13 00:00:00"
     );
-    // 3-day retention = 2 days earlier midnight Vancouver
-    expect(getVancouverRetentionCutoffIso(3, new Date("2026-12-13T18:00:00Z"))).toBe(
-      "2026-12-11T08:00:00.000Z"
+    expect(formatVancouverWallClock(getVancouverRetentionCutoffIso(3, now))).toBe(
+      "2026-12-11 00:00:00"
     );
   });
 
