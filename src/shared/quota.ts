@@ -1,11 +1,11 @@
 import type { FrequencyMinutes, QuotaEstimate, SourceType } from "./types";
 
 /**
- * Cloudflare Workers + D1 Free Tier Limits (verified for 2026)
+ * Cloudflare Workers + D1 Free Tier Limits (verified against developers.cloudflare.com)
  * - Workers requests: 100,000 / day
  * - Workers subrequests: 50 / invocation
  * - Workers CPU time: 10 ms / invocation
- * - Workers Cron Triggers: 3 / Worker
+ * - Workers Cron Triggers: 5 / account
  * - D1 rows read: 5,000,000 / day
  * - D1 rows written: 100,000 / day
  * - D1 queries per Worker invocation: 50
@@ -14,7 +14,7 @@ export const FREE_TIER_LIMITS = {
   WORKER_REQUESTS_PER_DAY: 100_000,
   SUBREQUESTS_PER_INVOCATION: 50,
   CPU_MS_PER_INVOCATION: 10,
-  CRON_TRIGGERS_PER_WORKER: 3,
+  CRON_TRIGGERS_PER_WORKER: 5,
   D1_ROWS_READ_PER_DAY: 5_000_000,
   D1_ROWS_WRITTEN_PER_DAY: 100_000,
   D1_QUERIES_PER_INVOCATION: 50,
@@ -113,58 +113,42 @@ export function estimateFreeTierQuota(
   if (tenMinSources.length > maxSourcesPerCron) {
     status = "exceeded";
     warnings.push(
-      `目前有 ${tenMinSources.length} 個來源設為「10 分鐘」更新，超過單次 Cron 安全批次上限（${maxSourcesPerCron} 個來源/次），會導致部份來源無法每 10 分鐘完成並逼近 10ms CPU / 50 子請求限制。`
+      `10 分鐘來源共 ${tenMinSources.length} 個，超出單次上限（${maxSourcesPerCron}）`
     );
-    recommendations.push(
-      `建議將非突發型來源（如市政府新聞、購物優惠、Amazon）調整為「1 小時」或「6 小時」，10 分鐘來源維持在 ${maxSourcesPerCron} 個以內。`
-    );
+    recommendations.push(`請將一般來源改為 1 小時以上，10 分鐘來源控制在 ${maxSourcesPerCron} 個內`);
   } else if (tenMinSources.length >= 4) {
     status = "warning";
-    warnings.push(
-      `有 ${tenMinSources.length} 個來源設定為「10 分鐘」高頻更新（每日約 ${Math.round(totalDailyFetches)} 次抓取），請留意目標網站的 Rate Limit 與 Worker 10ms CPU 限制。`
-    );
-    recommendations.push("建議僅針對即時交通或快訊保留 10 分鐘頻率，其餘使用 1 小時或 6 小時。");
+    warnings.push(`10 分鐘來源達 ${tenMinSources.length} 個（日均 ${Math.round(totalDailyFetches)} 次抓取）`);
+    recommendations.push("建議僅即時交通保留 10 分鐘");
   }
 
   const amazonTenMin = tenMinSources.filter((s) => s.type === "amazon");
   if (amazonTenMin.length > 0) {
     status = status === "exceeded" ? "exceeded" : "warning";
-    warnings.push(
-      "Amazon Creators API 來源設為 10 分鐘過於頻繁，可能觸發 Amazon API 限流（429 Too Many Requests）。"
-    );
-    recommendations.push("Amazon 優惠建議設為「6 小時」或「12 小時」。");
+    warnings.push("Amazon 設為 10 分鐘易觸發 API 限流");
+    recommendations.push("Amazon 建議改為 6 或 12 小時");
   }
 
   if (unguardedPeakSubrequests > 40) {
     if (status === "safe") status = "warning";
-    warnings.push(
-      `若所有 ${enabledSources.length} 個啟用來源同時到期，總子請求數將達 ${unguardedPeakSubrequests}/50；系統已自動啟用分批佇列（每次 Cron 最多抓取 ${maxSourcesPerCron} 個來源）以確保維持免費額度。`
-    );
+    warnings.push(`已啟用分批佇列（每次最多 ${maxSourcesPerCron} 個來源）以維持 50 子請求上限內`);
   }
 
   if (d1WritesPct > 70) {
     status = "exceeded";
-    warnings.push(
-      `預估每日 D1 寫入量達 ${dailyD1WritesEst.toLocaleString()} 列（${d1WritesPct}%），接近每日 100,000 列免費上限！`
-    );
+    warnings.push(`預估 D1 日寫入 ${dailyD1WritesEst.toLocaleString()} 列（${d1WritesPct}%），逼近上限`);
   } else if (d1WritesPct > 35 && status === "safe") {
     status = "warning";
-    warnings.push(
-      `預估每日 D1 寫入量為 ${dailyD1WritesEst.toLocaleString()} 列（${d1WritesPct}%）。`
-    );
+    warnings.push(`預估 D1 日寫入 ${dailyD1WritesEst.toLocaleString()} 列（${d1WritesPct}%）`);
   }
 
   if (peakSubrequestsPerCron > 42) {
     status = "exceeded";
-    warnings.push(
-      `單次 Cron 子請求峰值預估為 ${peakSubrequestsPerCron}/50，存在超出 Cloudflare Workers 免費方案上限風險！`
-    );
+    warnings.push(`單次子請求峰值 ${peakSubrequestsPerCron}/50，接近上限`);
   }
 
   if (warnings.length === 0) {
-    recommendations.push(
-      `目前設定完全符合 Cloudflare Workers + D1 免費額度（預估僅消耗每日請求 ${workerRequestPct}%、D1 寫入 ${d1WritesPct}%、Cron 觸發器 2/3）。`
-    );
+    recommendations.push("目前均在免費額度內");
   }
 
   return {

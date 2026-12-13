@@ -35,6 +35,7 @@ import {
   crawlSingleSource,
   getVancouverDateString,
   getVancouverRetentionCutoffIso,
+  getVancouverTomorrowStartUtcIso,
   pruneExpiredFeedItems,
   runScheduledCrawl,
 } from "./services/crawler";
@@ -526,40 +527,41 @@ app.get("/api/feed", async (c) => {
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
-  const nowIso = new Date().toISOString();
-  const cutoffIso = getVancouverRetentionCutoffIso(retentionDays);
+  const now = new Date();
+  const todayStr = getVancouverDateString(now);
+  const cutoffIso = getVancouverRetentionCutoffIso(retentionDays, now);
+  const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
 
-  // Exclude already published items from feed inbox (dedupe_hash stays in DB so they won't be re-crawled)
-  const where: string[] = [
-    "f.is_deleted = 0",
-    "f.status != 'published'",
-    "f.fetched_at >= ?",
-    "(f.published_at IS NULL OR f.published_at >= ? OR f.published_at > ?)",
-  ];
-  const params: unknown[] = [cutoffIso, cutoffIso, nowIso];
+  // Immediately purge events whose end date has arrived (完結當日自動刪除)
+  await c.env.DB.prepare(
+    `DELETE FROM feed_items
+     WHERE is_deleted = 0
+       AND is_event = 1
+       AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+       AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
+  )
+    .bind(todayStr)
+    .run();
+
+  const commonWhere: string[] = ["f.is_deleted = 0", "f.status != 'published'"];
+  const commonParams: unknown[] = [];
 
   if (channelId) {
-    where.push("f.channel_id = ?");
-    params.push(channelId);
+    commonWhere.push("f.channel_id = ?");
+    commonParams.push(channelId);
   }
   if (sourceId) {
-    where.push("f.source_id = ?");
-    params.push(sourceId);
+    commonWhere.push("f.source_id = ?");
+    commonParams.push(sourceId);
   }
   if (search) {
-    where.push("(f.title LIKE ? OR f.summary LIKE ? OR COALESCE(f.price_text, '') LIKE ?)");
+    commonWhere.push("(f.title LIKE ? OR f.summary LIKE ? OR COALESCE(f.price_text, '') LIKE ?)");
     const pattern = `%${search}%`;
-    params.push(pattern, pattern, pattern);
+    commonParams.push(pattern, pattern, pattern);
   }
 
-  const whereSql = where.join(" AND ");
-
-  const [countRow, rows] = await Promise.all([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${whereSql}`)
-      .bind(...params)
-      .first<{ total: number }>(),
-    c.env.DB.prepare(
-      `SELECT f.*,
+  const commonSql = commonWhere.join(" AND ");
+  const selectJoin = `SELECT f.*,
               ds.name AS source_name,
               ds.type AS source_type,
               ch.name AS channel_name,
@@ -567,18 +569,67 @@ app.get("/api/feed", async (c) => {
               ch.color AS channel_color
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
-       LEFT JOIN channels ch ON ch.id = f.channel_id
-       WHERE ${whereSql}
+       LEFT JOIN channels ch ON ch.id = f.channel_id`;
+
+  // 1. Main feed: non-event items within retention window (up to end of today Vancouver)
+  const mainWhereSql = `${commonSql}
+    AND f.is_event = 0
+    AND f.fetched_at >= ?
+    AND (f.published_at IS NULL OR (f.published_at >= ? AND f.published_at < ?))`;
+  const mainParams = [...commonParams, cutoffIso, cutoffIso, tomorrowStartIso];
+
+  // 2. Future list (頂部「未來」): future events (start > today) + any future-dated items (published_at >= tomorrow), sorted newest-to-oldest
+  const futureWhereSql = `${commonSql}
+    AND (
+      (f.is_event = 1 AND f.event_start_date IS NOT NULL AND f.event_start_date > ?)
+      OR (f.is_event = 0 AND f.published_at IS NOT NULL AND f.published_at >= ?)
+    )`;
+  const futureParams = [...commonParams, todayStr, tomorrowStartIso];
+
+  // 3. Ongoing list (下方「進行中」): events ONLY that have started (<= today) and haven't reached their end date (> today)
+  const ongoingWhereSql = `${commonSql}
+    AND f.is_event = 1
+    AND (f.event_start_date IS NULL OR f.event_start_date <= ?)
+    AND COALESCE(NULLIF(f.event_end_date, ''), f.event_start_date) > ?`;
+  const ongoingParams = [...commonParams, todayStr, todayStr];
+
+  const [countRow, mainRows, futureRows, ongoingRows] = await Promise.all([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`)
+      .bind(...mainParams)
+      .first<{ total: number }>(),
+    c.env.DB.prepare(
+      `${selectJoin}
+       WHERE ${mainWhereSql}
        ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
        LIMIT ? OFFSET ?`
     )
-      .bind(...params, limit, offset)
+      .bind(...mainParams, limit, offset)
+      .all<FeedItem>(),
+    c.env.DB.prepare(
+      `${selectJoin}
+       WHERE ${futureWhereSql}
+       ORDER BY COALESCE(f.event_start_date, substr(f.published_at, 1, 10)) DESC,
+                COALESCE(f.published_at, f.fetched_at) DESC
+       LIMIT 100`
+    )
+      .bind(...futureParams)
+      .all<FeedItem>(),
+    c.env.DB.prepare(
+      `${selectJoin}
+       WHERE ${ongoingWhereSql}
+       ORDER BY COALESCE(f.event_start_date, '') DESC,
+                COALESCE(f.published_at, f.fetched_at) DESC
+       LIMIT 100`
+    )
+      .bind(...ongoingParams)
       .all<FeedItem>(),
   ]);
 
   return c.json({
-    items: rows.results,
+    items: mainRows.results,
     total: countRow?.total ?? 0,
+    futureItems: futureRows.results,
+    ongoingEvents: ongoingRows.results,
     limit,
     offset,
     retentionDays,

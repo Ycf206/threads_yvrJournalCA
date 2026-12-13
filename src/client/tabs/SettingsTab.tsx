@@ -1,16 +1,19 @@
 import { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Copy,
   Database,
   Edit3,
   Eraser,
+  Gauge,
   KeyRound,
   Layers,
   Loader2,
   Plus,
   RefreshCw,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Trash2,
@@ -19,15 +22,11 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  EMOJI_LEVEL_LABELS,
   FEED_RETENTION_OPTIONS,
   GEMINI_MODELS,
   PAST_POSTS_LIMIT_OPTIONS,
-  POST_TONE_OPTIONS,
   THINKING_LEVEL_LABELS,
   type Channel,
-  type EmojiLevel,
-  type PostTone,
   type SystemStatus,
   type ThinkingLevel,
 } from "../../shared/types";
@@ -47,9 +46,9 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
   // Gemini style & writing rules list
   const [usePastPosts, setUsePastPosts] = useState(status.geminiUsePastPosts);
   const [pastPostsLimit, setPastPostsLimit] = useState(status.geminiPastPostsLimit);
-  const [defaultTone, setDefaultTone] = useState<PostTone>(status.geminiDefaultTone);
-  const [defaultEmoji, setDefaultEmoji] = useState<EmojiLevel>(status.geminiDefaultEmoji);
-  const [defaultMaxLength, setDefaultMaxLength] = useState(status.geminiDefaultMaxLength);
+  const [defaultMaxLengthInput, setDefaultMaxLengthInput] = useState(
+    String(status.geminiDefaultMaxLength)
+  );
   const [writingRules, setWritingRules] = useState<string[]>(status.geminiWritingRules);
   const [newRuleText, setNewRuleText] = useState("");
   const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
@@ -64,7 +63,9 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
   const [amazonVersion, setAmazonVersion] = useState(status.amazonCredentialVersion);
   const [amazonPartnerTag, setAmazonPartnerTag] = useState(status.amazonPartnerTag);
   const [autoRefreshToken, setAutoRefreshToken] = useState(status.autoRefreshThreadsToken);
-  const [maxSourcesPerCron, setMaxSourcesPerCron] = useState(status.maxSourcesPerCron);
+  const [maxSourcesPerCronInput, setMaxSourcesPerCronInput] = useState(
+    String(status.maxSourcesPerCron)
+  );
   const [feedRetentionDays, setFeedRetentionDays] = useState(status.feedRetentionDays);
   const [logRetentionDays, setLogRetentionDays] = useState(status.logRetentionDays);
 
@@ -93,16 +94,40 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     setAmazonVersion(status.amazonCredentialVersion);
     setAmazonPartnerTag(status.amazonPartnerTag);
     setAutoRefreshToken(status.autoRefreshThreadsToken);
-    setMaxSourcesPerCron(status.maxSourcesPerCron);
+    setMaxSourcesPerCronInput(String(status.maxSourcesPerCron));
     setFeedRetentionDays(status.feedRetentionDays);
     setLogRetentionDays(status.logRetentionDays);
     setUsePastPosts(status.geminiUsePastPosts);
     setPastPostsLimit(status.geminiPastPostsLimit);
-    setDefaultTone(status.geminiDefaultTone);
-    setDefaultEmoji(status.geminiDefaultEmoji);
-    setDefaultMaxLength(status.geminiDefaultMaxLength);
+    setDefaultMaxLengthInput(String(status.geminiDefaultMaxLength));
     setWritingRules(status.geminiWritingRules);
   }, [status]);
+
+  function commitMaxLength() {
+    const parsed = Number.parseInt(defaultMaxLengthInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setDefaultMaxLengthInput(String(status.geminiDefaultMaxLength));
+      return;
+    }
+    const clamped = Math.max(120, Math.min(490, parsed));
+    setDefaultMaxLengthInput(String(clamped));
+    if (clamped !== status.geminiDefaultMaxLength) {
+      void autoSavePatch({ geminiDefaultMaxLength: clamped });
+    }
+  }
+
+  function commitMaxSourcesPerCron() {
+    const parsed = Number.parseInt(maxSourcesPerCronInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setMaxSourcesPerCronInput(String(status.maxSourcesPerCron));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(10, parsed));
+    setMaxSourcesPerCronInput(String(clamped));
+    if (clamped !== status.maxSourcesPerCron) {
+      void autoSavePatch({ maxSourcesPerCron: clamped });
+    }
+  }
 
   const currentModelMeta =
     GEMINI_MODELS.find((m) => m.id === geminiModel) ?? GEMINI_MODELS[0];
@@ -415,7 +440,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
             <h2 className="text-sm font-semibold text-slate-900">Gemini 帖文風格</h2>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
             <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
               <input
                 type="checkbox"
@@ -429,80 +454,45 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
               />
               自動打包 Threads 過往帖文給 Gemini 參考風格
             </label>
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">參考篇數</span>
-              <select
-                aria-label="參考篇數"
-                disabled={!usePastPosts}
-                value={pastPostsLimit}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  setPastPostsLimit(next);
-                  void autoSavePatch({ geminiPastPostsLimit: next });
-                }}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:opacity-50"
-              >
-                {PAST_POSTS_LIMIT_OPTIONS.map((n) => (
-                  <option key={n} value={n}>
-                    {n} 篇
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">預設語氣</label>
-              <select
-                value={defaultTone}
-                onChange={(e) => {
-                  const next = e.target.value as PostTone;
-                  setDefaultTone(next);
-                  void autoSavePatch({ geminiDefaultTone: next });
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              >
-                {POST_TONE_OPTIONS.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">Emoji 程度</label>
-              <select
-                value={defaultEmoji}
-                onChange={(e) => {
-                  const next = e.target.value as EmojiLevel;
-                  setDefaultEmoji(next);
-                  void autoSavePatch({ geminiDefaultEmoji: next });
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              >
-                {(Object.keys(EMOJI_LEVEL_LABELS) as EmojiLevel[]).map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {EMOJI_LEVEL_LABELS[lvl]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">字數上限</label>
-              <input
-                type="number"
-                min={120}
-                max={490}
-                value={defaultMaxLength}
-                onChange={(e) => setDefaultMaxLength(Number(e.target.value))}
-                onBlur={() =>
-                  void autoSavePatch({
-                    geminiDefaultMaxLength: Math.max(120, Math.min(490, defaultMaxLength || 450)),
-                  })
-                }
-                className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              />
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">參考篇數</span>
+                <select
+                  aria-label="參考篇數"
+                  disabled={!usePastPosts}
+                  value={pastPostsLimit}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setPastPostsLimit(next);
+                    void autoSavePatch({ geminiPastPostsLimit: next });
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:opacity-50"
+                >
+                  {PAST_POSTS_LIMIT_OPTIONS.map((n) => (
+                    <option key={n} value={n}>
+                      {n} 篇
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">字數上限</span>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="字數上限"
+                  value={defaultMaxLengthInput}
+                  onChange={(e) => setDefaultMaxLengthInput(e.target.value.replace(/\D/g, ""))}
+                  onBlur={commitMaxLength}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="450"
+                  className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-center font-mono text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
             </div>
           </div>
 
@@ -930,26 +920,120 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
                 單次排程抓取上限
               </label>
               <input
-                type="number"
-                min={1}
-                max={10}
-                value={maxSourcesPerCron}
-                onChange={(e) => setMaxSourcesPerCron(Number(e.target.value))}
-                onBlur={() =>
-                  void autoSavePatch({
-                    maxSourcesPerCron: Math.max(1, Math.min(10, maxSourcesPerCron || 6)),
-                  })
-                }
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                type="text"
+                inputMode="numeric"
+                aria-label="單次排程抓取上限"
+                value={maxSourcesPerCronInput}
+                onChange={(e) => setMaxSourcesPerCronInput(e.target.value.replace(/\D/g, ""))}
+                onBlur={commitMaxSourcesPerCron}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder="6"
+                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
               />
             </div>
           </div>
-
-          <div className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2 text-xs">
-            <span className="font-medium text-slate-700">Cloudflare R2 圖片上傳</span>
-            <SecretBadge ok={status.secrets.r2UploadsConfigured} />
-          </div>
         </section>
+      </div>
+
+      {/* Cloudflare 免費額度檢查 (Moved from Sources tab, simplified & updated limits) */}
+      <QuotaCheckCard quota={status.quota} />
+    </div>
+  );
+}
+
+function QuotaCheckCard({ quota }: { quota: SystemStatus["quota"] }) {
+  const cardTone =
+    quota.status === "safe"
+      ? "border-emerald-200 bg-emerald-50/70"
+      : quota.status === "warning"
+        ? "border-amber-200 bg-amber-50/70"
+        : "border-rose-200 bg-rose-50/70";
+
+  return (
+    <section className={`rounded-2xl border p-4 ${cardTone}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {quota.status === "safe" ? (
+            <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" />
+          ) : (
+            <AlertTriangle
+              className={`h-4 w-4 shrink-0 ${
+                quota.status === "warning" ? "text-amber-700" : "text-rose-700"
+              }`}
+            />
+          )}
+          <h2 className="text-sm font-semibold text-slate-900">Cloudflare 免費額度檢查</h2>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              quota.status === "safe"
+                ? "bg-emerald-200/80 text-emerald-900"
+                : quota.status === "warning"
+                  ? "bg-amber-200/80 text-amber-900"
+                  : "bg-rose-200/80 text-rose-900"
+            }`}
+          >
+            {quota.status === "safe" ? "正常" : quota.status === "warning" ? "注意" : "超額風險"}
+          </span>
+        </div>
+        <span className="inline-flex items-center gap-1 font-mono text-xs text-slate-600">
+          <Gauge className="h-3.5 w-3.5" />
+          Cron {quota.cronTriggerCount}/{quota.cronTriggerLimit}
+        </span>
+      </div>
+
+      <div className="mt-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+        <QuotaBar
+          label="每日請求"
+          value={`${quota.dailyWorkerRequestsEst.toLocaleString()} / 100,000`}
+          pct={quota.workerRequestPct}
+        />
+        <QuotaBar
+          label="單次子請求"
+          value={`${quota.peakSubrequestsPerCron} / ${quota.subrequestLimitPerInvocation}`}
+          pct={quota.subrequestPct}
+        />
+        <QuotaBar
+          label="D1 寫入 / 日"
+          value={`${quota.dailyD1WritesEst.toLocaleString()} / 100,000`}
+          pct={quota.d1WritesPct}
+        />
+        <QuotaBar
+          label="D1 讀取 / 日"
+          value={`${quota.dailyD1ReadsEst.toLocaleString()} / 5,000,000`}
+          pct={quota.d1ReadsPct}
+        />
+      </div>
+
+      {quota.warnings.length > 0 && (
+        <div className="mt-2.5 space-y-1 text-xs">
+          {quota.warnings.map((w, idx) => (
+            <p key={idx} className="font-medium text-rose-800">
+              ⚠️ {w}
+            </p>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function QuotaBar({ label, value, pct }: { label: string; value: string; pct: number }) {
+  const safePct = Math.min(100, Math.max(2, pct));
+  const barColor =
+    pct >= 80 ? "bg-rose-500" : pct >= 45 ? "bg-amber-500" : "bg-emerald-500";
+  return (
+    <div className="rounded-xl border border-white/70 bg-white/85 p-2.5">
+      <div className="flex items-center justify-between text-[11px] text-slate-500">
+        <span>{label}</span>
+        <span className="font-mono font-semibold text-slate-700">{pct}%</span>
+      </div>
+      <div className="mt-1 font-mono text-xs font-semibold text-slate-900">{value}</div>
+      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+        <div className={`h-full rounded-full ${barColor}`} style={{ width: `${safePct}%` }} />
       </div>
     </div>
   );

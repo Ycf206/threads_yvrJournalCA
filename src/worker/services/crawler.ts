@@ -79,6 +79,16 @@ export function getVancouverRetentionCutoffIso(
 }
 
 /**
+ * Returns the UTC ISO start timestamp for tomorrow 00:00:00 America/Vancouver.
+ */
+export function getVancouverTomorrowStartUtcIso(now: Date = new Date()): string {
+  const todayStr = getVancouverDateString(now);
+  const [y, m, d] = todayStr.split("-").map(Number);
+  const tomorrowCalendarDate = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0));
+  return getVancouverDayStartUtcIso(tomorrowCalendarDate.toISOString().slice(0, 10));
+}
+
+/**
  * Streams a fetch Response up to `maxBytes` so large pages never exhaust Worker memory.
  */
 async function readBoundedText(
@@ -159,11 +169,31 @@ function extractTagContent(block: string, tagNames: string[]): string {
   return "";
 }
 
+function upgradeBloggerImageUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.hostname.endsWith("blogger.googleusercontent.com") ||
+      parsed.hostname.endsWith("bp.blogspot.com")
+    ) {
+      parsed.pathname = parsed.pathname.replace(
+        /\/(?:s\d+(?:-w\d+-h\d+)?(?:-c)?|w\d+-h\d+(?:-c)?)\//,
+        "/s1200/"
+      );
+      return parsed.toString();
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
 /**
- * Prioritizes full-resolution <media:content> (picking the widest candidate)
- * over small <media:thumbnail> tags so Threads preview images stay crisp.
+ * Prioritizes full-resolution <media:content> (picking the widest candidate),
+ * <enclosure>, and decoded inline <img> tags over small <media:thumbnail> tags
+ * so Threads preview images stay crisp (including Blogger/Atom feeds like BrandEating).
  */
-function extractFirstImageUrl(block: string): string | null {
+function extractFirstImageUrl(block: string, rawSummary = ""): string | null {
   const mediaContents = [...block.matchAll(/<media:content\b([^>]+)>/gi)];
   let bestUrl: string | null = null;
   let bestWidth = -1;
@@ -187,20 +217,24 @@ function extractFirstImageUrl(block: string): string | null {
       bestWidth = width;
     }
   }
-  if (bestUrl) return bestUrl;
+  if (bestUrl) return upgradeBloggerImageUrl(bestUrl);
 
   const enclosureMatch =
     block.match(/<enclosure[^>]+type=["']image\/[^"']+["'][^>]+url=["'](https?:\/\/[^"']+)["']/i) ??
     block.match(/<enclosure[^>]+url=["'](https?:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i);
-  if (enclosureMatch?.[1]) return decodeHtmlEntities(enclosureMatch[1]);
+  if (enclosureMatch?.[1]) return upgradeBloggerImageUrl(decodeHtmlEntities(enclosureMatch[1]));
 
-  const imgMatch = block.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
-  if (imgMatch?.[1] && !/gravatar|emoji|pixel|1x1/i.test(imgMatch[1])) {
-    return decodeHtmlEntities(imgMatch[1]);
+  const decodedSummary = rawSummary ? decodeHtmlEntities(rawSummary) : "";
+  for (const source of [block, decodedSummary]) {
+    if (!source) continue;
+    const imgMatch = source.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+    if (imgMatch?.[1] && !/gravatar|emoji|pixel|1x1/i.test(imgMatch[1])) {
+      return upgradeBloggerImageUrl(decodeHtmlEntities(imgMatch[1]));
+    }
   }
 
   const thumbMatch = block.match(/<media:thumbnail[^>]+url=["'](https?:\/\/[^"']+)["']/i);
-  return thumbMatch?.[1] ? decodeHtmlEntities(thumbMatch[1]) : null;
+  return thumbMatch?.[1] ? upgradeBloggerImageUrl(decodeHtmlEntities(thumbMatch[1])) : null;
 }
 
 function parseDateSafe(raw: string): string | null {
@@ -241,6 +275,7 @@ export function parseRssOrAtomXml(
     if (!rawLink) {
       const atomLink =
         block.match(/<link[^>]+rel=["']alternate["'][^>]+href=["']([^"']+)["']/i) ??
+        block.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']alternate["']/i) ??
         block.match(/<link[^>]+href=["']([^"']+)["']/i);
       rawLink = atomLink?.[1] ?? "";
     }
@@ -263,7 +298,7 @@ export function parseRssOrAtomXml(
         "atom:updated",
       ])
     );
-    const imageUrl = extractFirstImageUrl(block) ?? extractFirstImageUrl(rawSummary);
+    const imageUrl = extractFirstImageUrl(block, rawSummary);
 
     candidates.push({
       externalId: guid,
@@ -466,8 +501,14 @@ export function parseEventbriteJsonLd(
         if (!title || !url || seenUrls.has(url)) continue;
         seenUrls.add(url);
 
-        const startDate = String(obj.startDate ?? "").trim();
-        const endDate = String(obj.endDate ?? "").trim();
+        const startRaw = String(obj.startDate ?? "").trim();
+        const endRaw = String(obj.endDate ?? "").trim();
+        const startDate = formatVancouverEventDate(startRaw);
+        const endDate = formatVancouverEventDate(endRaw) || startDate;
+        const dateRange =
+          startDate && endDate && endDate !== startDate
+            ? `${startDate} 至 ${endDate}`
+            : startDate;
         const desc = stripHtmlTags(String(obj.description ?? "")).trim();
         const loc = obj.location as Record<string, unknown> | undefined;
         const venue = String(loc?.name ?? "").trim();
@@ -482,10 +523,8 @@ export function parseEventbriteJsonLd(
         }
 
         const summaryParts: string[] = [];
-        if (startDate) {
-          summaryParts.push(
-            `活動日期：${startDate}${endDate && endDate !== startDate ? ` – ${endDate}` : ""}`
-          );
+        if (dateRange) {
+          summaryParts.push(`活動日期：${dateRange}`);
         }
         if (venue) summaryParts.push(`地點：${venue}`);
         if (desc) summaryParts.push(desc);
@@ -498,8 +537,11 @@ export function parseEventbriteJsonLd(
           affiliateUrl: null,
           imageUrl,
           author: "Eventbrite",
-          priceText: startDate ? `📅 ${startDate.slice(0, 10)}` : null,
+          priceText: dateRange ? `📅 ${dateRange}` : null,
           publishedAt: nowIso,
+          isEvent: true,
+          eventStartDate: startDate || null,
+          eventEndDate: endDate || null,
           metadata: {
             parser: "eventbrite_jsonld",
             isUpcomingEvent: true,
@@ -547,9 +589,11 @@ export function buildDestinationVancouverSanityUrl(maxItems = 20): string {
 }
 
 function formatVancouverEventDate(rawIso: string): string {
-  if (!rawIso) return "";
-  const ms = Date.parse(rawIso);
-  if (!Number.isFinite(ms)) return rawIso.slice(0, 10);
+  const trimmed = rawIso.trim();
+  if (!trimmed) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return trimmed.slice(0, 10);
   return getVancouverDateString(new Date(ms));
 }
 
@@ -606,10 +650,10 @@ export function parseDestinationVancouverEvents(
     const id = String(row._id ?? slug).trim();
     const url = `https://www.destinationvancouver.com/events/listings/${encodeURIComponent(slug)}`;
 
-    const startRaw = String(row.nextDate ?? row.startDate ?? "").trim();
+    const startRaw = String(row.startDate ?? row.nextDate ?? "").trim();
     const endRaw = String(row.endDate ?? "").trim();
     const startDate = formatVancouverEventDate(startRaw);
-    const endDate = formatVancouverEventDate(endRaw);
+    const endDate = formatVancouverEventDate(endRaw) || startDate;
     const dateRange =
       startDate && endDate && endDate !== startDate
         ? `${startDate} 至 ${endDate}`
@@ -617,7 +661,6 @@ export function parseDestinationVancouverEvents(
 
     const venue = stripHtmlTags(String(row.venue ?? "")).trim();
     const address = stripHtmlTags(String(row.address ?? "")).trim();
-    const isFree = row.isFree === true;
     const desc = stripHtmlTags(String(row.description ?? "")).trim();
     const imageUrl = normalizeSanityImageUrl(String(row.imageUrl ?? ""));
 
@@ -632,12 +675,7 @@ export function parseDestinationVancouverEvents(
     } else if (address) {
       summaryParts.push(`地點：${address}`);
     }
-    if (isFree) summaryParts.push("費用：免費入場");
     if (desc) summaryParts.push(desc);
-
-    const priceBits: string[] = [];
-    if (isFree) priceBits.push("免費");
-    if (dateRange) priceBits.push(`📅 ${dateRange}`);
 
     candidates.push({
       externalId: `dv-event:${id}`,
@@ -647,15 +685,17 @@ export function parseDestinationVancouverEvents(
       affiliateUrl: null,
       imageUrl,
       author: "Destination Vancouver",
-      priceText: priceBits.length > 0 ? priceBits.join(" · ") : null,
+      priceText: dateRange ? `📅 ${dateRange}` : null,
       publishedAt: nowIso,
+      isEvent: true,
+      eventStartDate: startDate || null,
+      eventEndDate: endDate || null,
       metadata: {
         parser: "destination_vancouver",
         isUpcomingEvent: true,
         startDate,
         endDate,
         venue,
-        isFree,
       },
     });
   }
@@ -1200,13 +1240,21 @@ export async function crawlSingleSource(
     }
 
     // Keep only items within the Vancouver date window (default: today only),
-    // while allowing upcoming events & today's flyers
+    // while allowing upcoming/ongoing events (excluding events ending today or earlier) & today's flyers
+    const todayDateStr = getVancouverDateString(now);
     let skippedOutdated = 0;
     const freshCandidates: CrawledItemCandidate[] = [];
     for (const candidate of candidates) {
-      const isUpcoming = Boolean(candidate.metadata?.isUpcomingEvent);
+      const isEvent = Boolean(candidate.isEvent || candidate.metadata?.isUpcomingEvent);
       const isFlyer = Boolean(candidate.metadata?.isFlyer);
-      if (!isUpcoming && !isFlyer && candidate.publishedAt) {
+
+      if (isEvent) {
+        const effEnd = (candidate.eventEndDate || candidate.eventStartDate || "").slice(0, 10);
+        if (effEnd && effEnd <= todayDateStr) {
+          skippedOutdated++;
+          continue;
+        }
+      } else if (!isFlyer && candidate.publishedAt) {
         const pubMs = Date.parse(candidate.publishedAt);
         if (Number.isFinite(pubMs) && pubMs < retentionCutoffMs) {
           skippedOutdated++;
@@ -1274,13 +1322,27 @@ export async function crawlSingleSource(
         `INSERT OR IGNORE INTO feed_items (
           id, source_id, channel_id, external_id, dedupe_hash, title_fingerprint,
           title, summary, url, affiliate_url, image_url, author, price_text,
-          metadata_json, published_at, fetched_at, status, is_deleted
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0)`
+          metadata_json, published_at, fetched_at, status, is_deleted,
+          is_event, event_start_date, event_end_date
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0, ?, ?, ?)`
       );
 
       await db.batch(
-        toInsert.map((entry) =>
-          insertStmt.bind(
+        toInsert.map((entry) => {
+          const isEvent =
+            entry.candidate.isEvent || Boolean(entry.candidate.metadata?.isUpcomingEvent) ? 1 : 0;
+          const eventStartDate =
+            entry.candidate.eventStartDate ||
+            (typeof entry.candidate.metadata?.startDate === "string"
+              ? entry.candidate.metadata.startDate.slice(0, 10) || null
+              : null);
+          const eventEndDate =
+            entry.candidate.eventEndDate ||
+            (typeof entry.candidate.metadata?.endDate === "string"
+              ? entry.candidate.metadata.endDate.slice(0, 10) || null
+              : null) ||
+            eventStartDate;
+          return insertStmt.bind(
             `item_${crypto.randomUUID()}`,
             source.id,
             entry.candidate.externalId,
@@ -1295,9 +1357,12 @@ export async function crawlSingleSource(
             entry.candidate.priceText,
             JSON.stringify(entry.candidate.metadata),
             entry.candidate.publishedAt ?? nowIso,
-            nowIso
-          )
-        )
+            nowIso,
+            isEvent,
+            eventStartDate,
+            eventEndDate
+          );
+        })
       );
     }
 
@@ -1382,21 +1447,51 @@ export async function crawlSingleSource(
 }
 
 /**
- * Prunes expired feed items from D1 based on `feed_retention_days` (default 1 = today only)
- * and cleans up old soft-deleted tombstones after a short buffer so the database stays lean.
+ * Prunes expired feed items from D1:
+ * - Regular non-event items older than `feed_retention_days` (preserving future-dated items)
+ * - Events whose end date has reached today or earlier (完結當日自動刪除), while retaining
+ *   unpublished & undeleted future/ongoing events across days
+ * - Old soft-deleted tombstones after a short dedupe buffer
  */
 export async function pruneExpiredFeedItems(
   db: D1Database,
-  retentionDays: number
+  retentionDays: number,
+  now: Date = new Date()
 ): Promise<{ deletedItems: number; deletedTombstones: number }> {
   const safeDays = Math.max(1, Math.min(30, Math.floor(retentionDays)));
-  const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays);
+  const todayStr = getVancouverDateString(now);
+  const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays, now);
+  const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
   const tombstoneBufferDays = Math.max(safeDays + 2, 7);
-  const tombstoneCutoffIso = getVancouverRetentionCutoffIso(tombstoneBufferDays);
+  const tombstoneCutoffIso = getVancouverRetentionCutoffIso(tombstoneBufferDays, now);
 
-  const [activeRes, tombRes] = await db.batch([
+  const [regularRes, endedEventsRes, datelessEventsRes, tombRes] = await db.batch([
     db
-      .prepare(`DELETE FROM feed_items WHERE is_deleted = 0 AND fetched_at < ?`)
+      .prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND is_event = 0
+           AND fetched_at < ?
+           AND (published_at IS NULL OR published_at < ?)`
+      )
+      .bind(activeCutoffIso, tomorrowStartIso),
+    db
+      .prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND is_event = 1
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
+      )
+      .bind(todayStr),
+    db
+      .prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND is_event = 1
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NULL
+           AND fetched_at < ?`
+      )
       .bind(activeCutoffIso),
     db
       .prepare(`DELETE FROM feed_items WHERE is_deleted = 1 AND COALESCE(deleted_at, fetched_at) < ?`)
@@ -1404,7 +1499,10 @@ export async function pruneExpiredFeedItems(
   ]);
 
   return {
-    deletedItems: activeRes.meta.changes ?? 0,
+    deletedItems:
+      (regularRes.meta.changes ?? 0) +
+      (endedEventsRes.meta.changes ?? 0) +
+      (datelessEventsRes.meta.changes ?? 0),
     deletedTombstones: tombRes.meta.changes ?? 0,
   };
 }

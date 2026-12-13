@@ -240,6 +240,9 @@ export interface FeedItem {
   fetched_at: string;
   status: FeedItemStatus;
   is_deleted: number;
+  is_event?: number;
+  event_start_date?: string | null;
+  event_end_date?: string | null;
 }
 
 export interface Post {

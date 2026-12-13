@@ -312,10 +312,10 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
               return (
                 <div key={log.id} className="px-4 py-2.5 text-xs hover:bg-slate-50/70 transition">
                   <div
-                    className={`flex flex-wrap items-center gap-2 ${hasMetadata ? "cursor-pointer" : ""}`}
+                    className={`flex items-start sm:items-center gap-2 ${hasMetadata ? "cursor-pointer" : ""}`}
                     onClick={() => hasMetadata && setExpandedId(isExpanded ? null : log.id)}
                   >
-                    <span className="w-4 shrink-0 text-slate-400">
+                    <span className="mt-0.5 sm:mt-0 w-4 shrink-0 text-slate-400">
                       {hasMetadata ? (
                         isExpanded ? (
                           <ChevronDown className="h-3.5 w-3.5" />
@@ -324,19 +324,19 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
                         )
                       ) : null}
                     </span>
-                    <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                    <span className="font-mono text-[11px] text-slate-400 whitespace-nowrap shrink-0">
                       {formatVancouverTime(log.created_at)}
                     </span>
                     <span
-                      className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold ${levelMeta.className}`}
+                      className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold ${levelMeta.className}`}
                     >
                       {levelMeta.badge}
                     </span>
-                    <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                      {catLabel}
-                    </span>
-                    <span className="flex-1 text-slate-800 leading-relaxed break-words">
+                    <span className="min-w-0 flex-1 text-slate-800 leading-relaxed break-words">
                       {log.message}
+                    </span>
+                    <span className="ml-auto shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                      {catLabel}
                     </span>
                   </div>
 

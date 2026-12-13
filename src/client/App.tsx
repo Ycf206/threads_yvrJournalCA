@@ -233,8 +233,8 @@ export function App() {
                 <>
                   <button
                     type="button"
-                    onClick={() => setActiveTab("sources")}
-                    title="Cloudflare 免費額度狀態"
+                    onClick={() => setActiveTab("settings")}
+                    title="Cloudflare 免費額度檢查"
                     className={`hidden md:inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                       status.quota.status === "safe"
                         ? "border-emerald-200 bg-emerald-50 text-emerald-800"
@@ -341,7 +341,6 @@ export function App() {
               <SourcesTab
                 sources={sources}
                 crawlerEnabled={status.crawlerEnabled}
-                quota={status.quota}
                 onRefresh={loadBootstrap}
                 notify={notify}
               />

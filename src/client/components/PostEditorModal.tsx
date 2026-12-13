@@ -138,7 +138,6 @@ export function PostEditorModal({
     draft?.include_source_url ?? false
   );
   const [customInstruction, setCustomInstruction] = useState("");
-  const [pastPostsUsed, setPastPostsUsed] = useState(draft?.pastPostsUsed ?? 0);
   const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
   const [imgLoadFailed, setImgLoadFailed] = useState(false);
 
@@ -248,11 +247,7 @@ export function PostEditorModal({
         customInstruction: customInstruction.trim() || undefined,
       });
       setContent(res.draft.content);
-      setPastPostsUsed(res.pastPostsUsed);
-      notify(
-        "success",
-        `已以 Gemini 重新生成${res.pastPostsUsed > 0 ? `（參考 ${res.pastPostsUsed} 篇過往帖文）` : ""}`
-      );
+      notify("success", "已以 Gemini 重新生成");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
     } finally {
@@ -306,16 +301,9 @@ export function PostEditorModal({
       <div className="flex max-h-[95vh] sm:max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-base font-semibold text-slate-900">
-              {draft?.feed_item_id ? "編輯並發佈 Threads 帖文" : "撰寫 Threads 帖文"}
-            </h2>
-            {pastPostsUsed > 0 && (
-              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
-                已參考 {pastPostsUsed} 篇過往風格
-              </span>
-            )}
-          </div>
+          <h2 className="text-base font-semibold text-slate-900">
+            {draft?.feed_item_id ? "編輯並發佈 Threads 帖文" : "撰寫 Threads 帖文"}
+          </h2>
           <button
             type="button"
             onClick={handleCloseModal}
@@ -382,27 +370,27 @@ export function PostEditorModal({
 
             {/* Extra instruction bar for Gemini regeneration */}
             {draft?.feed_item_id && (
-              <div className="flex gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
+              <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
                 <input
                   type="text"
                   value={customInstruction}
                   onChange={(e) => setCustomInstruction(e.target.value)}
-                  placeholder="額外指令（例：更嚴肅客觀、精簡為 3 點、強調地點）"
+                  placeholder="額外指令"
                   className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={regenerating}
                   onClick={() => void handleRegenerate()}
-                  title="依額外指令重新生成"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  title="重新生成"
+                  aria-label="重新生成"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {regenerating ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Sparkles className="h-3.5 w-3.5" />
                   )}
-                  重新生成
                 </button>
               </div>
             )}
@@ -410,10 +398,7 @@ export function PostEditorModal({
             {/* Main Body Textarea */}
             <div>
               <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-medium text-slate-600">
-                  帖文內容（預覽與發佈時自動於起首加入{" "}
-                  {selectedChannel ? `【${selectedChannel.name}】` : "分台前綴"}）
-                </label>
+                <label className="text-xs font-medium text-slate-600">帖文內容</label>
                 <span
                   className={`text-xs font-mono ${
                     isOverLimit
@@ -607,14 +592,6 @@ export function PostEditorModal({
             <div className="sticky top-0 rounded-2xl border border-slate-200 bg-slate-50 p-4">
               <div className="mb-3 flex items-center justify-between text-xs font-medium text-slate-500">
                 <span>Threads 即時預覽</span>
-                {selectedChannel && (
-                  <span
-                    className="rounded-full px-2 py-0.5 text-[11px] font-medium text-white"
-                    style={{ backgroundColor: selectedChannel.color }}
-                  >
-                    {selectedChannel.name}
-                  </span>
-                )}
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">

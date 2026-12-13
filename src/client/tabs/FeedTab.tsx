@@ -1,9 +1,11 @@
 import { useEffect, useState, useCallback } from "react";
 import {
   Calendar,
+  CalendarClock,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ExternalLink,
+  Clock,
   Loader2,
   RefreshCw,
   Search,
@@ -46,9 +48,15 @@ export function FeedTab({
   notify,
 }: FeedTabProps) {
   const [items, setItems] = useState<FeedItem[]>([]);
+  const [futureItems, setFutureItems] = useState<FeedItem[]>([]);
+  const [ongoingEvents, setOngoingEvents] = useState<FeedItem[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [crawlingAll, setCrawlingAll] = useState(false);
+
+  // Collapsible Future (top) & Ongoing Events (bottom) sections — hidden by default
+  const [showFuture, setShowFuture] = useState(false);
+  const [showOngoing, setShowOngoing] = useState(false);
 
   // Filters & Pagination
   const [channelId, setChannelId] = useState("");
@@ -82,6 +90,8 @@ export function FeedTab({
         offset: (page - 1) * pageSize,
       });
       setItems(res.items);
+      setFutureItems(res.futureItems ?? []);
+      setOngoingEvents(res.ongoingEvents ?? []);
       setTotal(res.total);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "載入資訊失敗");
@@ -135,10 +145,7 @@ export function FeedTab({
         tone: selectedTone,
         includeSourceUrl: Boolean(item.affiliate_url),
       });
-      notify(
-        "success",
-        `已由 Gemini 生成帖文${res.pastPostsUsed > 0 ? `（參考 ${res.pastPostsUsed} 篇過往帖文）` : ""}`
-      );
+      notify("success", "已由 Gemini 生成帖文");
       onOpenPostComposer(res.draft);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
@@ -151,8 +158,8 @@ export function FeedTab({
     try {
       await api.updateFeedItem(item.id, { channel_id: nextChannelId || null });
       const ch = channels.find((c) => c.id === nextChannelId);
-      setItems((prev) =>
-        prev.map((it) =>
+      const patchList = (list: FeedItem[]) =>
+        list.map((it) =>
           it.id === item.id
             ? {
                 ...it,
@@ -162,24 +169,146 @@ export function FeedTab({
                 channel_color: ch?.color ?? null,
               }
             : it
-        )
-      );
+        );
+      setItems(patchList);
+      setFutureItems(patchList);
+      setOngoingEvents(patchList);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "更新分台失敗");
     }
   }
 
-  async function handleDeleteItem(item: FeedItem) {
+  async function handleDeleteItem(item: FeedItem, bucket: "main" | "future" | "ongoing") {
     setDeletingId(item.id);
     try {
       await api.deleteFeedItem(item.id);
-      setItems((prev) => prev.filter((it) => it.id !== item.id));
-      setTotal((t) => Math.max(0, t - 1));
+      if (bucket === "main") {
+        setItems((prev) => prev.filter((it) => it.id !== item.id));
+        setTotal((t) => Math.max(0, t - 1));
+      } else if (bucket === "future") {
+        setFutureItems((prev) => prev.filter((it) => it.id !== item.id));
+      } else {
+        setOngoingEvents((prev) => prev.filter((it) => it.id !== item.id));
+      }
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "刪除失敗");
     } finally {
       setDeletingId(null);
     }
+  }
+
+  function renderFeedItemRow(item: FeedItem, bucket: "main" | "future" | "ongoing") {
+    const isGenerating = generatingId === item.id;
+    const isDeleting = deletingId === item.id;
+    const displayTime = item.published_at || item.fetched_at;
+    const timeTooltip = item.published_at
+      ? `發佈時間：${formatVancouverTime(item.published_at)}｜抓取時間：${formatVancouverTime(item.fetched_at)}`
+      : `抓取時間：${formatVancouverTime(item.fetched_at)}`;
+    const cleanedBadge =
+      item.is_event && item.price_text
+        ? item.price_text.replace(/^免費(?:\s*·\s*)?/, "").trim() || null
+        : item.price_text;
+
+    return (
+      <article
+        key={item.id}
+        className="flex flex-col gap-3 p-3.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-start"
+      >
+        {item.image_url && (
+          <div className="h-36 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-20 sm:w-28">
+            <img
+              src={item.image_url}
+              alt=""
+              loading="lazy"
+              className="h-full w-full object-cover"
+              onError={(e) => {
+                (e.currentTarget.parentElement as HTMLElement).style.display = "none";
+              }}
+            />
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+              {item.source_name ?? "未知來源"}
+            </span>
+            {cleanedBadge && (
+              <span className="rounded-md bg-orange-50 px-2 py-0.5 font-medium text-orange-700">
+                {cleanedBadge}
+              </span>
+            )}
+            <span
+              className="ml-auto font-mono text-[11px] text-slate-400"
+              title={timeTooltip}
+            >
+              {formatVancouverTime(displayTime)}
+            </span>
+          </div>
+
+          <h3 className="text-sm font-semibold leading-snug text-slate-900">
+            <a
+              href={item.affiliate_url || item.url}
+              target="_blank"
+              rel="noreferrer"
+              className="hover:text-indigo-700 hover:underline break-words"
+            >
+              {item.title}
+            </a>
+          </h3>
+
+          {item.summary && (
+            <p className="line-clamp-2 text-xs leading-relaxed text-slate-600">{item.summary}</p>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <select
+              aria-label="指定分台"
+              value={item.channel_id ?? ""}
+              onChange={(e) => void handleChangeChannel(item, e.target.value)}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:border-slate-300 focus:outline-none"
+            >
+              <option value="">分台</option>
+              {channels.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.name}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={isGenerating}
+              onClick={() => void handleGenerate(item)}
+              title="生成帖文"
+              aria-label="生成帖文"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+            >
+              {isGenerating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => void handleDeleteItem(item, bucket)}
+              title="刪除"
+              aria-label="刪除資訊"
+              className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+            >
+              {isDeleting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+      </article>
+    );
   }
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
@@ -222,7 +351,6 @@ export function FeedTab({
             />
           </div>
 
-          {/* Crawl button visible in Row 1 on mobile, moved to far right on desktop */}
           <button
             type="button"
             disabled={crawlingAll}
@@ -305,14 +433,47 @@ export function FeedTab({
         </div>
       </div>
 
-      {/* Feed List */}
+      {/* Top Collapsible Section: 未來 (Future events & future-dated items, hidden by default, sorted newest-to-oldest) */}
+      {!loading && (
+        <div className="overflow-hidden rounded-2xl border border-indigo-200/80 bg-white shadow-xs">
+          <button
+            type="button"
+            onClick={() => setShowFuture((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 bg-indigo-50/60 px-4 py-2.5 text-left transition hover:bg-indigo-50"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-950">
+              <CalendarClock className="h-4 w-4 text-indigo-600" />
+              未來
+              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                {futureItems.length}
+              </span>
+            </span>
+            {showFuture ? (
+              <ChevronDown className="h-4 w-4 text-indigo-500" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-indigo-500" />
+            )}
+          </button>
+          {showFuture && (
+            <div className="divide-y divide-slate-100 border-t border-indigo-100">
+              {futureItems.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">目前沒有未來的活動或資訊</div>
+              ) : (
+                futureItems.map((item) => renderFeedItemRow(item, "future"))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main Feed List */}
       {loading ? (
         <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-14 text-xs text-slate-500">
           <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
           載入中...
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
           <p className="text-sm font-medium text-slate-700">目前沒有未發佈的新資訊</p>
           <button
             type="button"
@@ -328,118 +489,7 @@ export function FeedTab({
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
           <div className="divide-y divide-slate-100">
-            {items.map((item) => {
-              const isGenerating = generatingId === item.id;
-              const isDeleting = deletingId === item.id;
-              const displayTime = item.published_at || item.fetched_at;
-              const timeTooltip = item.published_at
-                ? `發佈時間：${formatVancouverTime(item.published_at)}｜抓取時間：${formatVancouverTime(item.fetched_at)}`
-                : `抓取時間：${formatVancouverTime(item.fetched_at)}`;
-
-              return (
-                <article
-                  key={item.id}
-                  className="flex flex-col gap-3 p-3.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-start"
-                >
-                  {item.image_url && (
-                    <div className="h-36 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-20 sm:w-28">
-                      <img
-                        src={item.image_url}
-                        alt=""
-                        loading="lazy"
-                        className="h-full w-full object-cover"
-                        onError={(e) => {
-                          (e.currentTarget.parentElement as HTMLElement).style.display = "none";
-                        }}
-                      />
-                    </div>
-                  )}
-
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-                        {item.source_name ?? "未知來源"}
-                      </span>
-                      {item.price_text && (
-                        <span className="rounded-md bg-orange-50 px-2 py-0.5 font-medium text-orange-700">
-                          {item.price_text}
-                        </span>
-                      )}
-                      <span
-                        className="ml-auto font-mono text-[11px] text-slate-400"
-                        title={timeTooltip}
-                      >
-                        {formatVancouverTime(displayTime)}
-                      </span>
-                    </div>
-
-                    <h3 className="text-sm font-semibold leading-snug text-slate-900">
-                      <a
-                        href={item.affiliate_url || item.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-start gap-1 hover:text-indigo-700 hover:underline break-words"
-                      >
-                        <span>{item.title}</span>
-                        <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      </a>
-                    </h3>
-
-                    {item.summary && (
-                      <p className="line-clamp-2 text-xs leading-relaxed text-slate-600">
-                        {item.summary}
-                      </p>
-                    )}
-
-                    <div className="flex items-center gap-2 pt-1">
-                      <select
-                        aria-label="指定分台"
-                        value={item.channel_id ?? ""}
-                        onChange={(e) => void handleChangeChannel(item, e.target.value)}
-                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:border-slate-300 focus:outline-none"
-                      >
-                        <option value="">分台</option>
-                        {channels.map((ch) => (
-                          <option key={ch.id} value={ch.id}>
-                            {ch.name}
-                          </option>
-                        ))}
-                      </select>
-
-                      <button
-                        type="button"
-                        disabled={isGenerating}
-                        onClick={() => void handleGenerate(item)}
-                        title="以 Gemini 生成 Threads 帖文"
-                        className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 py-1 text-xs font-semibold text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
-                      >
-                        {isGenerating ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-3.5 w-3.5" />
-                        )}
-                        {isGenerating ? "生成中" : "生成帖文"}
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => void handleDeleteItem(item)}
-                        title="刪除（保留防重複記錄）"
-                        aria-label="刪除資訊"
-                        className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                      >
-                        {isDeleting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
+            {items.map((item) => renderFeedItemRow(item, "main"))}
           </div>
 
           {/* Pagination & Page Size Footer */}
@@ -508,6 +558,39 @@ export function FeedTab({
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Bottom Collapsible Section: 進行中 (Ongoing events ONLY, hidden by default; auto-deleted on end date) */}
+      {!loading && (
+        <div className="overflow-hidden rounded-2xl border border-emerald-200/80 bg-white shadow-xs">
+          <button
+            type="button"
+            onClick={() => setShowOngoing((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 bg-emerald-50/60 px-4 py-2.5 text-left transition hover:bg-emerald-50"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950">
+              <Clock className="h-4 w-4 text-emerald-600" />
+              進行中
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                {ongoingEvents.length}
+              </span>
+            </span>
+            {showOngoing ? (
+              <ChevronDown className="h-4 w-4 text-emerald-600" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-emerald-600" />
+            )}
+          </button>
+          {showOngoing && (
+            <div className="divide-y divide-slate-100 border-t border-emerald-100">
+              {ongoingEvents.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">目前沒有進行中的活動</div>
+              ) : (
+                ongoingEvents.map((item) => renderFeedItemRow(item, "ongoing"))
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

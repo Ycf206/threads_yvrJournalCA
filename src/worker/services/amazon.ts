@@ -18,6 +18,9 @@ export interface CrawledItemCandidate {
   author: string | null;
   priceText: string | null;
   publishedAt: string | null;
+  isEvent?: boolean;
+  eventStartDate?: string | null;
+  eventEndDate?: string | null;
   metadata: Record<string, unknown>;
 }
 

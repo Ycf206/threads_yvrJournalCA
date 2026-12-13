@@ -64,6 +64,7 @@ describe("Free-tier quota estimator", () => {
     ]);
     expect(res.status).toBe("safe");
     expect(res.cronTriggerCount).toBe(2);
+    expect(res.cronTriggerLimit).toBe(5);
     expect(res.peakSubrequestsPerCron).toBeLessThanOrEqual(50);
     expect(res.workerRequestPct).toBeLessThan(5);
   });
@@ -208,6 +209,8 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(ebItems).toHaveLength(1);
     expect(ebItems[0].title).toBe("Vancouver Winter Market");
     expect(ebItems[0].imageUrl).toBe("https://img.evbuc.com/market.jpg");
+    expect(ebItems[0].isEvent).toBe(true);
+    expect(ebItems[0].eventStartDate).toBe("2026-12-15");
 
     const dvJson = JSON.stringify({
       result: [
@@ -221,7 +224,7 @@ describe("RSS, HTML & Specialized API parsers", () => {
           description: "Millions of sparkling holiday lights across VanDusen Botanical Garden.",
           venue: "VanDusen Botanical Garden",
           address: "5251 Oak St, Vancouver, BC",
-          isFree: false,
+          isFree: true,
           imageUrl:
             "https://cdn.sanity.io/images/flus6j8v/production/sample-1920x1080.webp",
         },
@@ -233,10 +236,33 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(dvItems[0].url).toBe(
       "https://www.destinationvancouver.com/events/listings/VanDusen-Festival-of-Lights-2611271500"
     );
+    expect(dvItems[0].isEvent).toBe(true);
+    expect(dvItems[0].eventStartDate).toBe("2026-11-27");
+    expect(dvItems[0].priceText).not.toContain("免費");
     expect(dvItems[0].imageUrl).toContain("fm=jpg");
     expect(dvItems[0].imageUrl).toContain("w=1600");
     expect(dvItems[0].summary).toContain("VanDusen Botanical Garden");
     expect(dvItems[0].summary).toContain("活動日期：");
+  });
+
+  it("parses BrandEating Blogger Atom entries with full-res image instead of 72px thumbnail", () => {
+    const atom = `<?xml version="1.0" encoding="UTF-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+        <entry>
+          <id>tag:blogger.com,1999:blog-1.post-99</id>
+          <published>2026-12-13T09:00:00.000-08:00</published>
+          <title type="text">Olive Garden Introduces New Apple Breadstick Pudding</title>
+          <link rel="alternate" type="text/html" href="https://www.brandeating.com/2026/12/olive-garden.html"/>
+          <content type="html">&lt;img src=&quot;https://blogger.googleusercontent.com/img/b/abc/w400-h239/pudding.jpg&quot; /&gt;Warm bread pudding.</content>
+          <media:thumbnail url="https://blogger.googleusercontent.com/img/b/abc/s72-w400-h239-c/pudding.jpg" width="72" height="72"/>
+        </entry>
+      </feed>`;
+    const items = parseRssOrAtomXml(atom, "https://www.brandeating.com/feeds/posts/default");
+    expect(items).toHaveLength(1);
+    expect(items[0].url).toBe("https://www.brandeating.com/2026/12/olive-garden.html");
+    expect(items[0].imageUrl).toBe(
+      "https://blogger.googleusercontent.com/img/b/abc/s1200/pudding.jpg"
+    );
   });
 
   it("parses Flipp (today valid_from only) and T&T eFlyer V3 JSON responses", () => {

@@ -104,6 +104,8 @@ export const api = {
     return request<{
       items: FeedItem[];
       total: number;
+      futureItems: FeedItem[];
+      ongoingEvents: FeedItem[];
       limit: number;
       offset: number;
       retentionDays: number;
