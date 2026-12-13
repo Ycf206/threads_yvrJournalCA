@@ -29,21 +29,6 @@ import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
 
-type ChartMetricKey = "views" | "followers_count" | "likes" | "replies" | "reposts_quotes";
-
-const CHART_METRICS: ReadonlyArray<{
-  key: ChartMetricKey;
-  label: string;
-  color: string;
-  bgClass: string;
-}> = [
-  { key: "views", label: "瀏覽量", color: "#4f46e5", bgClass: "bg-indigo-600 text-white border-indigo-600" },
-  { key: "followers_count", label: "追蹤人數", color: "#d97706", bgClass: "bg-amber-600 text-white border-amber-600" },
-  { key: "likes", label: "讚好", color: "#e11d48", bgClass: "bg-rose-600 text-white border-rose-600" },
-  { key: "replies", label: "回覆", color: "#0284c7", bgClass: "bg-sky-600 text-white border-sky-600" },
-  { key: "reposts_quotes", label: "轉發與引用", color: "#7c3aed", bgClass: "bg-violet-600 text-white border-violet-600" },
-];
-
 function getVancouverDateOffset(daysBack: number): string {
   const todayStr = new Intl.DateTimeFormat("en-CA", {
     timeZone: "America/Vancouver",
@@ -86,13 +71,7 @@ export function PostsTab({
   // Sync fetch count option
   const [syncLimit, setSyncLimit] = useState<number>(defaultSyncLimit || 50);
 
-  // Multi-line chart active metrics
-  const [activeMetrics, setActiveMetrics] = useState<ChartMetricKey[]>([
-    "views",
-    "likes",
-    "replies",
-    "reposts_quotes",
-  ]);
+  // Daily views line chart hover state
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
   // Posts filters & pagination
@@ -157,16 +136,6 @@ export function PostsTab({
     setActivePreset(days);
     setFromDate(getVancouverDateOffset(days - 1));
     setToDate(getVancouverDateOffset(0));
-  }
-
-  function toggleChartMetric(key: ChartMetricKey) {
-    setActiveMetrics((prev) => {
-      if (prev.includes(key)) {
-        if (prev.length === 1) return prev; // Keep at least one line visible
-        return prev.filter((k) => k !== key);
-      }
-      return [...prev, key];
-    });
   }
 
   async function handleSyncAnalytics(overrideLimit?: number) {
@@ -386,45 +355,30 @@ export function PostsTab({
           </div>
         </div>
 
-        {/* Interactive Multi-Metric Line Chart (折線圖) + Channel Breakdown */}
+        {/* Daily Views Line Chart (折線圖) + Channel Breakdown */}
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-          {/* Multi-Line Trend Chart (8 cols) */}
+          {/* Views Trend Line Chart (8 cols) */}
           <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 lg:col-span-8 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-700">每日數據趨勢（折線圖）</h3>
-              <div className="flex flex-wrap items-center gap-1">
-                {CHART_METRICS.map((m) => {
-                  const active = activeMetrics.includes(m.key);
-                  return (
-                    <button
-                      key={m.key}
-                      type="button"
-                      onClick={() => toggleChartMetric(m.key)}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
-                        active
-                          ? m.bgClass
-                          : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100"
-                      }`}
-                    >
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: active ? "#ffffff" : m.color }}
-                      />
-                      {m.label}
-                    </button>
-                  );
-                })}
-              </div>
+              <h3 className="text-xs font-semibold text-slate-700">每日瀏覽量趨勢（折線圖）</h3>
+              {snapshots.length > 0 && (
+                <span className="font-mono text-[11px] text-slate-500">
+                  日均{" "}
+                  {Math.round(
+                    snapshots.reduce((sum, s) => sum + s.views, 0) / snapshots.length
+                  ).toLocaleString()}{" "}
+                  次
+                </span>
+              )}
             </div>
 
             {snapshots.length === 0 ? (
               <div className="flex h-44 items-center justify-center text-xs text-slate-400">
-                點擊右上角同步按鈕以載入每日趨勢數據
+                點擊右上角同步按鈕以載入每日瀏覽量趨勢
               </div>
             ) : (
-              <MultiMetricLineChart
+              <ViewsLineChart
                 snapshots={snapshots}
-                activeMetrics={activeMetrics}
                 hoveredIdx={hoveredIdx}
                 onHoverIdx={setHoveredIdx}
               />
@@ -731,75 +685,62 @@ export function PostsTab({
   );
 }
 
-function getMetricValue(
-  snap: AnalyticsSummary["snapshots"][number],
-  key: ChartMetricKey
-): number {
-  if (key === "reposts_quotes") return snap.reposts + snap.quotes;
-  return snap[key];
-}
-
-function MultiMetricLineChart({
+function ViewsLineChart({
   snapshots,
-  activeMetrics,
   hoveredIdx,
   onHoverIdx,
 }: {
   snapshots: AnalyticsSummary["snapshots"];
-  activeMetrics: ChartMetricKey[];
   hoveredIdx: number | null;
   onHoverIdx: (idx: number | null) => void;
 }) {
   const width = 640;
   const height = 190;
-  const padL = 42;
+  const padL = 46;
   const padR = 16;
   const padT = 14;
   const padB = 26;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
 
-  const singleMetric = activeMetrics.length === 1;
-  const activeDefs = CHART_METRICS.filter((m) => activeMetrics.includes(m.key));
-
-  // Per-series max (so different scales like views vs likes are each clearly visible on multi-line mode)
-  const seriesMax = new Map<ChartMetricKey, number>();
-  for (const m of activeDefs) {
-    const maxVal = Math.max(1, ...snapshots.map((s) => getMetricValue(s, m.key)));
-    seriesMax.set(m.key, maxVal);
-  }
-
+  const maxViews = Math.max(1, ...snapshots.map((s) => s.views));
   const xAt = (idx: number) =>
     snapshots.length <= 1
       ? padL + plotW / 2
       : padL + (idx / (snapshots.length - 1)) * plotW;
 
-  const yAt = (val: number, maxVal: number) =>
-    padT + plotH - (Math.min(val, maxVal) / maxVal) * plotH;
+  const yAt = (val: number) =>
+    padT + plotH - (Math.min(val, maxViews) / maxViews) * plotH;
 
-  const singleMax = singleMetric ? seriesMax.get(activeDefs[0].key) ?? 1 : 100;
   const focusIdx = hoveredIdx !== null && snapshots[hoveredIdx] ? hoveredIdx : snapshots.length - 1;
   const focusSnap = snapshots[focusIdx];
-
-  // Pick up to 6 readable X-axis labels
   const labelStep = Math.max(1, Math.ceil(snapshots.length / 6));
+
+  const linePoints = snapshots
+    .map((s, idx) => `${xAt(idx).toFixed(1)},${yAt(s.views).toFixed(1)}`)
+    .join(" ");
+
+  const areaPoints =
+    snapshots.length > 1
+      ? `${xAt(0).toFixed(1)},${(padT + plotH).toFixed(1)} ${linePoints} ${xAt(snapshots.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`
+      : "";
 
   return (
     <div className="space-y-2">
       {/* Exact numeric readout bar for hovered / latest day */}
       {focusSnap && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-white px-2.5 py-1.5 text-[11px] border border-slate-200/80">
-          <span className="font-mono font-semibold text-slate-700">{focusSnap.snapshot_date}</span>
-          {activeDefs.map((m) => (
-            <span key={m.key} className="inline-flex items-center gap-1 font-mono text-slate-700">
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} />
-              <span className="text-slate-500">{m.label}</span>
-              <strong>{getMetricValue(focusSnap, m.key).toLocaleString()}</strong>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] border border-slate-200/80">
+          <div className="flex items-center gap-2.5">
+            <span className="font-mono font-semibold text-slate-700">{focusSnap.snapshot_date}</span>
+            <span className="inline-flex items-center gap-1 font-mono text-slate-700">
+              <span className="h-2 w-2 rounded-full bg-indigo-600" />
+              <span className="text-slate-500">瀏覽量</span>
+              <strong>{focusSnap.views.toLocaleString()}</strong>
             </span>
-          ))}
-          {!singleMetric && (
-            <span className="ml-auto text-[10px] text-slate-400">各指標獨立比例</span>
-          )}
+          </div>
+          <span className="font-mono text-[10px] text-slate-400">
+            峰值 {maxViews.toLocaleString()}
+          </span>
         </div>
       )}
 
@@ -809,12 +750,17 @@ function MultiMetricLineChart({
           className="h-44 sm:h-48 w-full overflow-visible select-none"
           onMouseLeave={() => onHoverIdx(null)}
         >
-          {/* Horizontal gridlines */}
+          <defs>
+            <linearGradient id="viewsAreaFill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#4f46e5" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#4f46e5" stopOpacity="0.01" />
+            </linearGradient>
+          </defs>
+
+          {/* Horizontal gridlines with exact view counts */}
           {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
             const y = padT + plotH * (1 - ratio);
-            const labelText = singleMetric
-              ? Math.round(singleMax * ratio).toLocaleString()
-              : `${Math.round(ratio * 100)}%`;
+            const labelText = Math.round(maxViews * ratio).toLocaleString();
             return (
               <g key={ratio}>
                 <line
@@ -852,41 +798,36 @@ function MultiMetricLineChart({
             />
           )}
 
-          {/* Metric Polylines & Points */}
-          {activeDefs.map((m) => {
-            const maxVal = seriesMax.get(m.key) ?? 1;
-            const points = snapshots
-              .map((s, idx) => `${xAt(idx).toFixed(1)},${yAt(getMetricValue(s, m.key), maxVal).toFixed(1)}`)
-              .join(" ");
+          {/* Subtle area fill + views polyline */}
+          {snapshots.length > 1 && (
+            <>
+              <polygon fill="url(#viewsAreaFill)" points={areaPoints} />
+              <polyline
+                fill="none"
+                stroke="#4f46e5"
+                strokeWidth="2.2"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+                points={linePoints}
+              />
+            </>
+          )}
+
+          {/* Data points */}
+          {snapshots.map((s, idx) => {
+            const cx = xAt(idx);
+            const cy = yAt(s.views);
+            const isFocus = idx === focusIdx;
             return (
-              <g key={m.key}>
-                {snapshots.length > 1 && (
-                  <polyline
-                    fill="none"
-                    stroke={m.color}
-                    strokeWidth="2"
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                    points={points}
-                  />
-                )}
-                {snapshots.map((s, idx) => {
-                  const cx = xAt(idx);
-                  const cy = yAt(getMetricValue(s, m.key), maxVal);
-                  const isFocus = idx === focusIdx;
-                  return (
-                    <circle
-                      key={s.snapshot_date}
-                      cx={cx}
-                      cy={cy}
-                      r={isFocus ? 4 : snapshots.length <= 14 ? 2.5 : 1.5}
-                      fill={isFocus ? m.color : "#ffffff"}
-                      stroke={m.color}
-                      strokeWidth="2"
-                    />
-                  );
-                })}
-              </g>
+              <circle
+                key={s.snapshot_date}
+                cx={cx}
+                cy={cy}
+                r={isFocus ? 4 : snapshots.length <= 14 ? 2.5 : 1.7}
+                fill={isFocus ? "#4f46e5" : "#ffffff"}
+                stroke="#4f46e5"
+                strokeWidth="2"
+              />
             );
           })}
 
