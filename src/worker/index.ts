@@ -22,6 +22,7 @@ import {
   timingSafeEqualString,
   verifySessionToken,
 } from "./lib/crypto";
+import { verifyCloudflareAccessRequest } from "./lib/access";
 import { pruneExpiredLogs, writeLog } from "./lib/logger";
 import {
   getAllSettings,
@@ -32,6 +33,7 @@ import {
 import { getAmazonCreatorsAccessToken } from "./services/amazon";
 import {
   crawlSingleSource,
+  getVancouverDateString,
   getVancouverRetentionCutoffIso,
   pruneExpiredFeedItems,
   runScheduledCrawl,
@@ -44,6 +46,7 @@ import {
 import {
   deletePostFromThreads,
   exchangeShortLivedThreadsToken,
+  fetchThreadsAccountInsightsRange,
   getThreadsProfile,
   publishPostToThreads,
   refreshThreadsAccessToken,
@@ -69,7 +72,49 @@ app.onError((err, c) => {
   return c.json({ error: message }, 500);
 });
 
-// Optional Admin Password Auth Middleware for /api/* (except /api/auth/* & /api/health)
+// 1. Optional Cloudflare Access JWT verification (defense-in-depth for /api/*)
+// Active whenever both CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD Secrets are configured;
+// cleanly bypassed when unset for backwards compatibility & local development.
+app.use("/api/*", async (c, next) => {
+  const teamDomain = c.env.CF_ACCESS_TEAM_DOMAIN?.trim();
+  const audience = c.env.CF_ACCESS_AUD?.trim();
+
+  if (!teamDomain || !audience) {
+    return next();
+  }
+
+  const cookieJwt = getCookie(c, "CF_Authorization");
+  const result = await verifyCloudflareAccessRequest(
+    c.req.raw,
+    {
+      teamDomain,
+      audience,
+      allowedEmails: c.env.CF_ACCESS_ALLOWED_EMAIL,
+    },
+    cookieJwt
+  );
+
+  if (!result.ok) {
+    console.warn(
+      JSON.stringify({
+        message: "cloudflare access jwt rejected",
+        path: c.req.path,
+        error: result.error,
+      })
+    );
+    return c.json(
+      {
+        error: result.error || "Cloudflare Access 身分驗證失敗",
+        code: "ACCESS_DENIED",
+      },
+      403
+    );
+  }
+
+  return next();
+});
+
+// 2. Optional Admin Password Auth Middleware for /api/* (except /api/auth/* & /api/health)
 app.use("/api/*", async (c, next) => {
   const path = c.req.path;
   if (
@@ -213,6 +258,7 @@ app.get("/api/status", async (c) => {
     crawlerEnabled: settings.crawler_enabled,
     logRetentionDays: settings.log_retention_days,
     feedRetentionDays: settings.feed_retention_days,
+    threadsSyncLimit: settings.threads_sync_limit,
     geminiModel: settings.gemini_model,
     geminiThinkingLevel: settings.gemini_thinking_level,
     geminiUsePastPosts: settings.gemini_use_past_posts,
@@ -220,7 +266,7 @@ app.get("/api/status", async (c) => {
     geminiDefaultTone: settings.gemini_default_tone,
     geminiDefaultEmoji: settings.gemini_default_emoji,
     geminiDefaultMaxLength: settings.gemini_default_max_length,
-    geminiDefaultInstruction: settings.gemini_default_instruction,
+    geminiWritingRules: settings.gemini_writing_rules,
     publishedPostsCount: Number(publishedRow?.cnt ?? 0),
     amazonMarketplace: settings.amazon_marketplace,
     amazonCredentialVersion: settings.amazon_credential_version,
@@ -259,6 +305,7 @@ app.put("/api/settings", async (c) => {
     crawlerEnabled: boolean;
     logRetentionDays: number;
     feedRetentionDays: number;
+    threadsSyncLimit: number;
     geminiModel: string;
     geminiThinkingLevel: string;
     geminiUsePastPosts: boolean;
@@ -266,7 +313,7 @@ app.put("/api/settings", async (c) => {
     geminiDefaultTone: PostTone;
     geminiDefaultEmoji: EmojiLevel;
     geminiDefaultMaxLength: number;
-    geminiDefaultInstruction: string;
+    geminiWritingRules: string[];
     amazonMarketplace: string;
     amazonCredentialVersion: string;
     amazonPartnerTag: string;
@@ -283,8 +330,12 @@ app.put("/api/settings", async (c) => {
     updates.push(["log_retention_days", String(days)]);
   }
   if (typeof body.feedRetentionDays === "number") {
-    const days = Math.max(1, Math.min(30, Math.floor(body.feedRetentionDays)));
+    const days = body.feedRetentionDays >= 3 ? 3 : 1;
     updates.push(["feed_retention_days", String(days)]);
+  }
+  if (typeof body.threadsSyncLimit === "number") {
+    const capped = Math.max(10, Math.min(100, Math.floor(body.threadsSyncLimit)));
+    updates.push(["threads_sync_limit", String(capped)]);
   }
   if (typeof body.geminiModel === "string" && body.geminiModel.trim()) {
     updates.push(["gemini_model", body.geminiModel.trim()]);
@@ -299,7 +350,7 @@ app.put("/api/settings", async (c) => {
     updates.push(["gemini_use_past_posts", String(body.geminiUsePastPosts)]);
   }
   if (typeof body.geminiPastPostsLimit === "number") {
-    const capped = Math.max(3, Math.min(20, Math.floor(body.geminiPastPostsLimit)));
+    const capped = Math.max(10, Math.min(100, Math.floor(body.geminiPastPostsLimit)));
     updates.push(["gemini_past_posts_limit", String(capped)]);
   }
   if (
@@ -318,8 +369,12 @@ app.put("/api/settings", async (c) => {
     const capped = Math.max(120, Math.min(490, Math.floor(body.geminiDefaultMaxLength)));
     updates.push(["gemini_default_max_length", String(capped)]);
   }
-  if (typeof body.geminiDefaultInstruction === "string") {
-    updates.push(["gemini_default_instruction", body.geminiDefaultInstruction.trim().slice(0, 1000)]);
+  if (Array.isArray(body.geminiWritingRules)) {
+    const cleaned = body.geminiWritingRules
+      .map((r) => String(r).trim().slice(0, 300))
+      .filter(Boolean)
+      .slice(0, 30);
+    updates.push(["gemini_writing_rules", JSON.stringify(cleaned)]);
   }
   if (typeof body.amazonMarketplace === "string" && body.amazonMarketplace.trim()) {
     updates.push(["amazon_marketplace", body.amazonMarketplace.trim()]);
@@ -456,15 +511,17 @@ app.get("/api/feed", async (c) => {
   const sourceId = c.req.query("sourceId")?.trim();
   const search = c.req.query("search")?.trim();
   const rawRetention = Number(c.req.query("retentionDays") ?? settings.feed_retention_days);
-  const retentionDays = Math.max(1, Math.min(30, Number.isFinite(rawRetention) ? Math.floor(rawRetention) : 1));
+  const retentionDays = Number.isFinite(rawRetention) && rawRetention >= 3 ? 3 : 1;
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
   const nowIso = new Date().toISOString();
   const cutoffIso = getVancouverRetentionCutoffIso(retentionDays);
 
+  // Exclude already published items from feed inbox (dedupe_hash stays in DB so they won't be re-crawled)
   const where: string[] = [
     "f.is_deleted = 0",
+    "f.status != 'published'",
     "f.fetched_at >= ?",
     "(f.published_at IS NULL OR f.published_at >= ? OR f.published_at > ?)",
   ];
@@ -501,7 +558,7 @@ app.get("/api/feed", async (c) => {
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        LEFT JOIN channels ch ON ch.id = f.channel_id
        WHERE ${whereSql}
-       ORDER BY f.fetched_at DESC, COALESCE(f.published_at, f.fetched_at) DESC
+       ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
        LIMIT ? OFFSET ?`
     )
       .bind(...params, limit, offset)
@@ -1006,7 +1063,20 @@ app.delete("/api/posts/:id", async (c) => {
 });
 
 app.get("/api/analytics", async (c) => {
-  const [totalsRow, byChannelRes, snapshotsRes] = await Promise.all([
+  const todayStr = getVancouverDateString();
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const defaultFrom = new Date(Date.UTC(ty, tm - 1, td - 29, 12, 0, 0)).toISOString().slice(0, 10);
+
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const rawFrom = c.req.query("from")?.trim() || defaultFrom;
+  const rawTo = c.req.query("to")?.trim() || todayStr;
+  const fromDate = dateRe.test(rawFrom) ? rawFrom : defaultFrom;
+  const toDate = dateRe.test(rawTo) ? rawTo : todayStr;
+  const safeFrom = fromDate <= toDate ? fromDate : toDate;
+  const safeTo = toDate >= fromDate ? toDate : fromDate;
+  const liveRequested = c.req.query("live") !== "0";
+
+  const [totalsRow, byChannelRes, snapshotsRes, liveRange] = await Promise.all([
     c.env.DB.prepare(
       `SELECT
         COUNT(*) AS publishedPosts,
@@ -1048,9 +1118,14 @@ app.get("/api/analytics", async (c) => {
     c.env.DB.prepare(
       `SELECT snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at
        FROM account_insights_snapshots
-       ORDER BY snapshot_date DESC
-       LIMIT 30`
-    ).all<AnalyticsSummary["snapshots"][number] & { synced_at: string }>(),
+       WHERE snapshot_date >= ? AND snapshot_date <= ?
+       ORDER BY snapshot_date ASC`
+    )
+      .bind(safeFrom, safeTo)
+      .all<AnalyticsSummary["snapshots"][number] & { synced_at: string }>(),
+    liveRequested
+      ? fetchThreadsAccountInsightsRange(c.env.DB, c.env, safeFrom, safeTo).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const postViews = Number(totalsRow?.views ?? 0);
@@ -1062,27 +1137,89 @@ app.get("/api/analytics", async (c) => {
   const postEngagementRate =
     postViews > 0 ? Number(((postEngagements / postViews) * 100).toFixed(2)) : 0;
 
-  const latestSnap = snapshotsRes.results[0];
-  const acctViews = Number(latestSnap?.views ?? 0);
-  const acctLikes = Number(latestSnap?.likes ?? 0);
-  const acctReplies = Number(latestSnap?.replies ?? 0);
-  const acctReposts = Number(latestSnap?.reposts ?? 0);
-  const acctQuotes = Number(latestSnap?.quotes ?? 0);
+  // Merge stored daily snapshots with live daily views returned by Meta for [safeFrom, safeTo]
+  const snapByDate = new Map<string, AnalyticsSummary["snapshots"][number]>();
+  for (const row of snapshotsRes.results) {
+    snapByDate.set(row.snapshot_date, {
+      snapshot_date: row.snapshot_date,
+      followers_count: Number(row.followers_count) || 0,
+      views: Number(row.views) || 0,
+      likes: Number(row.likes) || 0,
+      replies: Number(row.replies) || 0,
+      reposts: Number(row.reposts) || 0,
+      quotes: Number(row.quotes) || 0,
+    });
+  }
+  if (liveRange?.ok) {
+    for (const [d, v] of liveRange.dailyViews.entries()) {
+      if (d < safeFrom || d > safeTo) continue;
+      const existing = snapByDate.get(d);
+      if (existing) {
+        existing.views = v;
+      } else {
+        snapByDate.set(d, {
+          snapshot_date: d,
+          followers_count: d === todayStr ? liveRange.followersCount : 0,
+          views: v,
+          likes: 0,
+          replies: 0,
+          reposts: 0,
+          quotes: 0,
+        });
+      }
+    }
+  }
+
+  const mergedSnapshots = [...snapByDate.values()].sort((a, b) =>
+    a.snapshot_date.localeCompare(b.snapshot_date)
+  );
+  const latestSnapRow = snapshotsRes.results[snapshotsRes.results.length - 1];
+
+  // Range-level KPI totals come directly from live Meta range query when available, otherwise sum daily snapshots
+  const acctFollowers = liveRange?.ok
+    ? liveRange.followersCount
+    : Number(latestSnapRow?.followers_count ?? 0);
+  const acctViews = liveRange?.ok
+    ? liveRange.views
+    : mergedSnapshots.reduce((s, r) => s + r.views, 0);
+  const acctLikes = liveRange?.ok
+    ? liveRange.likes
+    : mergedSnapshots.reduce((s, r) => s + r.likes, 0);
+  const acctReplies = liveRange?.ok
+    ? liveRange.replies
+    : mergedSnapshots.reduce((s, r) => s + r.replies, 0);
+  const acctReposts = liveRange?.ok
+    ? liveRange.reposts
+    : mergedSnapshots.reduce((s, r) => s + r.reposts, 0);
+  const acctQuotes = liveRange?.ok
+    ? liveRange.quotes
+    : mergedSnapshots.reduce((s, r) => s + r.quotes, 0);
   const acctEngagementRate =
     acctViews > 0
       ? Number((((acctLikes + acctReplies + acctReposts + acctQuotes) / acctViews) * 100).toFixed(2))
       : 0;
 
+  const daysCount = Math.max(
+    1,
+    Math.round((Date.parse(safeTo) - Date.parse(safeFrom)) / 86_400_000) + 1
+  );
+
   const summary: AnalyticsSummary = {
+    range: {
+      from: safeFrom,
+      to: safeTo,
+      days: daysCount,
+      liveFetched: Boolean(liveRange?.ok),
+    },
     account: {
-      followersCount: Number(latestSnap?.followers_count ?? 0),
+      followersCount: acctFollowers,
       views: acctViews,
       likes: acctLikes,
       replies: acctReplies,
       reposts: acctReposts,
       quotes: acctQuotes,
       engagementRate: acctEngagementRate,
-      syncedAt: latestSnap?.synced_at ?? null,
+      syncedAt: latestSnapRow?.synced_at ?? (liveRange?.ok ? new Date().toISOString() : null),
     },
     totals: {
       publishedPosts: Number(totalsRow?.publishedPosts ?? 0),
@@ -1095,23 +1232,22 @@ app.get("/api/analytics", async (c) => {
       engagementRate: postEngagementRate,
     },
     byChannel: byChannelRes.results,
-    snapshots: [...snapshotsRes.results].reverse().map((s) => ({
-      snapshot_date: s.snapshot_date,
-      followers_count: s.followers_count,
-      views: s.views,
-      likes: s.likes,
-      replies: s.replies,
-      reposts: s.reposts,
-      quotes: s.quotes,
-    })),
+    snapshots: mergedSnapshots,
+    errors: liveRange?.errors?.length ? liveRange.errors : undefined,
   };
 
   return c.json(summary);
 });
 
 app.post("/api/analytics/sync", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { limit?: number };
+  let syncLimit: number | undefined;
+  if (typeof body.limit === "number" && Number.isFinite(body.limit)) {
+    syncLimit = Math.max(10, Math.min(100, Math.floor(body.limit)));
+    await upsertSetting(c.env.DB, "threads_sync_limit", String(syncLimit));
+  }
   try {
-    const res = await syncThreadsAnalytics(c.env.DB, c.env);
+    const res = await syncThreadsAnalytics(c.env.DB, c.env, syncLimit);
     return c.json({ ok: true, ...res });
   } catch (err) {
     return c.json(

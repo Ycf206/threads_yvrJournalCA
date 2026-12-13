@@ -16,3 +16,8 @@ THREADS_USER_ID=
 
 # Optional dashboard protection password (leave empty to bypass login during local dev)
 ADMIN_PASSWORD=
+
+# Optional Cloudflare Access JWT verification (defense-in-depth; leave empty in local dev)
+CF_ACCESS_TEAM_DOMAIN=
+CF_ACCESS_AUD=
+CF_ACCESS_ALLOWED_EMAIL=

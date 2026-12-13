@@ -214,9 +214,9 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
           </div>
         </div>
 
-        {/* Compact Filter Row */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[180px] flex-1">
+        {/* Compact Mobile-Friendly Filter Row */}
+        <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
+          <div className="relative col-span-2 sm:min-w-[180px] sm:flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -245,6 +245,22 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => {
+              setCategory("");
+              setLevel("");
+              setSearch("");
+              setFromDate("");
+              setToDate("");
+              setOffset(0);
+            }}
+            title="重設篩選"
+            aria-label="重設篩選"
+            className="inline-flex h-8 w-8 justify-self-end sm:order-last items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+          </button>
           <input
             type="date"
             value={fromDate}
@@ -265,22 +281,6 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
             className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700"
             title="結束日期"
           />
-          <button
-            type="button"
-            onClick={() => {
-              setCategory("");
-              setLevel("");
-              setSearch("");
-              setFromDate("");
-              setToDate("");
-              setOffset(0);
-            }}
-            title="重設篩選"
-            aria-label="重設篩選"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-          </button>
         </div>
       </div>
 

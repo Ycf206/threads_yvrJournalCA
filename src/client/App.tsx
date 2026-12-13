@@ -28,6 +28,7 @@ export function App() {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authProtected, setAuthProtected] = useState(false);
+  const [accessDeniedError, setAccessDeniedError] = useState<string | null>(null);
   const [passwordInput, setPasswordInput] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
 
@@ -38,7 +39,7 @@ export function App() {
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
-  // Post Composer modal (transient draft -> direct publish to Threads)
+  // Post Composer modal
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorDraft, setEditorDraft] = useState<PostComposeDraft | null>(null);
 
@@ -84,7 +85,11 @@ export function App() {
           await loadBootstrap();
         }
       } catch (err) {
-        notify("error", err instanceof Error ? err.message : "無法連線至 Worker API");
+        if (err instanceof ApiError && err.status === 403 && err.code === "ACCESS_DENIED") {
+          setAccessDeniedError(err.message);
+        } else {
+          notify("error", err instanceof Error ? err.message : "無法連線至 Worker API");
+        }
       } finally {
         setAuthChecked(true);
       }
@@ -124,6 +129,29 @@ export function App() {
     );
   }
 
+  if (accessDeniedError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
+        <div className="w-full max-w-md rounded-2xl border border-rose-200 bg-white p-6 shadow-xl space-y-4 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+            <Lock className="h-6 w-6" />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-base font-bold text-slate-900">需要 Cloudflare Access 驗證</h1>
+            <p className="text-xs leading-relaxed text-slate-600">{accessDeniedError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
+          >
+            重新整理並登入
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (authProtected && !authenticated) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
@@ -136,7 +164,7 @@ export function App() {
               <Lock className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-bold text-slate-900">YVR Journal CA</h1>
+              <h1 className="text-base font-bold text-slate-900">@yvr_journal.ca</h1>
               <p className="text-xs text-slate-500">Threads 管理系統登入</p>
             </div>
           </div>
@@ -176,25 +204,31 @@ export function App() {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto max-w-7xl px-4 sm:px-6">
-          <div className="flex h-14 items-center justify-between gap-4">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white">
+        <div className="mx-auto max-w-7xl px-3 sm:px-6">
+          <div className="flex h-13 sm:h-14 items-center justify-between gap-2">
+            {/* Top-left: Threads logo (returns to Feed) + @yvr_journal.ca (opens Threads profile) */}
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab("feed")}
+                title="返回資訊頁"
+                aria-label="返回資訊頁"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white transition hover:bg-slate-800"
+              >
                 @
-              </div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-sm sm:text-base font-bold tracking-tight text-slate-900">
-                  YVR Journal CA
-                </h1>
-                {status?.threadsToken.username && (
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                    @{status.threadsToken.username}
-                  </span>
-                )}
-              </div>
+              </button>
+              <a
+                href="https://www.threads.com/@yvr_journal.ca"
+                target="_blank"
+                rel="noreferrer"
+                title="開啟 Threads 帳號 @yvr_journal.ca"
+                className="truncate text-sm sm:text-base font-bold tracking-tight text-slate-900 hover:text-indigo-600 transition"
+              >
+                @yvr_journal.ca
+              </a>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {status && (
                 <>
                   <button
@@ -222,7 +256,7 @@ export function App() {
                   </button>
 
                   <span
-                    className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                    className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium ${
                       status.crawlerEnabled
                         ? "bg-emerald-50 text-emerald-700"
                         : "bg-amber-50 text-amber-700"
@@ -233,7 +267,9 @@ export function App() {
                         status.crawlerEnabled ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
                       }`}
                     />
-                    {status.crawlerEnabled ? "自動更新中" : "已暫停"}
+                    <span className="hidden sm:inline">
+                      {status.crawlerEnabled ? "自動更新中" : "已暫停"}
+                    </span>
                   </span>
                 </>
               )}
@@ -252,7 +288,10 @@ export function App() {
             </div>
           </div>
 
-          <nav className="-mb-px flex items-center gap-1 overflow-x-auto" aria-label="主導覽分頁">
+          <nav
+            className="-mb-px flex items-center justify-between sm:justify-start gap-0.5 sm:gap-1 overflow-x-auto"
+            aria-label="主導覽分頁"
+          >
             {navItems.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -260,7 +299,7 @@ export function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3.5 py-2.5 text-sm font-medium transition ${
+                  className={`relative inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 sm:px-3.5 py-2.5 text-xs sm:text-sm font-medium transition ${
                     active
                       ? "border-slate-900 text-slate-900"
                       : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
@@ -275,7 +314,7 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-5">
         {loadingBootstrap && !status ? (
           <div className="flex items-center justify-center py-24 text-sm text-slate-500">
             <Loader2 className="mr-2 h-5 w-5 animate-spin" /> 載入中...
@@ -288,6 +327,7 @@ export function App() {
                 sources={sources}
                 defaultTone={status.geminiDefaultTone}
                 retentionDays={status.feedRetentionDays}
+                refreshSignal={refreshSignal}
                 onOpenPostComposer={(draft) => openPostComposer(draft)}
                 onDataMutated={() => {
                   void loadBootstrap();
@@ -307,9 +347,10 @@ export function App() {
               />
             )}
 
-            {activeTab === "posts" && (
+            {activeTab === "posts" && status && (
               <PostsTab
                 channels={channels}
+                defaultSyncLimit={status.threadsSyncLimit}
                 onOpenComposer={() => openPostComposer(null)}
                 refreshSignal={refreshSignal}
                 notify={notify}
@@ -341,7 +382,7 @@ export function App() {
           draft={editorDraft}
           channels={channels}
           defaultTone={status.geminiDefaultTone}
-          username={status.threadsToken.username ?? null}
+          username={status.threadsToken.username ?? "yvr_journal.ca"}
           onClose={() => setEditorOpen(false)}
           onPublished={() => {
             void loadBootstrap();

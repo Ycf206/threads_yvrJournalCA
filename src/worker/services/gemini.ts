@@ -36,9 +36,9 @@ export function resolveValidThinkingLevel(
 
 const EMOJI_INSTRUCTIONS: Record<EmojiLevel, string> = {
   none: "不要使用任何 emoji。",
-  light: "只使用 1-2 個精準的 emoji 點綴標題或重點。",
-  moderate: "適度使用 3-5 個自然貼切的 emoji 提升可讀性。",
-  high: "活潑使用豐富 emoji 強化視覺吸引力。",
+  light: "只使用 1-2 個精準的 emoji（參考過往帖文的擺放習慣）。",
+  moderate: "適度使用 emoji，優先遵循過往帖文的 emoji 使用習慣與位置。",
+  high: "豐富使用 emoji，並延續過往帖文的視覺節奏。",
 };
 
 /**
@@ -58,7 +58,6 @@ export function buildFinalThreadsContent(params: {
   if (chName) {
     const prefix = `【${chName}】`;
     if (!result.startsWith(prefix)) {
-      // Replace any other leading 【...】 channel prefix if user switched channels
       result = result.replace(/^【[^】]{1,16}】\s*/, "");
       result = result ? `${prefix}${result}` : prefix;
     }
@@ -78,39 +77,47 @@ export function buildGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
   pastPosts: string[];
-  defaultInstruction?: string;
+  writingRules?: string[];
 }): string {
   const toneMeta =
     POST_TONE_OPTIONS.find((t) => t.id === params.tone) ?? POST_TONE_OPTIONS[0];
 
   const lines: string[] = [
-    "你是經營溫哥華本地資訊 Threads 帳號「YVR Journal CA」的專業編輯。",
-    "語言規定：必須使用流暢自然的「繁體中文書面語」撰寫，切勿使用廣東話口語字詞（例如：係、嘅、唔、咁、啲、喺、咗、咩、睇、講）。",
-    `指定語氣（${toneMeta.label}）：${toneMeta.promptRule}`,
-    params.channel
-      ? `目標分台：【${params.channel.name}】（系統會自動在帖文最前面加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
-      : "請勿在開頭自行加上【XX台】前綴。",
-    `表情符號要求：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.moderate}`,
-    `字數硬性限制：正文不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與原文連結，確保最終總字數不超過 500 字元）。`,
-    "不要在正文中附上任何網址連結（系統會依使用者勾選自動附加原文連結），也不要堆砌 #hashtag。",
+    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者。",
   ];
 
+  // Put authentic past-post style & formatting imitation FIRST so Gemini strictly follows the user's real layout!
   if (params.pastPosts.length > 0) {
     lines.push(
-      "\n以下為本 Threads 帳號過往已發佈的帖文樣本，請參考其行文風格、段落節奏、資訊整理方式與切入角度（但務必遵守上述「繁體中文書面語」與「指定語氣」要求）："
+      "【首要任務 — 高度還原帳號原有風格與排版格式】",
+      `以下提供本帳號過往實際發佈的 ${params.pastPosts.length} 篇 Threads 帖文。請仔細學習並嚴格模仿這些過往帖文的「排版結構、空行換行方式、開頭標題風格、列點符號、標點習慣、字數篇幅與收尾方式」，讓新生成的帖文看起來完全像是同一位作者在同一個帳號所寫（請勿擅自套用與範例風格不符的制式範本或硬塞無關的結尾提問）。`,
+      ""
     );
     params.pastPosts.forEach((sample, idx) => {
-      lines.push(`--- 範例 ${idx + 1} ---\n${sample}`);
+      lines.push(`=== 過往帖文範例 ${idx + 1} ===\n${sample}`);
     });
-  }
-
-  if (params.defaultInstruction?.trim()) {
-    lines.push(`\n帳號長期寫作規則：${params.defaultInstruction.trim()}`);
+    lines.push("");
   }
 
   lines.push(
-    '\n請務必以 JSON 格式回覆，只包含欄位：{"content": "帖文正文"}。'
+    `【本次語氣調整（${toneMeta.label}）】：在維持本帳號原有排版格式的前提下，語氣偏向「${toneMeta.label}」——${toneMeta.promptRule}`,
+    params.channel
+      ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
+      : "請勿於開頭自行加入【XX台】前綴。",
+    `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.moderate}`,
+    `【字數上限】：正文絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與原文連結，確保總長 ≤ 500 字元）。`,
+    "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。"
   );
+
+  const rules = (params.writingRules ?? []).map((r) => r.trim()).filter(Boolean);
+  if (rules.length > 0) {
+    lines.push("【帳號長期寫作規則（請逐條遵守）】：");
+    rules.forEach((rule, idx) => {
+      lines.push(`${idx + 1}. ${rule}`);
+    });
+  }
+
+  lines.push('\n請務必只以 JSON 格式回覆：{"content": "帖文正文"}。');
 
   return lines.join("\n");
 }
@@ -120,15 +127,25 @@ async function loadPastThreadsSamples(
   channelId: string | null,
   limit: number
 ): Promise<string[]> {
-  const capped = Math.max(1, Math.min(20, limit));
+  const capped = Math.max(10, Math.min(100, limit));
   const samples: string[] = [];
   const seenIds = new Set<string>();
+
+  const normalizeSample = (raw: string): string => {
+    // Strip leading 【XX台】 and bare trailing URLs so Gemini learns pure body structure without duplicating prefixes/links
+    return raw
+      .trim()
+      .replace(/^【[^】]{1,16}】\s*/, "")
+      .replace(/\s*https?:\/\/\S+\s*$/g, "")
+      .trim()
+      .slice(0, 500);
+  };
 
   if (channelId) {
     const { results: channelRows } = await db
       .prepare(
         `SELECT id, content FROM posts
-         WHERE status = 'published' AND channel_id = ? AND LENGTH(TRIM(content)) >= 20
+         WHERE status = 'published' AND channel_id = ? AND LENGTH(TRIM(content)) >= 15
          ORDER BY published_at DESC
          LIMIT ?`
       )
@@ -136,29 +153,31 @@ async function loadPastThreadsSamples(
       .all<{ id: string; content: string }>();
 
     for (const row of channelRows) {
+      const clean = normalizeSample(row.content);
+      if (!clean || clean === "(媒體帖文)") continue;
       seenIds.add(row.id);
-      samples.push(row.content.trim().slice(0, 350));
+      samples.push(clean);
     }
   }
 
   if (samples.length < capped) {
-    const remaining = capped - samples.length;
     const { results: recentRows } = await db
       .prepare(
         `SELECT id, content FROM posts
-         WHERE status = 'published' AND LENGTH(TRIM(content)) >= 20
+         WHERE status = 'published' AND LENGTH(TRIM(content)) >= 15
          ORDER BY published_at DESC
          LIMIT ?`
       )
-      .bind(capped + 5)
+      .bind(capped + 15)
       .all<{ id: string; content: string }>();
 
     for (const row of recentRows) {
       if (samples.length >= capped) break;
       if (seenIds.has(row.id)) continue;
+      const clean = normalizeSample(row.content);
+      if (!clean || clean === "(媒體帖文)") continue;
       seenIds.add(row.id);
-      samples.push(row.content.trim().slice(0, 350));
-      if (samples.length >= capped || remaining <= 0) break;
+      samples.push(clean);
     }
   }
 
@@ -190,7 +209,6 @@ export async function generateThreadsPostWithGemini(
   const linkToUse = params.item.affiliate_url || params.item.url;
   const includeUrl = params.includeSourceUrl ?? Boolean(params.item.affiliate_url);
 
-  // Reserve room for 【XX台】 prefix + optional trailing URL so final post never exceeds 500 chars
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
   const urlReserve = includeUrl && linkToUse ? linkToUse.length + 2 : 0;
   const configuredMax = Math.min(
@@ -209,7 +227,7 @@ export async function generateThreadsPostWithGemini(
     maxBodyLength,
     channel: params.channel,
     pastPosts,
-    defaultInstruction: settings.gemini_default_instruction,
+    writingRules: settings.gemini_writing_rules,
   });
 
   const userPromptParts = [
@@ -242,7 +260,7 @@ export async function generateThreadsPostWithGemini(
         },
       ],
       generationConfig: {
-        temperature: tone === "serious" || tone === "concise" ? 0.5 : 0.75,
+        temperature: tone === "serious" || tone === "concise" ? 0.5 : 0.7,
         maxOutputTokens: 2048,
         responseMimeType: "application/json",
         thinkingConfig: {
@@ -291,7 +309,6 @@ export async function generateThreadsPostWithGemini(
     content = rawText;
   }
 
-  // Strip accidental leading 【XX台】 or duplicated URL so the preview/formatter handles them cleanly
   content = content.replace(/^【[^】]{1,16}】\s*/, "").trim();
   if (content.length > maxBodyLength + 30) {
     content = `${content.slice(0, Math.max(80, maxBodyLength)).trim()}…`;
@@ -301,12 +318,14 @@ export async function generateThreadsPostWithGemini(
     db,
     "success",
     "gemini",
-    `已使用 ${model} (${tone}) 生成帖文（參考 ${pastPosts.length} 篇過往帖文）`,
+    `已使用 ${model} (${tone}) 生成帖文（打包參考 ${pastPosts.length} 篇過往帖文）`,
     {
       itemId: params.item.id,
       channel: params.channel?.name ?? null,
       tone,
       pastPostsUsed: pastPosts.length,
+      samplePreviews: pastPosts.slice(0, 3).map((s) => s.slice(0, 40)),
+      writingRulesCount: settings.gemini_writing_rules.length,
       charLength: content.length,
     }
   );

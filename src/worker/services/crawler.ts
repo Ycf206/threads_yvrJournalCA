@@ -254,7 +254,14 @@ export function parseRssOrAtomXml(
     const author =
       stripHtmlTags(extractTagContent(block, ["dc:creator", "author", "creator"])) || null;
     const publishedAt = parseDateSafe(
-      extractTagContent(block, ["pubDate", "published", "updated", "dc:date"])
+      extractTagContent(block, [
+        "pubDate",
+        "published",
+        "updated",
+        "dc:date",
+        "a10:updated",
+        "atom:updated",
+      ])
     );
     const imageUrl = extractFirstImageUrl(block) ?? extractFirstImageUrl(rawSummary);
 
@@ -1232,6 +1239,13 @@ export async function crawlSingleSource(
       );
     }
 
+    // For Friday-only sources (e.g., T&T eFlyer), if Friday morning hasn't posted new flyers yet,
+    // check again in 3 hours; once captured, wait 24 hours so it runs once per Friday.
+    const effectiveNextFetchIso =
+      config.fridayOnly && !options?.manual && toInsert.length === 0
+        ? new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString()
+        : nextFetchIso;
+
     await db
       .prepare(
         `UPDATE data_sources
@@ -1244,7 +1258,7 @@ export async function crawlSingleSource(
              updated_at = ?
          WHERE id = ?`
       )
-      .bind(nowIso, nextFetchIso, toInsert.length, toInsert.length, nowIso, source.id)
+      .bind(nowIso, effectiveNextFetchIso, toInsert.length, toInsert.length, nowIso, source.id)
       .run();
 
     const skippedDuplicates = freshCandidates.length - toInsert.length;

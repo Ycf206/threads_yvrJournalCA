@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { estimateFreeTierQuota } from "../../shared/quota";
 import {
+  normalizeAccessTeamDomain,
+  parseAllowedEmails,
+  verifyAccessJwtWithJwks,
+  type JwkKey,
+} from "../lib/access";
+import {
   decryptSecret,
   encryptSecret,
   signSessionToken,
@@ -329,15 +335,18 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(detectChannelIdFromText("沒有分台前綴的帖文", channels)).toBeNull();
   });
 
-  it("builds Gemini system prompt with written Chinese, tone rule, and past post samples", () => {
+  it("builds Gemini system prompt prioritizing past-post formatting with writing rules list", () => {
     const prompt = buildGeminiSystemInstruction({
       tone: "serious",
       emojiLevel: "light",
       maxBodyLength: 400,
       channel: { id: "ch_news", name: "時事台" } as Channel,
-      pastPosts: ["【時事台】省政府今日公布最新交通撥款方案。"],
+      pastPosts: ["省政府今日公布最新交通撥款方案。"],
+      writingRules: ["必須使用流暢自然的繁體中文書面語撰寫", "金額統一以加幣標示"],
     });
+    expect(prompt).toContain("首要任務");
     expect(prompt).toContain("繁體中文書面語");
+    expect(prompt).toContain("金額統一以加幣標示");
     expect(prompt).toContain("嚴肅專業");
     expect(prompt).toContain("省政府今日公布最新交通撥款方案");
   });
@@ -369,5 +378,124 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(resolveValidThinkingLevel("gemini-4-hydrogen", "minimal")).toBe("low");
     expect(resolveValidThinkingLevel("gemini-3.5-flash-lite", "minimal")).toBe("minimal");
     expect(resolveValidThinkingLevel("gemini-4-carbon", "xhigh")).toBe("medium");
+  });
+});
+
+describe("Cloudflare Access RS256 JWT verification", () => {
+  const b64url = (bytes: Uint8Array) =>
+    btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+  async function signTestJwt(
+    privateKey: CryptoKey,
+    header: Record<string, unknown>,
+    payload: Record<string, unknown>
+  ): Promise<string> {
+    const enc = new TextEncoder();
+    const h = b64url(enc.encode(JSON.stringify(header)));
+    const p = b64url(enc.encode(JSON.stringify(payload)));
+    const sigBuf = await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      privateKey,
+      enc.encode(`${h}.${p}`)
+    );
+    return `${h}.${p}.${b64url(new Uint8Array(sigBuf))}`;
+  }
+
+  it("normalizes team domain & allowed email lists cleanly", () => {
+    expect(normalizeAccessTeamDomain("myteam.cloudflareaccess.com/")).toBe(
+      "https://myteam.cloudflareaccess.com"
+    );
+    expect(normalizeAccessTeamDomain("https://myteam.cloudflareaccess.com/")).toBe(
+      "https://myteam.cloudflareaccess.com"
+    );
+    expect(parseAllowedEmails("Owner@Example.com, backup@test.ca")).toEqual([
+      "owner@example.com",
+      "backup@test.ca",
+    ]);
+  });
+
+  it("verifies valid RS256 Access JWT and rejects wrong aud, email, issuer, expiry, or tampered signature", async () => {
+    const keyPair = (await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"]
+    )) as CryptoKeyPair;
+
+    const pubJwk = (await crypto.subtle.exportKey("jwk", keyPair.publicKey)) as JwkKey;
+    pubJwk.kid = "cf-key-1";
+
+    const nowSec = 1_800_000_000;
+    const config = {
+      teamDomain: "yvrteam.cloudflareaccess.com",
+      audience: "aud-1234567890abcdef",
+      allowedEmails: "owner@example.com",
+    };
+
+    const validJwt = await signTestJwt(
+      keyPair.privateKey,
+      { alg: "RS256", kid: "cf-key-1" },
+      {
+        iss: "https://yvrteam.cloudflareaccess.com",
+        aud: ["aud-1234567890abcdef"],
+        email: "Owner@Example.com",
+        sub: "user-1",
+        exp: nowSec + 3600,
+      }
+    );
+
+    const okRes = await verifyAccessJwtWithJwks(validJwt, [pubJwk], config, nowSec);
+    expect(okRes.ok).toBe(true);
+    expect(okRes.email).toBe("Owner@Example.com");
+
+    // Tampered signature rejected
+    const tampered = `${validJwt.slice(0, -4)}AAAA`;
+    expect((await verifyAccessJwtWithJwks(tampered, [pubJwk], config, nowSec)).ok).toBe(false);
+
+    // Wrong email rejected
+    const wrongEmailJwt = await signTestJwt(
+      keyPair.privateKey,
+      { alg: "RS256", kid: "cf-key-1" },
+      {
+        iss: "https://yvrteam.cloudflareaccess.com",
+        aud: ["aud-1234567890abcdef"],
+        email: "attacker@evil.com",
+        exp: nowSec + 3600,
+      }
+    );
+    expect((await verifyAccessJwtWithJwks(wrongEmailJwt, [pubJwk], config, nowSec)).ok).toBe(false);
+
+    // Wrong AUD rejected
+    const wrongAudJwt = await signTestJwt(
+      keyPair.privateKey,
+      { alg: "RS256", kid: "cf-key-1" },
+      {
+        iss: "https://yvrteam.cloudflareaccess.com",
+        aud: ["other-aud"],
+        email: "owner@example.com",
+        exp: nowSec + 3600,
+      }
+    );
+    expect((await verifyAccessJwtWithJwks(wrongAudJwt, [pubJwk], config, nowSec)).ok).toBe(false);
+
+    // Expired JWT rejected
+    const expiredJwt = await signTestJwt(
+      keyPair.privateKey,
+      { alg: "RS256", kid: "cf-key-1" },
+      {
+        iss: "https://yvrteam.cloudflareaccess.com",
+        aud: ["aud-1234567890abcdef"],
+        email: "owner@example.com",
+        exp: nowSec - 600,
+      }
+    );
+    expect((await verifyAccessJwtWithJwks(expiredJwt, [pubJwk], config, nowSec)).ok).toBe(false);
   });
 });

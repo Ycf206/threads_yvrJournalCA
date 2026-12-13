@@ -14,11 +14,15 @@ export const DEFAULT_TOPIC_TAG = "加拿大加拿大加拿大";
 
 export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
   { days: 1, label: "僅當日" },
-  { days: 2, label: "最近 2 天" },
   { days: 3, label: "最近 3 天" },
-  { days: 7, label: "最近 7 天" },
-  { days: 14, label: "最近 14 天" },
-  { days: 30, label: "最近 30 天" },
+];
+
+export const PAST_POSTS_LIMIT_OPTIONS: readonly number[] = [10, 20, 30, 50, 100];
+
+export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [20, 30, 50, 100];
+
+export const DEFAULT_WRITING_RULES: readonly string[] = [
+  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",
 ];
 
 export type SourceType = "rss" | "html" | "amazon";
@@ -320,6 +324,7 @@ export interface SystemStatus {
   crawlerEnabled: boolean;
   logRetentionDays: number;
   feedRetentionDays: number;
+  threadsSyncLimit: number;
   geminiModel: string;
   geminiThinkingLevel: ThinkingLevel;
   geminiUsePastPosts: boolean;
@@ -327,7 +332,7 @@ export interface SystemStatus {
   geminiDefaultTone: PostTone;
   geminiDefaultEmoji: EmojiLevel;
   geminiDefaultMaxLength: number;
-  geminiDefaultInstruction: string;
+  geminiWritingRules: string[];
   publishedPostsCount: number;
   amazonMarketplace: string;
   amazonCredentialVersion: string;
@@ -355,6 +360,12 @@ export interface SystemStatus {
 }
 
 export interface AnalyticsSummary {
+  range: {
+    from: string;
+    to: string;
+    days: number;
+    liveFetched: boolean;
+  };
   account: {
     followersCount: number;
     views: number;
@@ -396,4 +407,5 @@ export interface AnalyticsSummary {
     reposts: number;
     quotes: number;
   }>;
+  errors?: string[];
 }

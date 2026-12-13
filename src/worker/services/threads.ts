@@ -7,7 +7,7 @@ import {
   upsertSetting,
 } from "../lib/settings";
 import type { WorkerEnv } from "../types";
-import { getVancouverDateString } from "./crawler";
+import { getVancouverDateString, getVancouverDayStartUtcIso } from "./crawler";
 
 const THREADS_API_ROOT = "https://graph.threads.net";
 const THREADS_API_BASE = `${THREADS_API_ROOT}/v1.0`;
@@ -31,6 +31,10 @@ export interface RemoteThreadsPost {
   topic_tag?: string;
   is_quote_post?: boolean;
   username?: string;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export async function getThreadsProfile(accessToken: string): Promise<ThreadsProfile> {
@@ -74,10 +78,6 @@ export function detectChannelIdFromText(text: string, channels: Channel[]): stri
   return partial?.id ?? null;
 }
 
-/**
- * Exchanges a 1-hour short-lived Threads User Token for a 60-day long-lived token
- * using `THREADS_APP_SECRET`, saves it encrypted in D1, and enables auto-refresh.
- */
 export async function exchangeShortLivedThreadsToken(
   db: D1Database,
   env: WorkerEnv,
@@ -249,6 +249,53 @@ export async function refreshThreadsAccessToken(
   };
 }
 
+/**
+ * Checks a newly created Threads container's status until FINISHED (or ERROR/EXPIRED).
+ * Prevents Meta's race condition (error_subcode 4279009: Media not found).
+ */
+async function waitForContainerReady(
+  accessToken: string,
+  containerId: string,
+  isImage: boolean
+): Promise<"FINISHED" | "PUBLISHED"> {
+  const maxAttempts = isImage ? 6 : 3;
+  // Brief initial delay so Meta edge nodes index the freshly created container ID
+  await sleep(isImage ? 2000 : 1200);
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const statusUrl = `${THREADS_API_BASE}/${encodeURIComponent(containerId)}?fields=id,status,error_message&access_token=${encodeURIComponent(accessToken)}`;
+      const resp = await fetch(statusUrl, { signal: AbortSignal.timeout(10_000) });
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          status?: string;
+          error_message?: string;
+        };
+        const st = (json.status ?? "").toUpperCase();
+        if (st === "PUBLISHED") return "PUBLISHED";
+        if (st === "FINISHED") {
+          // Small extra replication grace period before threads_publish
+          await sleep(1200);
+          return "FINISHED";
+        }
+        if (st === "ERROR" || st === "EXPIRED") {
+          throw new Error(
+            `Threads 媒體處理失敗 (${st})：${json.error_message || "圖片網址可能無法被 Meta 伺服器存取或格式不支援，請嘗試改為純文字或更換圖片網址。"}`
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Threads 媒體處理失敗")) {
+        throw err;
+      }
+    }
+    if (attempt < maxAttempts) {
+      await sleep(1800);
+    }
+  }
+  return "FINISHED";
+}
+
 export async function publishPostToThreads(
   db: D1Database,
   env: WorkerEnv,
@@ -300,6 +347,7 @@ export async function publishPostToThreads(
     }
   }
 
+  // Step 1: Create media container
   const createResp = await fetch(`${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads`, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -318,38 +366,87 @@ export async function publishPostToThreads(
   }
   const containerId = createData.id;
 
-  if (useImage) {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-  }
+  // Step 2: Poll container readiness so Meta finishes indexing/downloading image before publish
+  const readyState = await waitForContainerReady(tokenInfo.token, containerId, useImage);
 
-  const publishForm = new URLSearchParams({
-    creation_id: containerId,
-    access_token: tokenInfo.token,
-  });
-  const publishResp = await fetch(
-    `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_publish`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: publishForm.toString(),
-      signal: AbortSignal.timeout(15_000),
+  // Step 3: Publish container with exponential backoff retry for Meta 4279009 propagation race
+  let publishedPostId: string | null = readyState === "PUBLISHED" ? containerId : null;
+  let lastPublishError = "";
+
+  if (!publishedPostId) {
+    const publishForm = new URLSearchParams({
+      creation_id: containerId,
+      access_token: tokenInfo.token,
+    });
+    const retryDelays = [2000, 3000, 4000];
+
+    for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+      const publishResp = await fetch(
+        `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_publish`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: publishForm.toString(),
+          signal: AbortSignal.timeout(15_000),
+        }
+      );
+
+      if (publishResp.ok) {
+        const publishData = (await publishResp.json()) as { id?: string };
+        if (publishData.id) {
+          publishedPostId = publishData.id;
+          break;
+        }
+      }
+
+      const errText = (await publishResp.text()).slice(0, 400);
+      lastPublishError = `Threads 發佈容器失敗 (HTTP ${publishResp.status}): ${errText}`;
+
+      const isRetryable =
+        errText.includes("4279009") ||
+        errText.includes("Media not found") ||
+        errText.includes('"is_transient":true') ||
+        publishResp.status >= 500;
+
+      if (!isRetryable || attempt === retryDelays.length) {
+        break;
+      }
+
+      await sleep(retryDelays[attempt]);
     }
-  );
-
-  if (!publishResp.ok) {
-    const errText = (await publishResp.text()).slice(0, 400);
-    throw new Error(`Threads 發佈容器失敗 (HTTP ${publishResp.status}): ${errText}`);
   }
 
-  const publishData = (await publishResp.json()) as { id?: string };
-  if (!publishData.id) {
-    throw new Error("Threads 發佈回應缺少 post id");
+  // Fallback check: verify if container actually transitioned to PUBLISHED despite edge error
+  if (!publishedPostId) {
+    try {
+      const checkResp = await fetch(
+        `${THREADS_API_BASE}/${encodeURIComponent(containerId)}?fields=id,status&access_token=${encodeURIComponent(tokenInfo.token)}`,
+        { signal: AbortSignal.timeout(8_000) }
+      );
+      if (checkResp.ok) {
+        const checkData = (await checkResp.json()) as { status?: string };
+        if ((checkData.status ?? "").toUpperCase() === "PUBLISHED") {
+          publishedPostId = containerId;
+        }
+      }
+    } catch {
+      // Ignore fallback error
+    }
   }
 
+  if (!publishedPostId) {
+    throw new Error(
+      lastPublishError.includes("4279009") && useImage
+        ? `${lastPublishError}（提示：Meta 伺服器可能無法下載此圖片網址，請嘗試切換為「純文字」或更換公開圖片網址後再發佈）`
+        : lastPublishError || "Threads 發佈失敗（未回傳 post id）"
+    );
+  }
+
+  // Step 4: Fetch live permalink (non-fatal)
   let permalink: string | null = null;
   try {
     const metaResp = await fetch(
-      `${THREADS_API_BASE}/${encodeURIComponent(publishData.id)}?fields=id,permalink&access_token=${encodeURIComponent(tokenInfo.token)}`,
+      `${THREADS_API_BASE}/${encodeURIComponent(publishedPostId)}?fields=id,permalink&access_token=${encodeURIComponent(tokenInfo.token)}`,
       { signal: AbortSignal.timeout(8_000) }
     );
     if (metaResp.ok) {
@@ -362,7 +459,7 @@ export async function publishPostToThreads(
 
   return {
     containerId,
-    threadsPostId: publishData.id,
+    threadsPostId: publishedPostId,
     permalink,
   };
 }
@@ -391,7 +488,7 @@ export async function deletePostFromThreads(
 
 interface InsightMetric {
   name: string;
-  values?: Array<{ value: number }>;
+  values?: Array<{ value: number; end_time?: string }>;
   total_value?: { value: number };
 }
 
@@ -406,15 +503,150 @@ function extractMetricValue(metrics: InsightMetric[], name: string): number {
 }
 
 /**
+ * Extracts per-day breakdown from a Threads time-series metric (`views.values[]`).
+ */
+function extractDailySeries(metrics: InsightMetric[], name: string): Map<string, number> {
+  const out = new Map<string, number>();
+  const found = metrics.find((m) => m.name === name);
+  if (!found || !Array.isArray(found.values)) return out;
+  for (const pt of found.values) {
+    if (!pt.end_time) continue;
+    const date = new Date(pt.end_time);
+    if (Number.isNaN(date.getTime())) continue;
+    // Meta's end_time marks the end of the day bucket; subtract 12h so date bucket lands on the right calendar day
+    const bucketDate = getVancouverDateString(new Date(date.getTime() - 12 * 60 * 60 * 1000));
+    out.set(bucketDate, Number(pt.value) || 0);
+  }
+  return out;
+}
+
+/**
+ * Fetches live account-level Threads insights for a custom [fromDate, toDate] range (YYYY-MM-DD in Vancouver).
+ * Uses only 2 subrequests: followers_count (no date params) + engagement metrics over [since, until].
+ */
+export async function fetchThreadsAccountInsightsRange(
+  db: D1Database,
+  env: WorkerEnv,
+  fromDate: string,
+  toDate: string
+): Promise<{
+  ok: boolean;
+  followersCount: number;
+  views: number;
+  likes: number;
+  replies: number;
+  reposts: number;
+  quotes: number;
+  dailyViews: Map<string, number>;
+  errors: string[];
+}> {
+  const tokenInfo = await getEffectiveThreadsToken(db, env);
+  if (!tokenInfo.token) {
+    return {
+      ok: false,
+      followersCount: 0,
+      views: 0,
+      likes: 0,
+      replies: 0,
+      reposts: 0,
+      quotes: 0,
+      dailyViews: new Map(),
+      errors: ["未設定 THREADS_ACCESS_TOKEN"],
+    };
+  }
+
+  let userId = env.THREADS_USER_ID?.trim();
+  if (!userId) {
+    const profile = await getThreadsProfile(tokenInfo.token);
+    userId = profile.id;
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fromUtcMs = Date.parse(getVancouverDayStartUtcIso(fromDate));
+  const [ty, tm, td] = toDate.split("-").map(Number);
+  const nextDayStr = new Date(Date.UTC(ty, tm - 1, td + 1, 12, 0, 0)).toISOString().slice(0, 10);
+  const toUtcEndMs = Date.parse(getVancouverDayStartUtcIso(nextDayStr));
+
+  const sinceSec = Math.max(THREADS_INSIGHTS_MIN_SINCE, Math.floor(fromUtcMs / 1000));
+  const untilSec = Math.min(nowSec, Math.max(sinceSec + 60, Math.floor(toUtcEndMs / 1000)));
+
+  const errors: string[] = [];
+  let followersCount = 0;
+  let views = 0;
+  let likes = 0;
+  let replies = 0;
+  let reposts = 0;
+  let quotes = 0;
+  let dailyViews = new Map<string, number>();
+  let anySuccess = false;
+
+  const [followersResp, engRespInitial] = await Promise.all([
+    fetch(
+      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=followers_count&access_token=${encodeURIComponent(tokenInfo.token)}`,
+      { signal: AbortSignal.timeout(10_000) }
+    ),
+    fetch(
+      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&since=${sinceSec}&until=${untilSec}&access_token=${encodeURIComponent(tokenInfo.token)}`,
+      { signal: AbortSignal.timeout(10_000) }
+    ),
+  ]);
+
+  if (followersResp.ok) {
+    const fJson = (await followersResp.json()) as { data?: InsightMetric[] };
+    followersCount = extractMetricValue(fJson.data ?? [], "followers_count");
+    anySuccess = true;
+  } else {
+    errors.push(`追蹤人數查詢失敗 (HTTP ${followersResp.status}): ${(await followersResp.text()).slice(0, 180)}`);
+  }
+
+  let engResp = engRespInitial;
+  if (!engResp.ok && engResp.status === 400) {
+    engResp = await fetch(
+      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`,
+      { signal: AbortSignal.timeout(10_000) }
+    );
+  }
+
+  if (engResp.ok) {
+    const engJson = (await engResp.json()) as { data?: InsightMetric[] };
+    const metrics = engJson.data ?? [];
+    views = extractMetricValue(metrics, "views");
+    likes = extractMetricValue(metrics, "likes");
+    replies = extractMetricValue(metrics, "replies");
+    reposts = extractMetricValue(metrics, "reposts");
+    quotes = extractMetricValue(metrics, "quotes");
+    dailyViews = extractDailySeries(metrics, "views");
+    anySuccess = true;
+  } else {
+    errors.push(`區間數據查詢失敗 (HTTP ${engResp.status}): ${(await engResp.text()).slice(0, 180)}`);
+  }
+
+  return {
+    ok: anySuccess,
+    followersCount,
+    views,
+    likes,
+    replies,
+    reposts,
+    quotes,
+    dailyViews,
+    errors,
+  };
+}
+
+/**
  * Full Threads account sync:
- * 1. Fetches published posts directly from the Threads account (`/{userId}/threads`) and upserts them into D1
- * 2. Fetches account-level insights (`followers_count` separately from time-series `views,likes,replies,reposts,quotes`)
- * 3. Fetches per-post insights for up to 25 recent posts (with automatic fallback if `shares` is unsupported)
- * Total subrequests <= 30, well inside Cloudflare Workers Free Tier limit of 50.
+ * 1. Imports up to `syncLimit` (20-100) published posts from the Threads account (`/{userId}/threads`)
+ * 2. Stores TRUE single-day metrics into `account_insights_snapshots`:
+ *    - Daily `views` history for the past 30 days from Meta's daily time-series
+ *    - Today's actual single-day `likes`, `replies`, `reposts`, `quotes` (queried with today's 1-day window, NOT 30-day sum!)
+ *    - Today's current `followers_count`
+ * 3. Fetches per-post insights for up to 35 posts (prioritizing unsynced posts first, staying under 50 subrequests)
  */
 export async function syncThreadsAnalytics(
   db: D1Database,
-  env: WorkerEnv
+  env: WorkerEnv,
+  customLimit?: number
 ): Promise<{
   importedPosts: number;
   syncedPosts: number;
@@ -425,6 +657,12 @@ export async function syncThreadsAnalytics(
   if (!tokenInfo.token) {
     throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法同步 Threads 帳號與數據。");
   }
+
+  const settings = await getAllSettings(db, env);
+  const syncLimit = Math.max(
+    10,
+    Math.min(100, Math.floor(customLimit ?? settings.threads_sync_limit ?? 50))
+  );
 
   const errors: string[] = [];
   let accountSynced = false;
@@ -446,7 +684,7 @@ export async function syncThreadsAnalytics(
   // 1. Import/update published posts from the user's Threads account (1 subrequest)
   try {
     const [remotePosts, channelsRes] = await Promise.all([
-      fetchUserThreadsPosts(tokenInfo.token, userId, 50),
+      fetchUserThreadsPosts(tokenInfo.token, userId, syncLimit),
       db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
     ]);
     const channels = channelsRes.results;
@@ -503,92 +741,111 @@ export async function syncThreadsAnalytics(
     errors.push(`讀取帳號過往帖文失敗：${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // 2. Account-level insights (2 safe subrequests: followers_count separate from time-series metrics)
-  let followersCount = 0;
-  let acctViews = 0;
-  let acctLikes = 0;
-  let acctReplies = 0;
-  let acctReposts = 0;
-  let acctQuotes = 0;
-
+  // 2. Sync TRUE daily snapshots (3 subrequests total: followers + 30d daily views + today's 1-day engagement)
   try {
-    // 2a. followers_count MUST NOT include since/until per Threads Graph API specification
-    const followersUrl = `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=followers_count&access_token=${encodeURIComponent(tokenInfo.token)}`;
-    const followersResp = await fetch(followersUrl, { signal: AbortSignal.timeout(10_000) });
-    if (followersResp.ok) {
-      const fJson = (await followersResp.json()) as { data?: InsightMetric[] };
-      followersCount = extractMetricValue(fJson.data ?? [], "followers_count");
+    const [y, m, d] = todayDate.split("-").map(Number);
+    const thirtyDaysAgoStr = new Date(Date.UTC(y, m - 1, d - 29, 12, 0, 0))
+      .toISOString()
+      .slice(0, 10);
+
+    const range30 = await fetchThreadsAccountInsightsRange(db, env, thirtyDaysAgoStr, todayDate);
+    if (range30.errors.length > 0) {
+      errors.push(...range30.errors);
+    }
+
+    // Fetch TODAY's single-day engagement metrics (so today's snapshot does NOT store the 30-day sum!)
+    const todayStartSec = Math.max(
+      THREADS_INSIGHTS_MIN_SINCE,
+      Math.floor(Date.parse(getVancouverDayStartUtcIso(todayDate)) / 1000)
+    );
+    const nowSec = Math.max(todayStartSec + 60, Math.floor(now.getTime() / 1000));
+    const todayResp = await fetch(
+      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&since=${todayStartSec}&until=${nowSec}&access_token=${encodeURIComponent(tokenInfo.token)}`,
+      { signal: AbortSignal.timeout(10_000) }
+    );
+
+    let todayViews = range30.dailyViews.get(todayDate) ?? 0;
+    let todayLikes = 0;
+    let todayReplies = 0;
+    let todayReposts = 0;
+    let todayQuotes = 0;
+
+    if (todayResp.ok) {
+      const tJson = (await todayResp.json()) as { data?: InsightMetric[] };
+      const tMetrics = tJson.data ?? [];
+      todayViews = extractMetricValue(tMetrics, "views") || todayViews;
+      todayLikes = extractMetricValue(tMetrics, "likes");
+      todayReplies = extractMetricValue(tMetrics, "replies");
+      todayReposts = extractMetricValue(tMetrics, "reposts");
+      todayQuotes = extractMetricValue(tMetrics, "quotes");
       accountSynced = true;
-    } else {
-      const err = (await followersResp.text()).slice(0, 220);
-      errors.push(`帳號追蹤數同步失敗 (HTTP ${followersResp.status}): ${err}`);
     }
 
-    // 2b. Account engagement metrics over rolling 30-day window
-    const untilSec = Math.floor(now.getTime() / 1000);
-    const sinceSec = Math.max(THREADS_INSIGHTS_MIN_SINCE, untilSec - 30 * 24 * 60 * 60);
-    const engagementBase = `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`;
+    const snapStmts: D1PreparedStatement[] = [];
 
-    let engResp = await fetch(`${engagementBase}&since=${sinceSec}&until=${untilSec}`, {
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (!engResp.ok && engResp.status === 400) {
-      engResp = await fetch(engagementBase, { signal: AbortSignal.timeout(10_000) });
+    // Persist historical per-day views from Meta's 30-day daily series (without overwriting prior days' likes/followers)
+    const upsertHistoricalViewsStmt = db.prepare(
+      `INSERT INTO account_insights_snapshots
+        (id, snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at)
+       VALUES (?, ?, 0, ?, 0, 0, 0, 0, ?)
+       ON CONFLICT(snapshot_date) DO UPDATE SET
+         views = excluded.views,
+         synced_at = excluded.synced_at`
+    );
+
+    for (const [dateStr, dayViews] of range30.dailyViews.entries()) {
+      if (dateStr === todayDate) continue;
+      snapStmts.push(
+        upsertHistoricalViewsStmt.bind(`snap_${dateStr}`, dateStr, dayViews, nowIso)
+      );
     }
 
-    if (engResp.ok) {
-      const engJson = (await engResp.json()) as { data?: InsightMetric[] };
-      const metrics = engJson.data ?? [];
-      acctViews = extractMetricValue(metrics, "views");
-      acctLikes = extractMetricValue(metrics, "likes");
-      acctReplies = extractMetricValue(metrics, "replies");
-      acctReposts = extractMetricValue(metrics, "reposts");
-      acctQuotes = extractMetricValue(metrics, "quotes");
+    // Persist TODAY's complete single-day snapshot
+    if (range30.ok || accountSynced) {
+      snapStmts.push(
+        db
+          .prepare(
+            `INSERT INTO account_insights_snapshots
+              (id, snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(snapshot_date) DO UPDATE SET
+               followers_count = excluded.followers_count,
+               views = excluded.views,
+               likes = excluded.likes,
+               replies = excluded.replies,
+               reposts = excluded.reposts,
+               quotes = excluded.quotes,
+               synced_at = excluded.synced_at`
+          )
+          .bind(
+            `snap_${todayDate}`,
+            todayDate,
+            range30.followersCount,
+            todayViews,
+            todayLikes,
+            todayReplies,
+            todayReposts,
+            todayQuotes,
+            nowIso
+          )
+      );
       accountSynced = true;
-    } else {
-      const err = (await engResp.text()).slice(0, 220);
-      errors.push(`帳號互動數據同步失敗 (HTTP ${engResp.status}): ${err}`);
     }
 
-    if (accountSynced) {
-      await db
-        .prepare(
-          `INSERT INTO account_insights_snapshots
-            (id, snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(snapshot_date) DO UPDATE SET
-             followers_count = excluded.followers_count,
-             views = excluded.views,
-             likes = excluded.likes,
-             replies = excluded.replies,
-             reposts = excluded.reposts,
-             quotes = excluded.quotes,
-             synced_at = excluded.synced_at`
-        )
-        .bind(
-          `snap_${todayDate}`,
-          todayDate,
-          followersCount,
-          acctViews,
-          acctLikes,
-          acctReplies,
-          acctReposts,
-          acctQuotes,
-          nowIso
-        )
-        .run();
+    if (snapStmts.length > 0) {
+      await db.batch(snapStmts);
     }
   } catch (err) {
     errors.push(`帳號數據例外：${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // 3. Media-level insights for up to 25 most recent published posts (<= 25 subrequests)
+  // 3. Media-level insights for up to 35 posts (prioritize unsynced posts first so 50-100 posts fill progressively)
   const { results: publishedPosts } = await db
     .prepare(
       `SELECT id, threads_post_id FROM posts
        WHERE status = 'published' AND threads_post_id IS NOT NULL
-       ORDER BY published_at DESC
-       LIMIT 25`
+       ORDER BY CASE WHEN metrics_synced_at IS NULL THEN 0 ELSE 1 END, published_at DESC
+       LIMIT 35`
     )
     .all<{ id: string; threads_post_id: string }>();
 
@@ -604,7 +861,6 @@ export async function syncThreadsAnalytics(
       const fullMetricsUrl = `${THREADS_API_BASE}/${encodeURIComponent(post.threads_post_id)}/insights?metric=views,likes,replies,reposts,quotes,shares&access_token=${encodeURIComponent(tokenInfo.token)}`;
       let resp = await fetch(fullMetricsUrl, { signal: AbortSignal.timeout(8_000) });
 
-      // Fallback without `shares` (Meta occasionally rejects `shares` on older or reposted media)
       if (!resp.ok && resp.status === 400) {
         const coreMetricsUrl = `${THREADS_API_BASE}/${encodeURIComponent(post.threads_post_id)}/insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`;
         resp = await fetch(coreMetricsUrl, { signal: AbortSignal.timeout(8_000) });
@@ -641,13 +897,13 @@ export async function syncThreadsAnalytics(
     await db.batch(updates);
   }
 
-  const settings = await getAllSettings(db, env);
   await writeLog(
     db,
     errors.length > 0 ? "warn" : "success",
     "threads",
-    `已同步 Threads 帳號：匯入 ${importedPosts} 篇過往帖文、更新 ${updates.length} 篇數據${accountSynced ? "及帳號分析" : ""}`,
+    `已同步 Threads（上限 ${syncLimit} 篇）：匯入 ${importedPosts} 篇帖文、更新 ${updates.length} 篇數據${accountSynced ? "及每日帳號分析" : ""}`,
     {
+      syncLimit,
       importedPosts,
       syncedPosts: updates.length,
       accountSynced,

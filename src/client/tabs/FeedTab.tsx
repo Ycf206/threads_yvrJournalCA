@@ -1,7 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import {
   Calendar,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -30,6 +29,7 @@ interface FeedTabProps {
   sources: DataSource[];
   defaultTone: PostTone;
   retentionDays: number;
+  refreshSignal: number;
   onOpenPostComposer: (draft: PostComposeDraft) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -40,6 +40,7 @@ export function FeedTab({
   sources,
   defaultTone,
   retentionDays,
+  refreshSignal,
   onOpenPostComposer,
   onDataMutated,
   notify,
@@ -54,7 +55,7 @@ export function FeedTab({
   const [sourceId, setSourceId] = useState("");
   const [search, setSearch] = useState("");
   const [selectedTone, setSelectedTone] = useState<PostTone>(defaultTone);
-  const [daysFilter, setDaysFilter] = useState<number>(retentionDays);
+  const [daysFilter, setDaysFilter] = useState<number>(retentionDays >= 3 ? 3 : 1);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -66,7 +67,7 @@ export function FeedTab({
   }, [defaultTone]);
 
   useEffect(() => {
-    setDaysFilter(retentionDays);
+    setDaysFilter(retentionDays >= 3 ? 3 : 1);
   }, [retentionDays]);
 
   const loadFeed = useCallback(async () => {
@@ -94,7 +95,7 @@ export function FeedTab({
       void loadFeed();
     }, 150);
     return () => clearTimeout(timer);
-  }, [loadFeed]);
+  }, [loadFeed, refreshSignal]);
 
   async function handleRetentionChange(nextDays: number) {
     setDaysFilter(nextDays);
@@ -186,10 +187,10 @@ export function FeedTab({
 
   return (
     <div className="space-y-4">
-      {/* Compact Search & Filter Bar (Channel dropdown on left of search, retention days, tone, icon refresh) */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Channel dropdown LEFT of Search */}
+      {/* Mobile-friendly Search & Filter Toolbar */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
+        {/* Row 1 on mobile: Channel dropdown (LEFT of search) + Search + Manual Crawl icon */}
+        <div className="flex items-center gap-2 lg:flex-1">
           <select
             aria-label="篩選分台"
             value={channelId}
@@ -197,7 +198,7 @@ export function FeedTab({
               setChannelId(e.target.value);
               setPage(1);
             }}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            className="w-24 sm:w-28 shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
             <option value="">全部分台</option>
             {channels.map((ch) => (
@@ -207,8 +208,7 @@ export function FeedTab({
             ))}
           </select>
 
-          {/* Search Input */}
-          <div className="relative min-w-[180px] flex-1">
+          <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -222,7 +222,21 @@ export function FeedTab({
             />
           </div>
 
-          {/* Source Filter */}
+          {/* Crawl button visible in Row 1 on mobile, moved to far right on desktop */}
+          <button
+            type="button"
+            disabled={crawlingAll}
+            onClick={handleCrawlNow}
+            title="立即手動抓取"
+            aria-label="立即手動抓取"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+
+        {/* Row 2 on mobile / inline on desktop: Source + Retention (1d / 3d) + Tone + Desktop Crawl Icon */}
+        <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="篩選資料來源"
             value={sourceId}
@@ -230,7 +244,7 @@ export function FeedTab({
               setSourceId(e.target.value);
               setPage(1);
             }}
-            className="max-w-[180px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            className="min-w-0 flex-1 lg:flex-none lg:max-w-[175px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
             <option value="">全部來源</option>
             {sources.map((src) => (
@@ -240,9 +254,8 @@ export function FeedTab({
             ))}
           </select>
 
-          {/* Retention Days Selector (Default: Today Only) */}
           <div
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 shrink-0"
             title="顯示及保留天數（依溫哥華當日計算）"
           >
             <Calendar className="h-3.5 w-3.5 text-slate-500 shrink-0" />
@@ -260,9 +273,8 @@ export function FeedTab({
             </select>
           </div>
 
-          {/* Tone Selector for Gemini Generation */}
           <div
-            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5"
+            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2 py-1.5 shrink-0"
             title="Gemini 生成語氣"
           >
             <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
@@ -280,14 +292,13 @@ export function FeedTab({
             </select>
           </div>
 
-          {/* Manual Crawl Icon Button */}
           <button
             type="button"
             disabled={crawlingAll}
             onClick={handleCrawlNow}
             title="立即手動抓取"
             aria-label="立即手動抓取"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
           </button>
@@ -302,7 +313,7 @@ export function FeedTab({
         </div>
       ) : items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
-          <p className="text-sm font-medium text-slate-700">目前沒有符合條件的資訊</p>
+          <p className="text-sm font-medium text-slate-700">目前沒有未發佈的新資訊</p>
           <button
             type="button"
             onClick={handleCrawlNow}
@@ -320,6 +331,10 @@ export function FeedTab({
             {items.map((item) => {
               const isGenerating = generatingId === item.id;
               const isDeleting = deletingId === item.id;
+              const displayTime = item.published_at || item.fetched_at;
+              const timeTooltip = item.published_at
+                ? `發佈時間：${formatVancouverTime(item.published_at)}｜抓取時間：${formatVancouverTime(item.fetched_at)}`
+                : `抓取時間：${formatVancouverTime(item.fetched_at)}`;
 
               return (
                 <article
@@ -327,7 +342,7 @@ export function FeedTab({
                   className="flex flex-col gap-3 p-3.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-start"
                 >
                   {item.image_url && (
-                    <div className="h-20 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-20 sm:w-28">
+                    <div className="h-36 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-20 sm:w-28">
                       <img
                         src={item.image_url}
                         alt=""
@@ -345,18 +360,16 @@ export function FeedTab({
                       <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
                         {item.source_name ?? "未知來源"}
                       </span>
-                      {item.status === "published" && (
-                        <span className="inline-flex items-center gap-0.5 rounded-md bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700">
-                          <CheckCircle2 className="h-3 w-3" /> 已發佈
-                        </span>
-                      )}
                       {item.price_text && (
                         <span className="rounded-md bg-orange-50 px-2 py-0.5 font-medium text-orange-700">
                           {item.price_text}
                         </span>
                       )}
-                      <span className="ml-auto font-mono text-[11px] text-slate-400">
-                        {formatVancouverTime(item.published_at || item.fetched_at)}
+                      <span
+                        className="ml-auto font-mono text-[11px] text-slate-400"
+                        title={timeTooltip}
+                      >
+                        {formatVancouverTime(displayTime)}
                       </span>
                     </div>
 
@@ -365,7 +378,7 @@ export function FeedTab({
                         href={item.affiliate_url || item.url}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-start gap-1 hover:text-indigo-700 hover:underline"
+                        className="inline-flex items-start gap-1 hover:text-indigo-700 hover:underline break-words"
                       >
                         <span>{item.title}</span>
                         <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
@@ -430,7 +443,7 @@ export function FeedTab({
           </div>
 
           {/* Pagination & Page Size Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
             <div className="flex items-center gap-2">
               <span>共 {total} 則</span>
               <select
@@ -464,7 +477,7 @@ export function FeedTab({
                 </button>
                 {pageNumbers.map((num, idx) =>
                   num === "..." ? (
-                    <span key={`e-${idx}`} className="px-1.5 text-slate-400">
+                    <span key={`e-${idx}`} className="px-1 text-slate-400">
                       …
                     </span>
                   ) : (
@@ -502,7 +515,7 @@ export function FeedTab({
 }
 
 function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
-  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
   const pages: Array<number | "..."> = [1];
   const start = Math.max(2, current - 1);
   const end = Math.min(total - 1, current + 1);

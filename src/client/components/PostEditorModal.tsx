@@ -125,10 +125,10 @@ export function PostEditorModal({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-3 sm:p-6">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-2 sm:p-6">
+      <div className="flex max-h-[95vh] sm:max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
           <div className="flex items-center gap-2.5">
             <h2 className="text-base font-semibold text-slate-900">
               {draft?.feed_item_id ? "編輯並發佈 Threads 帖文" : "撰寫 Threads 帖文"}
@@ -151,7 +151,7 @@ export function PostEditorModal({
         </div>
 
         {/* Body */}
-        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
+        <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12">
           {/* Left: Editor */}
           <div className="space-y-3.5 lg:col-span-7">
             {draft?.feed_title && (
@@ -264,16 +264,16 @@ export function PostEditorModal({
 
             {/* Source URL append toggle */}
             {sourceUrl && (
-              <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer select-none">
+              <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
                 <input
                   type="checkbox"
                   checked={includeSourceUrl}
                   onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                  className="rounded border-slate-300 text-slate-900"
+                  className="rounded border-slate-300 text-slate-900 shrink-0"
                 />
                 <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                <span className="font-medium">於帖文最後附上原文連結</span>
-                <span className="ml-auto max-w-[200px] truncate font-mono text-[11px] text-slate-400">
+                <span className="font-medium shrink-0">於帖文最後附上原文連結</span>
+                <span className="ml-auto hidden sm:inline max-w-[200px] truncate font-mono text-[11px] text-slate-400">
                   {sourceUrl}
                 </span>
               </label>

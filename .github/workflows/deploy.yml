@@ -136,6 +136,9 @@ jobs:
           THREADS_APP_SECRET: ${{ secrets.THREADS_APP_SECRET }}
           THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
           ADMIN_PASSWORD: ${{ secrets.ADMIN_PASSWORD }}
+          CF_ACCESS_TEAM_DOMAIN: ${{ secrets.CF_ACCESS_TEAM_DOMAIN }}
+          CF_ACCESS_AUD: ${{ secrets.CF_ACCESS_AUD }}
+          CF_ACCESS_ALLOWED_EMAIL: ${{ secrets.CF_ACCESS_ALLOWED_EMAIL }}
         run: |
           node << 'EOF'
           const fs = require("fs");
@@ -147,7 +150,10 @@ jobs:
             "THREADS_ACCESS_TOKEN",
             "THREADS_APP_SECRET",
             "THREADS_USER_ID",
-            "ADMIN_PASSWORD"
+            "ADMIN_PASSWORD",
+            "CF_ACCESS_TEAM_DOMAIN",
+            "CF_ACCESS_AUD",
+            "CF_ACCESS_ALLOWED_EMAIL"
           ];
           const payload = {};
           for (const k of keys) {

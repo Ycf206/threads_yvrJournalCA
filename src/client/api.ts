@@ -213,15 +213,25 @@ export const api = {
       `/api/posts/${encodeURIComponent(id)}?deleteFromThreads=${deleteFromThreads}`,
       { method: "DELETE" }
     ),
-  getAnalytics: () => request<AnalyticsSummary>("/api/analytics"),
-  syncAnalytics: () =>
+  getAnalytics: (params?: { from?: string; to?: string; live?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set("from", params.from);
+    if (params?.to) qs.set("to", params.to);
+    if (params?.live === false) qs.set("live", "0");
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<AnalyticsSummary>(`/api/analytics${suffix}`);
+  },
+  syncAnalytics: (limit?: number) =>
     request<{
       ok: boolean;
       importedPosts: number;
       syncedPosts: number;
       accountSynced: boolean;
       errors: string[];
-    }>("/api/analytics/sync", { method: "POST" }),
+    }>("/api/analytics/sync", {
+      method: "POST",
+      body: JSON.stringify(limit ? { limit } : {}),
+    }),
 
   // Channels (Tab 4)
   getChannels: () => request<{ channels: Channel[] }>("/api/channels"),

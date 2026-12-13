@@ -1,11 +1,17 @@
 import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
-import type { EmojiLevel, PostTone, ThinkingLevel } from "../../shared/types";
+import {
+  DEFAULT_WRITING_RULES,
+  type EmojiLevel,
+  type PostTone,
+  type ThinkingLevel,
+} from "../../shared/types";
 import type { WorkerEnv } from "../types";
 
 export interface SettingsMap {
   crawler_enabled: boolean;
   log_retention_days: number;
   feed_retention_days: number;
+  threads_sync_limit: number;
   gemini_model: string;
   gemini_thinking_level: ThinkingLevel;
   gemini_use_past_posts: boolean;
@@ -13,7 +19,7 @@ export interface SettingsMap {
   gemini_default_tone: PostTone;
   gemini_default_emoji: EmojiLevel;
   gemini_default_max_length: number;
-  gemini_default_instruction: string;
+  gemini_writing_rules: string[];
   amazon_marketplace: string;
   amazon_credential_version: string;
   amazon_partner_tag: string;
@@ -54,6 +60,24 @@ function parseEmoji(raw: string | undefined, fallback: EmojiLevel): EmojiLevel {
   return VALID_EMOJIS.includes(lower) ? lower : fallback;
 }
 
+function parseWritingRules(rawJson: string | undefined, legacyInstruction: string | undefined): string[] {
+  if (rawJson !== undefined) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        return parsed.map((x) => String(x).trim()).filter(Boolean);
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const base = [...DEFAULT_WRITING_RULES];
+  if (legacyInstruction?.trim()) {
+    base.push(legacyInstruction.trim());
+  }
+  return base;
+}
+
 export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<SettingsMap> {
   const { results } = await db
     .prepare(`SELECT key, value FROM system_settings`)
@@ -64,10 +88,14 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
     raw.set(row.key, row.value);
   }
 
+  const rawFeedDays = Number(raw.get("feed_retention_days") ?? "1") || 1;
+  const feedRetentionDays = rawFeedDays >= 3 ? 3 : 1;
+
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
     log_retention_days: Math.max(1, Math.min(365, Number(raw.get("log_retention_days") ?? "14") || 14)),
-    feed_retention_days: Math.max(1, Math.min(30, Number(raw.get("feed_retention_days") ?? "1") || 1)),
+    feed_retention_days: feedRetentionDays,
+    threads_sync_limit: Math.max(10, Math.min(100, Number(raw.get("threads_sync_limit") ?? "50") || 50)),
     gemini_model: raw.get("gemini_model") || env.GEMINI_DEFAULT_MODEL || "gemini-4-hydrogen",
     gemini_thinking_level: parseThinkingLevel(
       raw.get("gemini_thinking_level") || env.GEMINI_DEFAULT_THINKING_LEVEL,
@@ -75,8 +103,8 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
     ),
     gemini_use_past_posts: (raw.get("gemini_use_past_posts") ?? "true") === "true",
     gemini_past_posts_limit: Math.max(
-      3,
-      Math.min(20, Number(raw.get("gemini_past_posts_limit") ?? "10") || 10)
+      10,
+      Math.min(100, Number(raw.get("gemini_past_posts_limit") ?? "10") || 10)
     ),
     gemini_default_tone: parseTone(raw.get("gemini_default_tone"), "casual"),
     gemini_default_emoji: parseEmoji(raw.get("gemini_default_emoji"), "moderate"),
@@ -84,7 +112,10 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
       120,
       Math.min(490, Number(raw.get("gemini_default_max_length") ?? "450") || 450)
     ),
-    gemini_default_instruction: raw.get("gemini_default_instruction") ?? "",
+    gemini_writing_rules: parseWritingRules(
+      raw.get("gemini_writing_rules"),
+      raw.get("gemini_default_instruction")
+    ),
     amazon_marketplace: raw.get("amazon_marketplace") || env.AMAZON_MARKETPLACE || "www.amazon.ca",
     amazon_credential_version: raw.get("amazon_credential_version") || env.AMAZON_CREDENTIAL_VERSION || "3.1",
     amazon_partner_tag: raw.get("amazon_partner_tag") || env.AMAZON_PARTNER_TAG || "",
@@ -145,7 +176,6 @@ export async function getEffectiveThreadsToken(
   const envToken = env.THREADS_ACCESS_TOKEN?.trim() || "";
   const envTokenHash = envToken ? await sha256Hex(envToken) : null;
 
-  // If the user explicitly rotated THREADS_ACCESS_TOKEN in GitHub/Worker Secrets, adopt the new seed!
   const envTokenRotated = Boolean(
     envTokenHash && settings.threads_env_token_hash && envTokenHash !== settings.threads_env_token_hash
   );
