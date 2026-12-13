@@ -10,6 +10,21 @@ const USER_AGENT =
 
 const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024; // 512 KB cap for RSS/JSON
 const LARGE_HTML_MAX_RESPONSE_BYTES = 1800 * 1024; // 1.8 MB cap for JSON-LD / Next.js event pages
+const CRON_SLOT_MS = 10 * 60 * 1000; // Cloudflare Cron runs every 10 minutes (:00, :10, :20, :30, :40, :50)
+const CRON_DUE_GRACE_MS = 90 * 1000; // 90s tolerance so execution seconds never skip a 10-min tick
+
+/**
+ * Aligns `next_fetch_at` to the 10-minute Cron boundary anchored to the current slot,
+ * preventing seconds-level drift (e.g. finishing at :40:12 -> next_fetch_at :50:12 -> skipped at :50:00).
+ */
+export function computeAlignedNextFetchIso(
+  frequencyMinutes: number,
+  now: Date = new Date()
+): string {
+  const safeFreqMs = Math.max(10, Math.floor(frequencyMinutes)) * 60 * 1000;
+  const currentSlotMs = Math.floor(now.getTime() / CRON_SLOT_MS) * CRON_SLOT_MS;
+  return new Date(currentSlotMs + safeFreqMs).toISOString();
+}
 
 export function getVancouverDateString(date: Date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -1174,9 +1189,7 @@ export async function crawlSingleSource(
 
   const now = new Date();
   const nowIso = now.toISOString();
-  const nextFetchIso = new Date(
-    now.getTime() + source.frequency_minutes * 60 * 1000
-  ).toISOString();
+  const nextFetchIso = computeAlignedNextFetchIso(source.frequency_minutes, now);
 
   // Friday-only schedule guard (e.g., T&T weekly eFlyers on Vancouver Friday)
   if (config.fridayOnly && !options?.manual && getVancouverWeekday(now) !== "Fri") {
@@ -1529,18 +1542,19 @@ export async function runScheduledCrawl(
     18,
     Math.max(1, options?.maxBatch ?? settings.max_sources_per_cron ?? 6)
   );
-  const nowIso = new Date().toISOString();
+  // Add 90s grace window so slight clock jitter or legacy unaligned timestamps never miss a 10-min Cron tick
+  const dueThresholdIso = new Date(Date.now() + CRON_DUE_GRACE_MS).toISOString();
 
   const query = options?.ignoreSchedule
-    ? `SELECT * FROM data_sources WHERE enabled = 1 ORDER BY COALESCE(last_fetched_at, '') ASC LIMIT ?`
+    ? `SELECT * FROM data_sources WHERE enabled = 1 ORDER BY frequency_minutes ASC, COALESCE(last_fetched_at, '') ASC LIMIT ?`
     : `SELECT * FROM data_sources
        WHERE enabled = 1 AND (next_fetch_at IS NULL OR next_fetch_at <= ?)
-       ORDER BY COALESCE(next_fetch_at, '') ASC
+       ORDER BY frequency_minutes ASC, COALESCE(next_fetch_at, '') ASC
        LIMIT ?`;
 
   const stmt = options?.ignoreSchedule
     ? db.prepare(query).bind(maxBatch)
-    : db.prepare(query).bind(nowIso, maxBatch);
+    : db.prepare(query).bind(dueThresholdIso, maxBatch);
 
   const { results: dueSources } = await stmt.all<DataSource>();
 

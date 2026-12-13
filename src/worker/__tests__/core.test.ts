@@ -16,6 +16,7 @@ import {
 import { buildAmazonAffiliateUrl } from "../services/amazon";
 import {
   buildDestinationVancouverSanityUrl,
+  computeAlignedNextFetchIso,
   decodeHtmlEntities,
   getVancouverDayStartUtcIso,
   getVancouverRetentionCutoffIso,
@@ -599,5 +600,20 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(decoded).toContain('destination == "vancouver"');
     expect(decoded).toContain("endDate > now()");
     expect(decoded).toContain("[0...15]");
+  });
+
+  it("aligns next_fetch_at onto exact 10-minute Cron boundaries to prevent missed ticks", () => {
+    // Finishing a 10-min crawl at 15:40:14 must schedule 15:50:00 (not 15:50:14)
+    expect(computeAlignedNextFetchIso(10, new Date("2026-12-13T22:40:14.450Z"))).toBe(
+      "2026-12-13T22:50:00.000Z"
+    );
+    // Manual crawl at 15:53:20 with 10-min frequency snaps to 16:00:00
+    expect(computeAlignedNextFetchIso(10, new Date("2026-12-13T22:53:20.000Z"))).toBe(
+      "2026-12-13T23:00:00.000Z"
+    );
+    // Hourly crawl at 15:40:25 schedules 16:40:00
+    expect(computeAlignedNextFetchIso(60, new Date("2026-12-13T22:40:25.000Z"))).toBe(
+      "2026-12-13T23:40:00.000Z"
+    );
   });
 });

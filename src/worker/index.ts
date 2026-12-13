@@ -32,6 +32,7 @@ import {
 } from "./lib/settings";
 import { getAmazonCreatorsAccessToken } from "./services/amazon";
 import {
+  computeAlignedNextFetchIso,
   crawlSingleSource,
   getVancouverDateString,
   getVancouverRetentionCutoffIso,
@@ -871,13 +872,27 @@ app.put("/api/sources/:id", async (c) => {
     );
   }
 
-  const now = new Date().toISOString();
+  const nowDate = new Date();
+  const now = nowDate.toISOString();
+  const freqChanged = freq !== existing.frequency_minutes;
+  const justEnabled = !existing.enabled && enabled === 1;
+
+  // Recalculate next_fetch_at whenever frequency changes or a paused source is re-enabled
+  let nextFetchAt = existing.next_fetch_at;
+  if (freqChanged || justEnabled) {
+    if (existing.last_fetched_at && Number.isFinite(Date.parse(existing.last_fetched_at))) {
+      nextFetchAt = computeAlignedNextFetchIso(freq, new Date(existing.last_fetched_at));
+    } else {
+      nextFetchAt = null;
+    }
+  }
+
   await c.env.DB.prepare(
     `UPDATE data_sources
-     SET frequency_minutes = ?, enabled = ?, updated_at = ?
+     SET frequency_minutes = ?, enabled = ?, next_fetch_at = ?, updated_at = ?
      WHERE id = ?`
   )
-    .bind(freq, enabled, now, id)
+    .bind(freq, enabled, nextFetchAt, now, id)
     .run();
 
   await writeLog(
