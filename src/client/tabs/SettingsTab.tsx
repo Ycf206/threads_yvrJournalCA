@@ -22,7 +22,6 @@ import {
   Zap,
 } from "lucide-react";
 import {
-  FEED_RETENTION_OPTIONS,
   GEMINI_MODELS,
   PAST_POSTS_LIMIT_OPTIONS,
   THINKING_LEVEL_LABELS,
@@ -72,7 +71,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
   const [maxSourcesPerCronInput, setMaxSourcesPerCronInput] = useState(
     String(status.maxSourcesPerCron)
   );
-  const [feedRetentionDays, setFeedRetentionDays] = useState(status.feedRetentionDays);
   const [logRetentionDays, setLogRetentionDays] = useState(() =>
     normalizeLogRetention(status.logRetentionDays)
   );
@@ -103,7 +101,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     setAmazonPartnerTag(status.amazonPartnerTag);
     setAutoRefreshToken(status.autoRefreshThreadsToken);
     setMaxSourcesPerCronInput(String(status.maxSourcesPerCron));
-    setFeedRetentionDays(status.feedRetentionDays);
     setLogRetentionDays(normalizeLogRetention(status.logRetentionDays));
     setUsePastPosts(status.geminiUsePastPosts);
     setPastPostsLimit(status.geminiPastPostsLimit);
@@ -881,28 +878,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
             </button>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                資訊分頁保留天數
-              </label>
-              <select
-                value={feedRetentionDays}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  setFeedRetentionDays(next);
-                  void autoSavePatch({ feedRetentionDays: next });
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-              >
-                {FEED_RETENTION_OPTIONS.map((opt) => (
-                  <option key={opt.days} value={opt.days}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-600">
                 系統日誌保留天數

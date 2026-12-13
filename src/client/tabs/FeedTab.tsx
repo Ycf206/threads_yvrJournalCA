@@ -1,6 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
 import {
-  Calendar,
   CalendarClock,
   ChevronDown,
   ChevronLeft,
@@ -13,7 +12,6 @@ import {
   Trash2,
 } from "lucide-react";
 import {
-  FEED_RETENTION_OPTIONS,
   POST_TONE_OPTIONS,
   type Channel,
   type DataSource,
@@ -30,7 +28,6 @@ interface FeedTabProps {
   channels: Channel[];
   sources: DataSource[];
   defaultTone: PostTone;
-  retentionDays: number;
   refreshSignal: number;
   onOpenPostComposer: (draft: PostComposeDraft) => void;
   onDataMutated: () => void;
@@ -41,7 +38,6 @@ export function FeedTab({
   channels,
   sources,
   defaultTone,
-  retentionDays,
   refreshSignal,
   onOpenPostComposer,
   onDataMutated,
@@ -54,16 +50,14 @@ export function FeedTab({
   const [loading, setLoading] = useState(true);
   const [crawlingAll, setCrawlingAll] = useState(false);
 
-  // Collapsible Future (top) & Ongoing Events (bottom) sections — hidden by default
-  const [showFuture, setShowFuture] = useState(false);
+  // Collapsible Ongoing (top) & Future (second) sections — hidden by default
   const [showOngoing, setShowOngoing] = useState(false);
+  const [showFuture, setShowFuture] = useState(false);
 
-  // Filters & Pagination
-  const [channelId, setChannelId] = useState("");
+  // Filters & Pagination (fixed today-only)
   const [sourceId, setSourceId] = useState("");
   const [search, setSearch] = useState("");
   const [selectedTone, setSelectedTone] = useState<PostTone>(defaultTone);
-  const [daysFilter, setDaysFilter] = useState<number>(retentionDays >= 3 ? 3 : 1);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -74,18 +68,13 @@ export function FeedTab({
     setSelectedTone(defaultTone);
   }, [defaultTone]);
 
-  useEffect(() => {
-    setDaysFilter(retentionDays >= 3 ? 3 : 1);
-  }, [retentionDays]);
-
   const loadFeed = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.getFeed({
-        channelId: channelId || undefined,
         sourceId: sourceId || undefined,
         search: search.trim() || undefined,
-        retentionDays: daysFilter,
+        retentionDays: 1,
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
@@ -98,7 +87,7 @@ export function FeedTab({
     } finally {
       setLoading(false);
     }
-  }, [channelId, sourceId, search, daysFilter, page, pageSize, notify]);
+  }, [sourceId, search, page, pageSize, notify]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -106,17 +95,6 @@ export function FeedTab({
     }, 150);
     return () => clearTimeout(timer);
   }, [loadFeed, refreshSignal]);
-
-  async function handleRetentionChange(nextDays: number) {
-    setDaysFilter(nextDays);
-    setPage(1);
-    try {
-      await api.updateSettings({ feedRetentionDays: nextDays });
-      onDataMutated();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "更新保留天數失敗");
-    }
-  }
 
   async function handleCrawlNow() {
     setCrawlingAll(true);
@@ -139,7 +117,7 @@ export function FeedTab({
   async function handleGenerate(item: FeedItem) {
     setGeneratingId(item.id);
     try {
-      const targetChannelId = item.channel_id || channelId || channels[0]?.id || null;
+      const targetChannelId = item.channel_id || channels[0]?.id || null;
       const res = await api.generatePostFromFeed(item.id, {
         channelId: targetChannelId,
         tone: selectedTone,
@@ -316,27 +294,9 @@ export function FeedTab({
 
   return (
     <div className="space-y-4">
-      {/* Mobile-friendly Search & Filter Toolbar */}
+      {/* Mobile-friendly Search & Filter Toolbar (Today-only, no channel/retention dropdowns) */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
-        {/* Row 1 on mobile: Channel dropdown (LEFT of search) + Search + Manual Crawl icon */}
         <div className="flex items-center gap-2 lg:flex-1">
-          <select
-            aria-label="篩選分台"
-            value={channelId}
-            onChange={(e) => {
-              setChannelId(e.target.value);
-              setPage(1);
-            }}
-            className="w-24 sm:w-28 shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-          >
-            <option value="">全部分台</option>
-            {channels.map((ch) => (
-              <option key={ch.id} value={ch.id}>
-                {ch.name}
-              </option>
-            ))}
-          </select>
-
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -363,7 +323,6 @@ export function FeedTab({
           </button>
         </div>
 
-        {/* Row 2 on mobile / inline on desktop: Source + Retention (1d / 3d) + Tone + Desktop Crawl Icon */}
         <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="篩選資料來源"
@@ -372,7 +331,7 @@ export function FeedTab({
               setSourceId(e.target.value);
               setPage(1);
             }}
-            className="min-w-0 flex-1 lg:flex-none lg:max-w-[175px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            className="min-w-0 flex-1 lg:flex-none lg:max-w-[190px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
             <option value="">全部來源</option>
             {sources.map((src) => (
@@ -381,25 +340,6 @@ export function FeedTab({
               </option>
             ))}
           </select>
-
-          <div
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 shrink-0"
-            title="顯示及保留天數（依溫哥華當日計算）"
-          >
-            <Calendar className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-            <select
-              aria-label="保留天數"
-              value={daysFilter}
-              onChange={(e) => void handleRetentionChange(Number(e.target.value))}
-              className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
-            >
-              {FEED_RETENTION_OPTIONS.map((opt) => (
-                <option key={opt.days} value={opt.days}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
 
           <div
             className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2 py-1.5 shrink-0"
@@ -433,7 +373,40 @@ export function FeedTab({
         </div>
       </div>
 
-      {/* Top Collapsible Section: 未來 (Future events & future-dated items, hidden by default, sorted newest-to-oldest) */}
+      {/* 1. Collapsible Section: 進行中 (Above 未來, hidden by default; ongoing events ONLY) */}
+      {!loading && (
+        <div className="overflow-hidden rounded-2xl border border-emerald-200/80 bg-white shadow-xs">
+          <button
+            type="button"
+            onClick={() => setShowOngoing((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 bg-emerald-50/60 px-4 py-2.5 text-left transition hover:bg-emerald-50"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950">
+              <Clock className="h-4 w-4 text-emerald-600" />
+              進行中
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                {ongoingEvents.length}
+              </span>
+            </span>
+            {showOngoing ? (
+              <ChevronDown className="h-4 w-4 text-emerald-600" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-emerald-600" />
+            )}
+          </button>
+          {showOngoing && (
+            <div className="divide-y divide-slate-100 border-t border-emerald-100">
+              {ongoingEvents.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">目前沒有進行中的活動</div>
+              ) : (
+                ongoingEvents.map((item) => renderFeedItemRow(item, "ongoing"))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 2. Collapsible Section: 未來 (Below 進行中, hidden by default; sorted soonest-first) */}
       {!loading && (
         <div className="overflow-hidden rounded-2xl border border-indigo-200/80 bg-white shadow-xs">
           <button
@@ -466,7 +439,7 @@ export function FeedTab({
         </div>
       )}
 
-      {/* Main Feed List */}
+      {/* 3. Main Today Feed List */}
       {loading ? (
         <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-14 text-xs text-slate-500">
           <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
@@ -474,7 +447,7 @@ export function FeedTab({
         </div>
       ) : items.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-          <p className="text-sm font-medium text-slate-700">目前沒有未發佈的新資訊</p>
+          <p className="text-sm font-medium text-slate-700">今日尚未有未發佈的新資訊</p>
           <button
             type="button"
             onClick={handleCrawlNow}
@@ -558,39 +531,6 @@ export function FeedTab({
               </div>
             )}
           </div>
-        </div>
-      )}
-
-      {/* Bottom Collapsible Section: 進行中 (Ongoing events ONLY, hidden by default; auto-deleted on end date) */}
-      {!loading && (
-        <div className="overflow-hidden rounded-2xl border border-emerald-200/80 bg-white shadow-xs">
-          <button
-            type="button"
-            onClick={() => setShowOngoing((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 bg-emerald-50/60 px-4 py-2.5 text-left transition hover:bg-emerald-50"
-          >
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950">
-              <Clock className="h-4 w-4 text-emerald-600" />
-              進行中
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                {ongoingEvents.length}
-              </span>
-            </span>
-            {showOngoing ? (
-              <ChevronDown className="h-4 w-4 text-emerald-600" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-emerald-600" />
-            )}
-          </button>
-          {showOngoing && (
-            <div className="divide-y divide-slate-100 border-t border-emerald-100">
-              {ongoingEvents.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">目前沒有進行中的活動</div>
-              ) : (
-                ongoingEvents.map((item) => renderFeedItemRow(item, "ongoing"))
-              )}
-            </div>
-          )}
         </div>
       )}
     </div>

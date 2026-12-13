@@ -1,7 +1,9 @@
 import { useRef, useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   Image as ImageIcon,
   Link2,
@@ -16,6 +18,7 @@ import {
 import {
   DEFAULT_TOPIC_TAG,
   POST_TONE_OPTIONS,
+  PRESET_TOPIC_TAGS,
   type Channel,
   type PostComposeDraft,
   type PostTone,
@@ -129,6 +132,7 @@ export function PostEditorModal({
   const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
   const [tone, setTone] = useState<PostTone>(draft?.tone ?? defaultTone);
   const [topicTag, setTopicTag] = useState(draft?.topic_tag || DEFAULT_TOPIC_TAG);
+  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(draft?.media_type ?? "TEXT");
   const [imageUrl, setImageUrl] = useState(draft?.image_url ?? "");
   const [uploadedR2Key, setUploadedR2Key] = useState<string | null>(null);
@@ -443,17 +447,67 @@ export function PostEditorModal({
 
             {/* Topic Tag & Media Type */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
+              <div className="relative">
                 <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
                   <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
                 </label>
-                <input
-                  type="text"
-                  value={topicTag}
-                  onChange={(e) => setTopicTag(e.target.value)}
-                  placeholder={DEFAULT_TOPIC_TAG}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                />
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    role="combobox"
+                    aria-expanded={topicMenuOpen}
+                    aria-autocomplete="list"
+                    value={topicTag}
+                    onFocus={() => setTopicMenuOpen(true)}
+                    onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
+                    onChange={(e) => setTopicTag(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setTopicMenuOpen(false);
+                    }}
+                    placeholder={DEFAULT_TOPIC_TAG}
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label="展開預設主題標籤"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setTopicMenuOpen((open) => !open);
+                    }}
+                    className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                </div>
+                {topicMenuOpen && (
+                  <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                    {PRESET_TOPIC_TAGS.map((tag) => {
+                      const active = topicTag.trim() === tag;
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setTopicTag(tag);
+                            setTopicMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                            active
+                              ? "bg-slate-100 font-semibold text-slate-900"
+                              : "text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          <span>{tag}</span>
+                          {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div>
                 <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">

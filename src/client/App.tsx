@@ -326,7 +326,6 @@ export function App() {
                 channels={channels}
                 sources={sources}
                 defaultTone={status.geminiDefaultTone}
-                retentionDays={status.feedRetentionDays}
                 refreshSignal={refreshSignal}
                 onOpenPostComposer={(draft) => openPostComposer(draft)}
                 onDataMutated={() => {

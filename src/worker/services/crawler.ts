@@ -1214,8 +1214,7 @@ export async function crawlSingleSource(
   }
 
   try {
-    const settings = await getAllSettings(db, env);
-    const retentionCutoffIso = getVancouverRetentionCutoffIso(settings.feed_retention_days, now);
+    const retentionCutoffIso = getVancouverRetentionCutoffIso(1, now);
     const retentionCutoffMs = Date.parse(retentionCutoffIso);
 
     let candidates: CrawledItemCandidate[] = [];
@@ -1468,14 +1467,14 @@ export async function crawlSingleSource(
  */
 export async function pruneExpiredFeedItems(
   db: D1Database,
-  retentionDays: number,
+  retentionDays = 1,
   now: Date = new Date()
 ): Promise<{ deletedItems: number; deletedTombstones: number }> {
-  const safeDays = Math.max(1, Math.min(30, Math.floor(retentionDays)));
+  const safeDays = Math.max(1, Math.min(1, Math.floor(retentionDays || 1)));
   const todayStr = getVancouverDateString(now);
   const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays, now);
   const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
-  const tombstoneBufferDays = Math.max(safeDays + 2, 7);
+  const tombstoneBufferDays = 7;
   const tombstoneCutoffIso = getVancouverRetentionCutoffIso(tombstoneBufferDays, now);
 
   const [regularRes, endedEventsRes, datelessEventsRes, tombRes] = await db.batch([
@@ -1484,10 +1483,12 @@ export async function pruneExpiredFeedItems(
         `DELETE FROM feed_items
          WHERE is_deleted = 0
            AND is_event = 0
-           AND fetched_at < ?
-           AND (published_at IS NULL OR published_at < ?)`
+           AND (
+             (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
+             OR (published_at IS NOT NULL AND published_at < ?)
+           )`
       )
-      .bind(activeCutoffIso, tomorrowStartIso),
+      .bind(activeCutoffIso, tomorrowStartIso, activeCutoffIso),
     db
       .prepare(
         `DELETE FROM feed_items

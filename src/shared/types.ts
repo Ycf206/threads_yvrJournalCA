@@ -12,6 +12,11 @@ export const FREQUENCY_LABELS: Record<FrequencyMinutes, string> = {
 
 export const DEFAULT_TOPIC_TAG = "加拿大加拿大加拿大";
 
+export const PRESET_TOPIC_TAGS: readonly string[] = [
+  "加拿大加拿大加拿大",
+  "溫哥華溫哥華溫哥華",
+];
+
 export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
   { days: 1, label: "僅當日" },
   { days: 3, label: "最近 3 天" },

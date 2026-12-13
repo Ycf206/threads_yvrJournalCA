@@ -344,8 +344,7 @@ app.put("/api/settings", async (c) => {
     updates.push(["log_retention_days", String(days)]);
   }
   if (typeof body.feedRetentionDays === "number") {
-    const days = body.feedRetentionDays >= 3 ? 3 : 1;
-    updates.push(["feed_retention_days", String(days)]);
+    updates.push(["feed_retention_days", "1"]);
   }
   if (typeof body.threadsSyncLimit === "number") {
     const capped = Math.max(10, Math.min(100, Math.floor(body.threadsSyncLimit)));
@@ -520,38 +519,40 @@ app.post("/api/threads/exchange-short-token", async (c) => {
 // ========================
 
 app.get("/api/feed", async (c) => {
-  const settings = await getAllSettings(c.env.DB, c.env);
-  const channelId = c.req.query("channelId")?.trim();
   const sourceId = c.req.query("sourceId")?.trim();
   const search = c.req.query("search")?.trim();
-  const rawRetention = Number(c.req.query("retentionDays") ?? settings.feed_retention_days);
-  const retentionDays = Number.isFinite(rawRetention) && rawRetention >= 3 ? 3 : 1;
+  const retentionDays = 1; // Fixed today-only for regular items
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
   const now = new Date();
   const todayStr = getVancouverDateString(now);
-  const cutoffIso = getVancouverRetentionCutoffIso(retentionDays, now);
+  const cutoffIso = getVancouverRetentionCutoffIso(1, now);
   const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
 
-  // Immediately purge events whose end date has arrived (完結當日自動刪除)
-  await c.env.DB.prepare(
-    `DELETE FROM feed_items
-     WHERE is_deleted = 0
-       AND is_event = 1
-       AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
-       AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
-  )
-    .bind(todayStr)
-    .run();
+  // Immediately purge (1) past-day regular items and (2) events whose end date has arrived (完結當日自動刪除)
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `DELETE FROM feed_items
+       WHERE is_deleted = 0
+         AND is_event = 0
+         AND (
+           (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
+           OR (published_at IS NOT NULL AND published_at < ?)
+         )`
+    ).bind(cutoffIso, tomorrowStartIso, cutoffIso),
+    c.env.DB.prepare(
+      `DELETE FROM feed_items
+       WHERE is_deleted = 0
+         AND is_event = 1
+         AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+         AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
+    ).bind(todayStr),
+  ]);
 
   const commonWhere: string[] = ["f.is_deleted = 0", "f.status != 'published'"];
   const commonParams: unknown[] = [];
 
-  if (channelId) {
-    commonWhere.push("f.channel_id = ?");
-    commonParams.push(channelId);
-  }
   if (sourceId) {
     commonWhere.push("f.source_id = ?");
     commonParams.push(sourceId);
@@ -639,15 +640,14 @@ app.get("/api/feed", async (c) => {
 });
 
 app.post("/api/feed/prune", async (c) => {
-  const settings = await getAllSettings(c.env.DB, c.env);
-  const pruned = await pruneExpiredFeedItems(c.env.DB, settings.feed_retention_days);
+  const pruned = await pruneExpiredFeedItems(c.env.DB, 1);
   await writeLog(
     c.env.DB,
     "info",
     "crawler",
-    `已清理過期資訊 ${pruned.deletedItems} 則與過期去重記錄 ${pruned.deletedTombstones} 筆（保留 ${settings.feed_retention_days} 天）`
+    `已清理過去資訊 ${pruned.deletedItems} 則與過期去重記錄 ${pruned.deletedTombstones} 筆（僅保留當日）`
   );
-  return c.json({ ok: true, ...pruned, retentionDays: settings.feed_retention_days });
+  return c.json({ ok: true, ...pruned, retentionDays: 1 });
 });
 
 app.patch("/api/feed/:id", async (c) => {
@@ -1580,15 +1580,15 @@ app.delete("/api/logs", async (c) => {
 async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   const settings = await getAllSettings(env.DB, env);
 
-  // 1. Prune expired feed items & stale tombstones based on feed_retention_days
+  // 1. Prune past-day regular items, ended events, and stale tombstones (fixed today-only)
   try {
-    const prunedFeed = await pruneExpiredFeedItems(env.DB, settings.feed_retention_days);
+    const prunedFeed = await pruneExpiredFeedItems(env.DB, 1);
     if (prunedFeed.deletedItems > 0 || prunedFeed.deletedTombstones > 0) {
       await writeLog(
         env.DB,
         "info",
         "crawler",
-        `排程清理過期資訊 ${prunedFeed.deletedItems} 則與過期去重記錄 ${prunedFeed.deletedTombstones} 筆（保留 ${settings.feed_retention_days} 天）`
+        `排程清理過去資訊 ${prunedFeed.deletedItems} 則與過期去重記錄 ${prunedFeed.deletedTombstones} 筆（僅保留當日）`
       );
     }
   } catch (err) {
