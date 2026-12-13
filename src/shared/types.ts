@@ -121,7 +121,14 @@ export const GEMINI_MODELS: readonly GeminiModelOption[] = [
   },
   {
     id: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash-Lite",
+    label: "Gemini 3.5 Flash Lite",
+    tier: "free",
+    defaultThinkingLevel: "minimal",
+    supportedThinkingLevels: ["minimal", "low", "medium", "high"],
+  },
+  {
+    id: "gemini-3.1-flash-lite",
+    label: "Gemini 3.1 Flash Lite",
     tier: "free",
     defaultThinkingLevel: "minimal",
     supportedThinkingLevels: ["minimal", "low", "medium", "high"],

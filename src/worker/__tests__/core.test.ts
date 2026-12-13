@@ -432,6 +432,8 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(resolveValidThinkingLevel("gemini-4-hydrogen", "minimal")).toBe("low");
     expect(resolveValidThinkingLevel("gemini-3.5-flash-lite", "minimal")).toBe("minimal");
     expect(resolveValidThinkingLevel("gemini-3.5-flash-lite", "xhigh")).toBe("minimal");
+    expect(resolveValidThinkingLevel("gemini-3.1-flash-lite", "minimal")).toBe("minimal");
+    expect(resolveValidThinkingLevel("gemini-3.1-flash-lite", "xhigh")).toBe("minimal");
   });
 });
 
