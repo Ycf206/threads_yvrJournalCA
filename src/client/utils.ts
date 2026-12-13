@@ -1,4 +1,4 @@
-import type { LogCategory, LogLevel, PostStatus } from "../shared/types";
+import type { LogCategory, LogLevel } from "../shared/types";
 
 export function formatVancouverTime(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -11,6 +11,18 @@ export function formatVancouverTime(iso: string | null | undefined): string {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+  }).format(date);
+}
+
+export function formatVancouverDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Vancouver",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
   }).format(date);
 }
 
@@ -27,44 +39,40 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   return `${diffDay} 天前`;
 }
 
-export const POST_STATUS_META: Record<
-  PostStatus,
-  { label: string; className: string }
-> = {
-  draft: {
-    label: "草稿",
-    className: "bg-slate-100 text-slate-700 border-slate-200",
-  },
-  pending_approval: {
-    label: "待審批",
-    className: "bg-amber-50 text-amber-700 border-amber-200",
-  },
-  approved: {
-    label: "已審批",
-    className: "bg-sky-50 text-sky-700 border-sky-200",
-  },
-  published: {
-    label: "已發佈",
-    className: "bg-emerald-50 text-emerald-700 border-emerald-200",
-  },
-  rejected: {
-    label: "已退回",
-    className: "bg-rose-50 text-rose-700 border-rose-200",
-  },
-  failed: {
-    label: "發佈失敗",
-    className: "bg-red-50 text-red-700 border-red-200",
-  },
-};
+/**
+ * Mirrors backend buildFinalThreadsContent so Threads Live Preview
+ * matches the exact text published to Meta Threads API.
+ */
+export function buildPreviewContent(params: {
+  body: string;
+  channelName?: string | null;
+  includeSourceUrl?: boolean;
+  sourceUrl?: string | null;
+}): string {
+  let result = params.body.trim();
+  const chName = params.channelName?.trim();
+  if (chName) {
+    const prefix = `【${chName}】`;
+    if (!result.startsWith(prefix)) {
+      result = result.replace(/^【[^】]{1,16}】\s*/, "");
+      result = result ? `${prefix}${result}` : prefix;
+    }
+  }
+  const url = params.sourceUrl?.trim();
+  if (params.includeSourceUrl && url && !result.includes(url)) {
+    result = result ? `${result}\n\n${url}` : url;
+  }
+  return result;
+}
 
 export const LOG_CATEGORY_LABELS: Record<LogCategory, string> = {
-  crawler: "爬蟲抓取",
-  gemini: "Gemini AI",
-  threads: "Threads API",
-  amazon: "Amazon API",
-  auth: "登入認證",
-  quota: "免費額度",
-  system: "系統設定",
+  crawler: "爬蟲",
+  gemini: "Gemini",
+  threads: "Threads",
+  amazon: "Amazon",
+  auth: "認證",
+  quota: "額度",
+  system: "系統",
 };
 
 export const LOG_LEVEL_META: Record<LogLevel, { label: string; badge: string; className: string }> = {

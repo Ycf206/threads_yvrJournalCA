@@ -10,19 +10,79 @@ export const FREQUENCY_LABELS: Record<FrequencyMinutes, string> = {
   1440: "1 天",
 };
 
+export const DEFAULT_TOPIC_TAG = "加拿大加拿大加拿大";
+
+export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
+  { days: 1, label: "僅當日" },
+  { days: 2, label: "最近 2 天" },
+  { days: 3, label: "最近 3 天" },
+  { days: 7, label: "最近 7 天" },
+  { days: 14, label: "最近 14 天" },
+  { days: 30, label: "最近 30 天" },
+];
+
 export type SourceType = "rss" | "html" | "amazon";
+
+export type CustomParserType =
+  | "translink_alerts"
+  | "translink_banner"
+  | "eventbrite_jsonld"
+  | "destination_vancouver"
+  | "flipp_flyers"
+  | "tnt_eflyer";
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
 
-export type PostStatus =
-  | "draft"
-  | "pending_approval"
-  | "approved"
-  | "published"
-  | "rejected"
-  | "failed";
+export type PostStatus = "draft" | "published" | "failed";
 
 export type EmojiLevel = "none" | "light" | "moderate" | "high";
+
+export type PostTone = "casual" | "serious" | "concise" | "energetic";
+
+export interface PostToneOption {
+  id: PostTone;
+  label: string;
+  description: string;
+  promptRule: string;
+}
+
+export const POST_TONE_OPTIONS: readonly PostToneOption[] = [
+  {
+    id: "casual",
+    label: "日常隨和",
+    description: "親切自然、輕鬆好讀的書面語，適合生活、美食與活動分享",
+    promptRule:
+      "語氣日常隨和、親切自然，像熟悉溫哥華生活的朋友在分享資訊，行文流暢有溫度，結尾可自然帶出輕鬆的互動提問。",
+  },
+  {
+    id: "serious",
+    label: "嚴肅專業",
+    description: "客觀克制、準確持平的新聞口吻，適合時事、政策與突發事件",
+    promptRule:
+      "語氣嚴肅專業、客觀克制且準確，不誇張、不嬉笑，以清晰的事實脈絡與重點整理呈現，展現公信力。",
+  },
+  {
+    id: "concise",
+    label: "快訊精簡",
+    description: "開門見山、條列時間地點影響，適合交通警報與即時公告",
+    promptRule:
+      "語氣簡潔俐落、開門見山，優先列出時間、地點、影響範圍與應對建議，減少鋪陳與贅字。",
+  },
+  {
+    id: "energetic",
+    label: "優惠活潑",
+    description: "節奏明快、突出價格折扣與期限，適合超市傳單與購物優惠",
+    promptRule:
+      "語氣明快有吸引力、真誠不浮誇，開頭突出商店名稱、核心折扣與優惠期限，方便讀者一眼掌握重點。",
+  },
+];
+
+export const EMOJI_LEVEL_LABELS: Record<EmojiLevel, string> = {
+  none: "不使用",
+  light: "少量點綴",
+  moderate: "適度使用",
+  high: "豐富活潑",
+};
 
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
 
@@ -37,28 +97,28 @@ export interface GeminiModelOption {
 export const GEMINI_MODELS: readonly GeminiModelOption[] = [
   {
     id: "gemini-4-hydrogen",
-    label: "Gemini 4 Hydrogen（推薦 · 免費額度可用 · 快速高產出）",
+    label: "Gemini 4 Hydrogen",
     tier: "free",
     defaultThinkingLevel: "low",
     supportedThinkingLevels: ["low", "medium", "high", "xhigh"],
   },
   {
     id: "gemini-3.5-flash-lite",
-    label: "Gemini 3.5 Flash-Lite（免費額度最高 · 超低延遲）",
+    label: "Gemini 3.5 Flash-Lite",
     tier: "free",
     defaultThinkingLevel: "minimal",
     supportedThinkingLevels: ["minimal", "low", "medium", "high"],
   },
   {
     id: "gemini-4-carbon",
-    label: "Gemini 4 Carbon（高階推理 · 需付費 API 方案）",
+    label: "Gemini 4 Carbon",
     tier: "paid",
     defaultThinkingLevel: "medium",
     supportedThinkingLevels: ["low", "medium", "high"],
   },
   {
     id: "gemini-4-neon",
-    label: "Gemini 4 Neon（深度推理 · 需付費 API 方案）",
+    label: "Gemini 4 Neon",
     tier: "paid",
     defaultThinkingLevel: "high",
     supportedThinkingLevels: ["low", "medium", "high", "xhigh"],
@@ -66,11 +126,11 @@ export const GEMINI_MODELS: readonly GeminiModelOption[] = [
 ];
 
 export const THINKING_LEVEL_LABELS: Record<ThinkingLevel, string> = {
-  minimal: "Minimal（極速 / 最省 Token）",
-  low: "Low（低思考 · 推薦日常生成）",
-  medium: "Medium（中等推理）",
-  high: "High（深度思考）",
-  xhigh: "XHigh（最高深度推理）",
+  minimal: "極速",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "極高",
 };
 
 export type LogLevel = "info" | "success" | "warn" | "error";
@@ -116,6 +176,8 @@ export interface Channel {
 
 export interface SourceConfig {
   maxItems?: number;
+  parser?: CustomParserType;
+  fridayOnly?: boolean;
   // HTML scraper options
   itemSelector?: string;
   linkPattern?: string;
@@ -136,9 +198,6 @@ export interface DataSource {
   url: string;
   fallback_url: string | null;
   channel_id: string | null;
-  channel_name?: string | null;
-  channel_icon?: string | null;
-  channel_color?: string | null;
   frequency_minutes: FrequencyMinutes;
   enabled: number;
   config_json: string;
@@ -177,8 +236,6 @@ export interface FeedItem {
   fetched_at: string;
   status: FeedItemStatus;
   is_deleted: number;
-  post_count?: number;
-  pending_post_id?: string | null;
 }
 
 export interface Post {
@@ -189,7 +246,6 @@ export interface Post {
   channel_icon?: string | null;
   channel_color?: string | null;
   style_id: string | null;
-  style_name?: string | null;
   feed_title?: string | null;
   content: string;
   media_type: "TEXT" | "IMAGE";
@@ -197,8 +253,6 @@ export interface Post {
   topic_tag: string | null;
   source_url: string | null;
   status: PostStatus;
-  approval_note: string | null;
-  approved_at: string | null;
   threads_container_id: string | null;
   threads_post_id: string | null;
   threads_permalink: string | null;
@@ -213,6 +267,21 @@ export interface Post {
   metrics_synced_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Transient draft object passed to PostEditorModal before publishing directly to Threads */
+export interface PostComposeDraft {
+  feed_item_id: string | null;
+  feed_title: string | null;
+  channel_id: string | null;
+  tone: PostTone;
+  content: string;
+  media_type: "TEXT" | "IMAGE";
+  image_url: string | null;
+  topic_tag: string;
+  source_url: string | null;
+  include_source_url: boolean;
+  pastPostsUsed?: number;
 }
 
 export interface SystemLog {
@@ -250,8 +319,16 @@ export interface QuotaEstimate {
 export interface SystemStatus {
   crawlerEnabled: boolean;
   logRetentionDays: number;
+  feedRetentionDays: number;
   geminiModel: string;
   geminiThinkingLevel: ThinkingLevel;
+  geminiUsePastPosts: boolean;
+  geminiPastPostsLimit: number;
+  geminiDefaultTone: PostTone;
+  geminiDefaultEmoji: EmojiLevel;
+  geminiDefaultMaxLength: number;
+  geminiDefaultInstruction: string;
+  publishedPostsCount: number;
   amazonMarketplace: string;
   amazonCredentialVersion: string;
   amazonPartnerTag: string;
@@ -278,12 +355,18 @@ export interface SystemStatus {
 }
 
 export interface AnalyticsSummary {
+  account: {
+    followersCount: number;
+    views: number;
+    likes: number;
+    replies: number;
+    reposts: number;
+    quotes: number;
+    engagementRate: number;
+    syncedAt: string | null;
+  };
   totals: {
-    totalPosts: number;
     publishedPosts: number;
-    pendingApproval: number;
-    drafts: number;
-    failedPosts: number;
     views: number;
     likes: number;
     replies: number;
@@ -291,7 +374,6 @@ export interface AnalyticsSummary {
     quotes: number;
     shares: number;
     engagementRate: number;
-    followersCount: number;
   };
   byChannel: Array<{
     channel_id: string | null;
@@ -304,19 +386,6 @@ export interface AnalyticsSummary {
     replies: number;
     reposts: number;
     quotes: number;
-  }>;
-  recentPublished: Array<{
-    id: string;
-    content: string;
-    published_at: string;
-    channel_name: string;
-    channel_icon: string;
-    views: number;
-    likes: number;
-    replies: number;
-    reposts: number;
-    quotes: number;
-    threads_permalink: string | null;
   }>;
   snapshots: Array<{
     snapshot_date: string;

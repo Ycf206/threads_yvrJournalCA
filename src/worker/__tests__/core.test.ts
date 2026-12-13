@@ -10,20 +10,44 @@ import {
 import { buildAmazonAffiliateUrl } from "../services/amazon";
 import {
   decodeHtmlEntities,
+  getVancouverDayStartUtcIso,
+  getVancouverRetentionCutoffIso,
+  parseDestinationVancouverEvents,
+  parseEventbriteJsonLd,
+  parseFlippFlyersJson,
   parseHtmlListings,
   parseRssOrAtomXml,
+  parseTntEflyersJson,
+  parseTranslinkAlertsJson,
+  parseTranslinkBannerJson,
 } from "../services/crawler";
 import { computeDedupeKeys, normalizeCanonicalUrl } from "../services/dedupe";
-import { resolveValidThinkingLevel } from "../services/gemini";
+import {
+  buildFinalThreadsContent,
+  buildGeminiSystemInstruction,
+  resolveValidThinkingLevel,
+} from "../services/gemini";
+import { detectChannelIdFromText } from "../services/threads";
+import type { Channel } from "../../shared/types";
 
 describe("Free-tier quota estimator", () => {
-  it("reports safe status for default Vancouver sources", () => {
+  it("reports safe status for expanded Vancouver sources with 2 ten-min TransLink APIs", () => {
     const res = estimateFreeTierQuota([
+      { type: "html", frequency_minutes: 10, enabled: 1 },
+      { type: "html", frequency_minutes: 10, enabled: 1 },
       { type: "rss", frequency_minutes: 60, enabled: 1 },
       { type: "rss", frequency_minutes: 60, enabled: 1 },
       { type: "rss", frequency_minutes: 60, enabled: 1 },
-      { type: "rss", frequency_minutes: 360, enabled: 1 },
-      { type: "amazon", frequency_minutes: 360, enabled: 1 },
+      { type: "rss", frequency_minutes: 60, enabled: 1 },
+      { type: "rss", frequency_minutes: 60, enabled: 1 },
+      { type: "rss", frequency_minutes: 60, enabled: 1 },
+      { type: "rss", frequency_minutes: 60, enabled: 1 },
+      { type: "rss", frequency_minutes: 720, enabled: 1 },
+      { type: "rss", frequency_minutes: 720, enabled: 1 },
+      { type: "html", frequency_minutes: 1440, enabled: 1 },
+      { type: "html", frequency_minutes: 1440, enabled: 1 },
+      { type: "rss", frequency_minutes: 1440, enabled: 1 },
+      { type: "html", frequency_minutes: 1440, enabled: 1 },
     ]);
     expect(res.status).toBe("safe");
     expect(res.cronTriggerCount).toBe(2);
@@ -74,8 +98,8 @@ describe("URL canonicalization & deduplication", () => {
   });
 });
 
-describe("RSS & HTML parsers", () => {
-  it("parses RSS 2.0 feeds with CDATA, media images, and HTML entities", () => {
+describe("RSS, HTML & Specialized API parsers", () => {
+  it("parses RSS 2.0 feeds and prefers high-res media:content over tiny media:thumbnail", () => {
     const sampleRss = `<?xml version="1.0" encoding="UTF-8"?>
       <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
         <channel>
@@ -86,18 +110,19 @@ describe("RSS & HTML parsers", () => {
             <guid>604-123</guid>
             <pubDate>Sat, 12 Dec 2026 10:00:00 GMT</pubDate>
             <description><![CDATA[<p>Free outdoor festival in downtown Vancouver!</p>]]></description>
-            <media:content url="https://604now.com/img/blossom.jpg" />
+            <media:thumbnail url="https://604now.com/img/blossom-150x150.jpg" width="150" />
+            <media:content url="https://604now.com/img/blossom-1200.jpg" width="1200" medium="image" />
           </item>
         </channel>
       </rss>`;
     const items = parseRssOrAtomXml(sampleRss, "https://604now.com/feed/");
     expect(items).toHaveLength(1);
     expect(items[0].title).toBe("Vancouver Cherry Blossom & Food Fest 2026");
-    expect(items[0].imageUrl).toBe("https://604now.com/img/blossom.jpg");
+    expect(items[0].imageUrl).toBe("https://604now.com/img/blossom-1200.jpg");
     expect(items[0].summary).toContain("Free outdoor festival");
   });
 
-  it("extracts RedFlagDeals and City of Vancouver HTML links", () => {
+  it("extracts RedFlagDeals HTML links", () => {
     const rfdHtml = `
       <ul>
         <li><a class="topictitle" href="/amazon-ca-airpods-pro-2-249-99-2712345/">[Amazon.ca] AirPods Pro 2 - $249.99 (Save 25%)</a></li>
@@ -106,15 +131,144 @@ describe("RSS & HTML parsers", () => {
     const rfdItems = parseHtmlListings(rfdHtml, "https://forums.redflagdeals.com/hot-deals-f9/", {});
     expect(rfdItems).toHaveLength(1);
     expect(rfdItems[0].url).toBe("https://forums.redflagdeals.com/amazon-ca-airpods-pro-2-249-99-2712345/");
+  });
 
-    const covHtml = `
-      <main>
-        <a href="/news-calendar/vancouver-winter-storm-update-dec-2026.aspx">City of Vancouver Winter Storm Update &amp; Warming Centres</a>
-        <a href="/news-calendar/news.aspx">News Home</a>
-      </main>`;
-    const covItems = parseHtmlListings(covHtml, "https://vancouver.ca/news-calendar/news.aspx", {});
-    expect(covItems).toHaveLength(1);
-    expect(covItems[0].title).toContain("Warming Centres");
+  it("parses TransLink alert & banner APIs while filtering stale/closed alerts", () => {
+    const payload = JSON.stringify([
+      {
+        alertId: "old1",
+        closed: false,
+        routeLongName: "Expo Line",
+        startTime: "2024-02-25T12:30:00Z",
+        alertText: "Old single tracking",
+      },
+      {
+        alertId: "closed1",
+        closed: true,
+        routeLongName: "Canada Line",
+        startTime: "2026-12-13T16:00:00Z",
+        alertText: "Resolved delay",
+      },
+      {
+        alertId: "new1",
+        closed: false,
+        critical: true,
+        routeLongName: "Millennium Line",
+        startTime: "2026-12-13T17:00:00Z",
+        alertText: "Service delay near Commercial-Broadway",
+        header: "Expect 10 minute delays.",
+        directions: ["Eastbound"],
+      },
+    ]);
+    const items = parseTranslinkAlertsJson(payload, 10, "2026-12-13T08:00:00.000Z");
+    expect(items).toHaveLength(1);
+    expect(items[0].title).toBe("[Millennium Line] Service delay near Commercial-Broadway");
+    expect(items[0].externalId).toBe("translink-alert:new1");
+
+    expect(parseTranslinkBannerJson("[]")).toHaveLength(0);
+    const banners = parseTranslinkBannerJson(
+      JSON.stringify([{ id: "b1", title: "Snow storm transit advisory", description: "Allow extra time" }])
+    );
+    expect(banners).toHaveLength(1);
+    expect(banners[0].title).toContain("Snow storm transit advisory");
+  });
+
+  it("parses Eventbrite JSON-LD and Destination Vancouver RSC events", () => {
+    const ebHtml = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "ItemList",
+      itemListElement: [
+        {
+          "@type": "ListItem",
+          position: 1,
+          item: {
+            "@type": "Event",
+            name: "Vancouver Winter Market",
+            url: "https://www.eventbrite.ca/e/vancouver-winter-market-123",
+            startDate: "2026-12-15",
+            image: "https://img.evbuc.com/market.jpg",
+            location: { name: "Jack Poole Plaza" },
+          },
+        },
+      ],
+    })}</script>`;
+    const ebItems = parseEventbriteJsonLd(ebHtml, "https://www.eventbrite.ca/d/canada--vancouver/events/");
+    expect(ebItems).toHaveLength(1);
+    expect(ebItems[0].title).toBe("Vancouver Winter Market");
+    expect(ebItems[0].imageUrl).toBe("https://img.evbuc.com/market.jpg");
+
+    const dvHtml = `\\"text\\":\\"Transforms Stanley Park into an illuminated trail.\\",\\"href\\":\\"https://www.destinationvancouver.com/events/Harry-Potter-Forest-Experience-2511071645\\"`;
+    const dvItems = parseDestinationVancouverEvents(
+      dvHtml,
+      "https://www.destinationvancouver.com/events/events-calendar"
+    );
+    expect(dvItems).toHaveLength(1);
+    expect(dvItems[0].title).toBe("Harry Potter Forest Experience");
+    expect(dvItems[0].summary).toContain("Stanley Park");
+  });
+
+  it("parses Flipp (today valid_from only) and T&T eFlyer V3 JSON responses", () => {
+    const flippJson = JSON.stringify({
+      flyers: [
+        {
+          id: 8258403,
+          merchant: "Shoppers Drug Mart",
+          name: "Flyer",
+          valid_from: "2026-12-13T00:00:00-05:00",
+          valid_to: "2026-12-19T23:59:59-05:00",
+          categories: ["Pharmacy"],
+          mobile_thumbnail_url: "https://f.wishabi.net/flyers/8258403/xl.jpg",
+        },
+        {
+          id: 8258999,
+          merchant: "Old Store",
+          name: "Flyer",
+          valid_from: "2026-12-10T00:00:00-05:00",
+          valid_to: "2026-12-16T23:59:59-05:00",
+        },
+      ],
+    });
+    const flippItems = parseFlippFlyersJson(flippJson, 10, "2026-12-13");
+    expect(flippItems).toHaveLength(1);
+    expect(flippItems[0].url).toBe("https://flipp.com/en-ca/vancouver-bc/flyer/8258403");
+    expect(flippItems[0].summary).toContain("Shoppers Drug Mart");
+    expect(flippItems[0].summary).toContain("2026-12-13 至 2026-12-19");
+
+    const tntJson = JSON.stringify({
+      data: {
+        store_name: "T&T 大統華 Marine Gateway",
+        start_date: "2026-12-11",
+        end_date: "2026-12-17",
+        flyers: [
+          {
+            title: "每週特價",
+            image_url:
+              "https://www.tntsupermarket.com/media/rewards_store_flyer/images/b/c/bc-02-wsp_1211_p2.jpg",
+          },
+        ],
+      },
+    });
+    const tntItems = parseTntEflyersJson(tntJson, 10, new Date("2026-12-11T18:00:00Z"));
+    expect(tntItems).toHaveLength(1);
+    expect(tntItems[0].imageUrl).toBe(
+      "https://www.tntsupermarket.com/media/rewards_store_flyer/images/b/c/bc-02-wsp_1211_p2.jpg"
+    );
+    expect(tntItems[0].summary).toContain("T&T 大統華 Marine Gateway");
+    expect(tntItems[0].summary).toContain("2026-12-11 至 2026-12-17");
+  });
+
+  it("computes exact Vancouver PST & PDT retention cutoffs", () => {
+    // PST (UTC-8) in December
+    expect(getVancouverDayStartUtcIso("2026-12-13")).toBe("2026-12-13T08:00:00.000Z");
+    // PDT (UTC-7) in July
+    expect(getVancouverDayStartUtcIso("2026-07-15")).toBe("2026-07-15T07:00:00.000Z");
+    // 1-day retention = today midnight Vancouver
+    expect(getVancouverRetentionCutoffIso(1, new Date("2026-12-13T18:00:00Z"))).toBe(
+      "2026-12-13T08:00:00.000Z"
+    );
+    // 3-day retention = 2 days earlier midnight Vancouver
+    expect(getVancouverRetentionCutoffIso(3, new Date("2026-12-13T18:00:00Z"))).toBe(
+      "2026-12-11T08:00:00.000Z"
+    );
   });
 
   it("decodes numeric and named HTML entities", () => {
@@ -124,7 +278,50 @@ describe("RSS & HTML parsers", () => {
   });
 });
 
-describe("Amazon affiliate URL & Web Crypto helpers", () => {
+describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
+  it("formats 【XX台】 prefix and optional trailing source URL cleanly without duplicates", () => {
+    const formatted = buildFinalThreadsContent({
+      body: "溫哥華本週末有全新聖誕市集登場。",
+      channelName: "生活台",
+      includeSourceUrl: true,
+      sourceUrl: "https://dailyhive.com/vancouver/market",
+    });
+    expect(formatted).toBe(
+      "【生活台】溫哥華本週末有全新聖誕市集登場。\n\nhttps://dailyhive.com/vancouver/market"
+    );
+
+    // Switching channel replaces previous 【...】 instead of duplicating
+    const switched = buildFinalThreadsContent({
+      body: "【生活台】最新市政公告。",
+      channelName: "時事台",
+      includeSourceUrl: false,
+      sourceUrl: "https://news.gov.bc.ca/1",
+    });
+    expect(switched).toBe("【時事台】最新市政公告。");
+  });
+
+  it("detects channel from 【XX台】 prefix in synced Threads posts", () => {
+    const channels = [
+      { id: "ch_news", name: "時事台" },
+      { id: "ch_food", name: "飲食台" },
+    ] as Channel[];
+    expect(detectChannelIdFromText("【時事台】BC 省最新公佈...", channels)).toBe("ch_news");
+    expect(detectChannelIdFromText("沒有分台前綴的帖文", channels)).toBeNull();
+  });
+
+  it("builds Gemini system prompt with written Chinese, tone rule, and past post samples", () => {
+    const prompt = buildGeminiSystemInstruction({
+      tone: "serious",
+      emojiLevel: "light",
+      maxBodyLength: 400,
+      channel: { id: "ch_news", name: "時事台" } as Channel,
+      pastPosts: ["【時事台】省政府今日公布最新交通撥款方案。"],
+    });
+    expect(prompt).toContain("繁體中文書面語");
+    expect(prompt).toContain("嚴肅專業");
+    expect(prompt).toContain("省政府今日公布最新交通撥款方案");
+  });
+
   it("appends Associate partner tag cleanly", () => {
     const url = buildAmazonAffiliateUrl("B09XS7JWHH", "www.amazon.ca", "yvrjournal-20");
     expect(url).toBe("https://www.amazon.ca/dp/B09XS7JWHH?tag=yvrjournal-20");

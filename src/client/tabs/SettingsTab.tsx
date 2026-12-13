@@ -2,12 +2,12 @@ import { useEffect, useState } from "react";
 import {
   Check,
   CheckCircle2,
+  Copy,
   Edit3,
-  Info,
+  Eraser,
   KeyRound,
   Layers,
   Loader2,
-  Palette,
   Plus,
   RefreshCw,
   Save,
@@ -15,13 +15,17 @@ import {
   Trash2,
   X,
   XCircle,
+  Zap,
 } from "lucide-react";
 import {
+  EMOJI_LEVEL_LABELS,
+  FEED_RETENTION_OPTIONS,
   GEMINI_MODELS,
+  POST_TONE_OPTIONS,
   THINKING_LEVEL_LABELS,
   type Channel,
   type EmojiLevel,
-  type PostStyle,
+  type PostTone,
   type SystemStatus,
   type ThinkingLevel,
 } from "../../shared/types";
@@ -30,20 +34,21 @@ import { formatVancouverTime } from "../utils";
 
 interface SettingsTabProps {
   channels: Channel[];
-  styles: PostStyle[];
   status: SystemStatus;
   onRefresh: () => Promise<void>;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-export function SettingsTab({
-  channels,
-  styles,
-  status,
-  onRefresh,
-  notify,
-}: SettingsTabProps) {
-  // General API & Model Settings
+export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTabProps) {
+  // Gemini style & writing preferences (5.1: auto-reference past Threads posts)
+  const [usePastPosts, setUsePastPosts] = useState(status.geminiUsePastPosts);
+  const [pastPostsLimit, setPastPostsLimit] = useState(status.geminiPastPostsLimit);
+  const [defaultTone, setDefaultTone] = useState<PostTone>(status.geminiDefaultTone);
+  const [defaultEmoji, setDefaultEmoji] = useState<EmojiLevel>(status.geminiDefaultEmoji);
+  const [defaultMaxLength, setDefaultMaxLength] = useState(status.geminiDefaultMaxLength);
+  const [defaultInstruction, setDefaultInstruction] = useState(status.geminiDefaultInstruction);
+
+  // API, Model & System Settings
   const [geminiModel, setGeminiModel] = useState(status.geminiModel);
   const [geminiThinkingLevel, setGeminiThinkingLevel] = useState<ThinkingLevel>(
     status.geminiThinkingLevel || "low"
@@ -53,13 +58,38 @@ export function SettingsTab({
   const [amazonPartnerTag, setAmazonPartnerTag] = useState(status.amazonPartnerTag);
   const [autoRefreshToken, setAutoRefreshToken] = useState(status.autoRefreshThreadsToken);
   const [maxSourcesPerCron, setMaxSourcesPerCron] = useState(status.maxSourcesPerCron);
-  const [savingSettings, setSavingSettings] = useState(false);
+  const [feedRetentionDays, setFeedRetentionDays] = useState(status.feedRetentionDays);
+
+  const [savingStyle, setSavingStyle] = useState(false);
+  const [savingApi, setSavingApi] = useState(false);
+  const [pruningFeed, setPruningFeed] = useState(false);
+
+  // Connection Testing & Token Refresh
+  const [testingSvc, setTestingSvc] = useState<string | null>(null);
+  const [refreshingToken, setRefreshingToken] = useState(false);
+  const [shortTokenInput, setShortTokenInput] = useState("");
+  const [exchangingToken, setExchangingToken] = useState(false);
+  const [exchangedLongToken, setExchangedLongToken] = useState<string | null>(null);
+
+  // Channel List CRUD
+  const [newChannelName, setNewChannelName] = useState("");
+  const [addingChannel, setAddingChannel] = useState(false);
+  const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
+  const [editingChannelName, setEditingChannelName] = useState("");
+  const [busyChannelId, setBusyChannelId] = useState<string | null>(null);
 
   useEffect(() => {
     setGeminiModel(status.geminiModel);
     setGeminiThinkingLevel(status.geminiThinkingLevel || "low");
     setAmazonPartnerTag(status.amazonPartnerTag);
-  }, [status.geminiModel, status.geminiThinkingLevel, status.amazonPartnerTag]);
+    setFeedRetentionDays(status.feedRetentionDays);
+    setUsePastPosts(status.geminiUsePastPosts);
+    setPastPostsLimit(status.geminiPastPostsLimit);
+    setDefaultTone(status.geminiDefaultTone);
+    setDefaultEmoji(status.geminiDefaultEmoji);
+    setDefaultMaxLength(status.geminiDefaultMaxLength);
+    setDefaultInstruction(status.geminiDefaultInstruction);
+  }, [status]);
 
   const currentModelMeta =
     GEMINI_MODELS.find((m) => m.id === geminiModel) ?? GEMINI_MODELS[0];
@@ -72,36 +102,28 @@ export function SettingsTab({
     }
   }
 
-  // Connection Testing & Token Refresh
-  const [testingSvc, setTestingSvc] = useState<string | null>(null);
-  const [refreshingToken, setRefreshingToken] = useState(false);
-  const [shortTokenInput, setShortTokenInput] = useState("");
-  const [exchangingToken, setExchangingToken] = useState(false);
-  const [exchangedLongToken, setExchangedLongToken] = useState<string | null>(null);
+  async function handleSaveStyleSettings() {
+    setSavingStyle(true);
+    try {
+      await api.updateSettings({
+        geminiUsePastPosts: usePastPosts,
+        geminiPastPostsLimit: pastPostsLimit,
+        geminiDefaultTone: defaultTone,
+        geminiDefaultEmoji: defaultEmoji,
+        geminiDefaultMaxLength: defaultMaxLength,
+        geminiDefaultInstruction: defaultInstruction,
+      });
+      notify("success", "已儲存 Gemini 風格設定");
+      await onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "儲存風格設定失敗");
+    } finally {
+      setSavingStyle(false);
+    }
+  }
 
-  // Simple Channel List CRUD (新增 / 編輯名稱 / 刪除)
-  const [newChannelName, setNewChannelName] = useState("");
-  const [addingChannel, setAddingChannel] = useState(false);
-  const [editingChannelId, setEditingChannelId] = useState<string | null>(null);
-  const [editingChannelName, setEditingChannelName] = useState("");
-  const [busyChannelId, setBusyChannelId] = useState<string | null>(null);
-
-  // Style Modal
-  const [styleModalOpen, setStyleModalOpen] = useState(false);
-  const [editingStyle, setEditingStyle] = useState<PostStyle | null>(null);
-  const [stName, setStName] = useState("");
-  const [stDesc, setStDesc] = useState("");
-  const [stPrompt, setStPrompt] = useState("");
-  const [stTone, setStTone] = useState("friendly");
-  const [stMaxLen, setStMaxLen] = useState(450);
-  const [stEmoji, setStEmoji] = useState<EmojiLevel>("moderate");
-  const [stIncludeLink, setStIncludeLink] = useState(true);
-  const [stIncludeTags, setStIncludeTags] = useState(true);
-  const [stDefault, setStDefault] = useState(false);
-  const [savingStyle, setSavingStyle] = useState(false);
-
-  async function handleSaveGeneralSettings() {
-    setSavingSettings(true);
+  async function handleSaveApiSettings() {
+    setSavingApi(true);
     try {
       await api.updateSettings({
         geminiModel: geminiModel.trim(),
@@ -111,20 +133,36 @@ export function SettingsTab({
         amazonPartnerTag: amazonPartnerTag.trim(),
         autoRefreshThreadsToken: autoRefreshToken,
         maxSourcesPerCron,
+        feedRetentionDays,
       });
-      notify("success", `已儲存系統設定（${geminiModel} · 思考深度 ${geminiThinkingLevel}）`);
+      notify("success", "已儲存系統參數");
       await onRefresh();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "儲存設定失敗");
     } finally {
-      setSavingSettings(false);
+      setSavingApi(false);
+    }
+  }
+
+  async function handlePruneFeedNow() {
+    setPruningFeed(true);
+    try {
+      const res = await api.pruneFeed();
+      notify(
+        "info",
+        `已清理 ${res.deletedItems} 則過期資訊與 ${res.deletedTombstones} 筆舊去重記錄`
+      );
+      await onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "清理失敗");
+    } finally {
+      setPruningFeed(false);
     }
   }
 
   async function handleTestService(svc: "gemini" | "threads" | "amazon") {
     setTestingSvc(svc);
     try {
-      // Save pending Gemini model/thinking selection first so the test uses what's selected
       if (
         svc === "gemini" &&
         (geminiModel !== status.geminiModel || geminiThinkingLevel !== status.geminiThinkingLevel)
@@ -134,14 +172,11 @@ export function SettingsTab({
       const res = await api.testConnection(svc);
       if (svc === "threads" && res.profile) {
         const profile = res.profile as { username?: string; id?: string };
-        notify("success", `Threads 連線成功：@${profile.username} (ID: ${profile.id})`);
+        notify("success", `Threads 連線成功：@${profile.username}`);
       } else if (svc === "gemini") {
-        notify(
-          "success",
-          `Gemini API (${String(res.model ?? geminiModel)} · thinking: ${String(res.thinkingLevel ?? geminiThinkingLevel)}) 連線正常！`
-        );
+        notify("success", `Gemini (${String(res.model ?? geminiModel)}) 連線正常`);
       } else {
-        notify("success", "Amazon Creators API OAuth2 認證正常！");
+        notify("success", "Amazon OAuth2 認證正常");
       }
       await onRefresh();
     } catch (err) {
@@ -155,38 +190,31 @@ export function SettingsTab({
     setRefreshingToken(true);
     try {
       const res = await api.refreshThreadsToken();
-      notify("success", res.reason || "已成功更新 Threads Token");
+      notify("success", res.reason || "已更新 Threads 憑證");
       await onRefresh();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "刷新 Threads Token 失敗");
+      notify("error", err instanceof Error ? err.message : "刷新憑證失敗");
     } finally {
       setRefreshingToken(false);
     }
   }
 
   async function handleExchangeShortToken() {
-    if (!shortTokenInput.trim()) {
-      notify("error", "請貼上短期 Token");
-      return;
-    }
+    if (!shortTokenInput.trim()) return;
     setExchangingToken(true);
     try {
       const res = await api.exchangeShortThreadsToken(shortTokenInput.trim());
       setExchangedLongToken(res.accessToken);
       setShortTokenInput("");
-      notify(
-        "success",
-        `已成功換取 60 天長效憑證並加密儲存於 D1（到期：${formatVancouverTime(res.expiresAt)}），系統將自動續期！`
-      );
+      notify("success", `已換取 60 天長效憑證（至 ${formatVancouverTime(res.expiresAt)}）`);
       await onRefresh();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "換取長效憑證失敗");
+      notify("error", err instanceof Error ? err.message : "換取失敗");
     } finally {
       setExchangingToken(false);
     }
   }
 
-  // Channel Simple List CRUD
   async function handleAddChannel(e: React.FormEvent) {
     e.preventDefault();
     const name = newChannelName.trim();
@@ -195,10 +223,10 @@ export function SettingsTab({
     try {
       await api.createChannel({ name, sort_order: channels.length + 1 });
       setNewChannelName("");
-      notify("success", `已新增分台「${name}」`);
+      notify("success", `已新增「${name}」`);
       await onRefresh();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "新增分台失敗");
+      notify("error", err instanceof Error ? err.message : "新增失敗");
     } finally {
       setAddingChannel(false);
     }
@@ -211,144 +239,78 @@ export function SettingsTab({
     try {
       await api.updateChannel(id, { name });
       setEditingChannelId(null);
-      notify("success", `已將分台名稱更新為「${name}」`);
+      notify("success", `已更新為「${name}」`);
       await onRefresh();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "更新分台失敗");
+      notify("error", err instanceof Error ? err.message : "更新失敗");
     } finally {
       setBusyChannelId(null);
     }
   }
 
   async function handleDeleteChannel(ch: Channel) {
-    if (!confirm(`確定要刪除「${ch.name}」嗎？（既有資料與帖文會保留但改為未分類）`)) {
-      return;
-    }
+    if (!confirm(`確定刪除「${ch.name}」？`)) return;
     setBusyChannelId(ch.id);
     try {
       await api.deleteChannel(ch.id);
-      notify("info", `已刪除分台「${ch.name}」`);
+      notify("info", `已刪除「${ch.name}」`);
       await onRefresh();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "刪除分台失敗");
+      notify("error", err instanceof Error ? err.message : "刪除失敗");
     } finally {
       setBusyChannelId(null);
     }
   }
 
-  // Style CRUD handlers
-  function openStyleModal(style: PostStyle | null) {
-    setEditingStyle(style);
-    setStName(style?.name ?? "");
-    setStDesc(style?.description ?? "");
-    setStPrompt(style?.system_prompt ?? "");
-    setStTone(style?.tone ?? "friendly");
-    setStMaxLen(style?.max_length ?? 450);
-    setStEmoji((style?.emoji_level as EmojiLevel) ?? "moderate");
-    setStIncludeLink(style ? Boolean(style.include_link) : true);
-    setStIncludeTags(style ? Boolean(style.include_hashtags) : true);
-    setStDefault(style ? Boolean(style.is_default) : false);
-    setStyleModalOpen(true);
-  }
-
-  async function handleSaveStyle() {
-    setSavingStyle(true);
-    try {
-      const payload = {
-        name: stName.trim(),
-        description: stDesc.trim(),
-        system_prompt: stPrompt.trim(),
-        tone: stTone,
-        max_length: stMaxLen,
-        emoji_level: stEmoji,
-        include_link: stIncludeLink ? 1 : 0,
-        include_hashtags: stIncludeTags ? 1 : 0,
-        is_default: stDefault ? 1 : 0,
-      };
-      if (editingStyle) {
-        await api.updateStyle(editingStyle.id, payload);
-        notify("success", `已更新帖文風格「${payload.name}」`);
-      } else {
-        await api.createStyle(payload);
-        notify("success", `已新增帖文風格「${payload.name}」`);
-      }
-      setStyleModalOpen(false);
-      await onRefresh();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存風格失敗");
-    } finally {
-      setSavingStyle(false);
-    }
-  }
-
-  async function handleDeleteStyle(style: PostStyle) {
-    if (!confirm(`確定要刪除風格「${style.name}」嗎？`)) return;
-    try {
-      await api.deleteStyle(style.id);
-      notify("info", `已刪除風格「${style.name}」`);
-      await onRefresh();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "刪除風格失敗");
-    }
-  }
-
   return (
-    <div className="space-y-6">
-      {/* Section 1: Simplified Channel List (分台管理：簡潔列表清單) */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="rounded-xl bg-emerald-50 p-2 text-emerald-700">
-              <Layers className="h-5 w-5" />
+    <div className="space-y-4">
+      {/* Top 2-Column Compact Grid: Channels + Gemini Style Reference */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        {/* Left: Channels List */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 lg:col-span-5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-700">
+                <Layers className="h-4 w-4" />
+              </div>
+              <h2 className="text-sm font-semibold text-slate-900">分台管理 ({channels.length})</h2>
             </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">分台管理</h2>
-              <p className="text-xs text-slate-500">
-                以簡潔列表管理分台名稱（共 {channels.length} 個分台：新增、編輯名稱、刪除）
-              </p>
-            </div>
+
+            <form onSubmit={handleAddChannel} className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newChannelName}
+                onChange={(e) => setNewChannelName(e.target.value)}
+                placeholder="新增分台..."
+                className="w-32 sm:w-40 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={addingChannel || !newChannelName.trim()}
+                title="新增分台"
+                aria-label="新增分台"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {addingChannel ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </form>
           </div>
 
-          <form onSubmit={handleAddChannel} className="flex items-center gap-2 w-full sm:w-auto">
-            <input
-              type="text"
-              value={newChannelName}
-              onChange={(e) => setNewChannelName(e.target.value)}
-              placeholder="輸入新分台名稱（例：旅遊台）"
-              className="flex-1 sm:w-56 rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={addingChannel || !newChannelName.trim()}
-              className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              {addingChannel ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Plus className="h-3.5 w-3.5" />
-              )}
-              新增
-            </button>
-          </form>
-        </div>
-
-        <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200">
-          {channels.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-400">
-              尚未建立任何分台，請於右上角輸入名稱新增。
-            </div>
-          ) : (
-            channels.map((ch) => {
+          <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200">
+            {channels.map((ch) => {
               const isEditing = editingChannelId === ch.id;
               const isBusy = busyChannelId === ch.id;
-
               return (
                 <div
                   key={ch.id}
-                  className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm hover:bg-slate-50/70 transition"
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
                 >
                   {isEditing ? (
-                    <div className="flex flex-1 items-center gap-2">
+                    <div className="flex flex-1 items-center gap-1.5">
                       <input
                         type="text"
                         autoFocus
@@ -362,28 +324,30 @@ export function SettingsTab({
                             setEditingChannelId(null);
                           }
                         }}
-                        className="flex-1 max-w-xs rounded-lg border border-slate-400 bg-white px-2.5 py-1 text-sm focus:border-slate-900 focus:outline-none"
+                        className="flex-1 rounded-lg border border-slate-400 px-2 py-1 text-xs focus:outline-none"
                       />
                       <button
                         type="button"
-                        disabled={isBusy || !editingChannelName.trim()}
+                        disabled={isBusy}
                         onClick={() => void handleRenameChannel(ch.id)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                        title="儲存"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-slate-900 text-white"
                       >
-                        <Check className="h-3.5 w-3.5" /> 儲存
+                        <Check className="h-3.5 w-3.5" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setEditingChannelId(null)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                        title="取消"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-300 text-slate-600"
                       >
-                        取消
+                        <X className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   ) : (
                     <>
                       <span className="font-medium text-slate-900">{ch.name}</span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           disabled={isBusy}
@@ -391,164 +355,231 @@ export function SettingsTab({
                             setEditingChannelId(ch.id);
                             setEditingChannelName(ch.name);
                           }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                          title="編輯名稱"
+                          aria-label="編輯名稱"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                         >
-                          <Edit3 className="h-3.5 w-3.5" /> 編輯
+                          <Edit3 className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleDeleteChannel(ch)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                          title="刪除分台"
+                          aria-label="刪除分台"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                         >
-                          <Trash2 className="h-3.5 w-3.5" /> 刪除
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </>
                   )}
                 </div>
               );
-            })
-          )}
-        </div>
-      </section>
-
-      {/* Section 2: Custom Post Styles (自定帖文風格) */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="rounded-xl bg-violet-50 p-2 text-violet-700">
-              <Palette className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">自定 Gemini 帖文風格</h2>
-              <p className="text-xs text-slate-500">
-                設定不同語氣、字數上限、表情符號與系統提示詞，於「資訊」頁一鍵套用生成
-              </p>
-            </div>
+            })}
           </div>
-          <button
-            type="button"
-            onClick={() => openStyleModal(null)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
-            新增風格
-          </button>
-        </div>
+        </section>
 
-        <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {styles.map((st) => (
-            <div
-              key={st.id}
-              className="rounded-xl border border-slate-200 p-4 hover:border-slate-300 transition flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">{st.name}</h3>
-                      {Boolean(st.is_default) && (
-                        <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                          預設風格
-                        </span>
-                      )}
-                    </div>
-                    {st.description && (
-                      <p className="mt-0.5 text-xs text-slate-500">{st.description}</p>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => openStyleModal(st)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteStyle(st)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <p className="mt-2.5 line-clamp-3 rounded-lg bg-slate-50 p-2.5 text-xs leading-relaxed text-slate-600 border border-slate-100">
-                  {st.system_prompt}
-                </p>
+        {/* Right: Gemini Writing Style (Auto Past-Threads Reference + Tone + Written Chinese) */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 lg:col-span-7">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="rounded-lg bg-violet-50 p-1.5 text-violet-700">
+                <Sparkles className="h-4 w-4" />
               </div>
-              <div className="mt-3 flex flex-wrap gap-2 text-[11px] text-slate-500">
-                <span className="rounded bg-slate-100 px-2 py-0.5">上限 {st.max_length} 字</span>
-                <span className="rounded bg-slate-100 px-2 py-0.5">Emoji: {st.emoji_level}</span>
-                <span className="rounded bg-slate-100 px-2 py-0.5">
-                  {st.include_link ? "附連結" : "不附連結"}
-                </span>
-                <span className="rounded bg-slate-100 px-2 py-0.5">
-                  {st.include_hashtags ? "含標籤" : "無標籤"}
-                </span>
-              </div>
+              <h2 className="text-sm font-semibold text-slate-900">Gemini 帖文風格</h2>
+              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                繁體書面語 · 已同步 {status.publishedPostsCount} 篇參考
+              </span>
             </div>
-          ))}
-        </div>
-      </section>
 
-      {/* Section 3: API Connections, Gemini Model + Thinking Level, Threads Auto-Refresh */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-5">
-        <div className="flex items-center gap-2.5">
-          <div className="rounded-xl bg-sky-50 p-2 text-sky-700">
-            <KeyRound className="h-5 w-5" />
-          </div>
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              API 連線狀態、Gemini 模型與 Threads 憑證自動更新
-            </h2>
-            <p className="text-xs text-slate-500">
-              機密金鑰均透過 Cloudflare Workers Secrets / GitHub Secrets 注入；在 GitHub 新增或修改 Secret 後需執行一次 Deploy Workflow 才會同步生效
-            </p>
-          </div>
-        </div>
-
-        {/* Secrets Checklist & Connection Tests */}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          {/* Gemini Card */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-slate-900">Gemini API</span>
-                <SecretBadge ok={status.secrets.geminiConfigured} />
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Secret: <code className="font-mono">GEMINI_API_KEY</code>
-              </p>
-              <p className="mt-1 text-xs text-slate-700">
-                模型：<code className="font-mono font-semibold">{geminiModel}</code>
-              </p>
-              <p className="mt-0.5 text-xs text-slate-600">
-                思考深度：<code className="font-mono">{geminiThinkingLevel}</code>
-              </p>
-            </div>
             <button
               type="button"
-              disabled={testingSvc !== null}
-              onClick={() => handleTestService("gemini")}
-              className="mt-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              disabled={savingStyle}
+              onClick={() => void handleSaveStyleSettings()}
+              title="儲存風格設定"
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
             >
-              {testingSvc === "gemini" ? (
+              {savingStyle ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                <Save className="h-3.5 w-3.5" />
               )}
-              測試 Gemini 連線
+              儲存
             </button>
           </div>
 
-          {/* Threads Card */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+            <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={usePastPosts}
+                onChange={(e) => setUsePastPosts(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              自動打包 Threads 過往帖文給 Gemini 參考風格
+            </label>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-500">參考篇數</span>
+              <select
+                disabled={!usePastPosts}
+                value={pastPostsLimit}
+                onChange={(e) => setPastPostsLimit(Number(e.target.value))}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:opacity-50"
+              >
+                {[5, 10, 15, 20].map((n) => (
+                  <option key={n} value={n}>
+                    {n} 篇
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
             <div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-slate-900">Meta Threads API</span>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600">預設語氣</label>
+              <select
+                value={defaultTone}
+                onChange={(e) => setDefaultTone(e.target.value as PostTone)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+              >
+                {POST_TONE_OPTIONS.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600">Emoji 程度</label>
+              <select
+                value={defaultEmoji}
+                onChange={(e) => setDefaultEmoji(e.target.value as EmojiLevel)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+              >
+                {(Object.keys(EMOJI_LEVEL_LABELS) as EmojiLevel[]).map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {EMOJI_LEVEL_LABELS[lvl]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-medium text-slate-600">字數上限</label>
+              <input
+                type="number"
+                min={120}
+                max={490}
+                value={defaultMaxLength}
+                onChange={(e) => setDefaultMaxLength(Number(e.target.value))}
+                className="w-full rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] font-medium text-slate-600">
+              額外長期寫作指令（選填）
+            </label>
+            <textarea
+              rows={2}
+              value={defaultInstruction}
+              onChange={(e) => setDefaultInstruction(e.target.value)}
+              placeholder="例如：結尾統一加一句開放式提問、金額一律以加幣 CAD 標示..."
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs leading-relaxed focus:border-slate-900 focus:outline-none"
+            />
+          </div>
+        </section>
+      </div>
+
+      {/* Bottom Compact Section: API Connections, Model & System Parameters */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="rounded-lg bg-sky-50 p-1.5 text-sky-700">
+              <KeyRound className="h-4 w-4" />
+            </div>
+            <h2 className="text-sm font-semibold text-slate-900">API 連線與系統參數</h2>
+          </div>
+
+          <button
+            type="button"
+            disabled={savingApi}
+            onClick={() => void handleSaveApiSettings()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {savingApi ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Save className="h-3.5 w-3.5" />
+            )}
+            儲存參數
+          </button>
+        </div>
+
+        {/* 3 Neat Service Cards */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+          {/* Card 1: Gemini */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-900">Gemini API</span>
+                <SecretBadge ok={status.secrets.geminiConfigured} />
+              </div>
+              <button
+                type="button"
+                disabled={testingSvc !== null}
+                onClick={() => void handleTestService("gemini")}
+                title="測試 Gemini 連線"
+                aria-label="測試 Gemini 連線"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+              >
+                {testingSvc === "gemini" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">模型</label>
+                <select
+                  value={geminiModel}
+                  onChange={(e) => handleSelectGeminiModel(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                >
+                  {GEMINI_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">思考深度</label>
+                <select
+                  value={geminiThinkingLevel}
+                  onChange={(e) => setGeminiThinkingLevel(e.target.value as ThinkingLevel)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                >
+                  {currentModelMeta.supportedThinkingLevels.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {THINKING_LEVEL_LABELS[lvl]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Card 2: Meta Threads */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-900">Threads API</span>
                 <SecretBadge
                   ok={
                     status.secrets.threadsTokenConfigured &&
@@ -556,400 +587,211 @@ export function SettingsTab({
                   }
                 />
               </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                帳號：{status.threadsToken.username ? `@${status.threadsToken.username}` : "尚未驗證"}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                憑證來源：
-                {status.threadsToken.source === "d1_refreshed"
-                  ? "D1 加密自動續期"
-                  : status.threadsToken.source === "env_seed"
-                    ? "環境變數 Secret"
-                    : "未設定"}
-              </p>
-              {status.threadsToken.expiresAt && (
-                <p className="mt-0.5 text-[11px] text-emerald-700 font-medium">
-                  尚餘約 {status.threadsToken.daysRemaining ?? "?"} 天（至{" "}
-                  {formatVancouverTime(status.threadsToken.expiresAt)}）
-                </p>
-              )}
-            </div>
-            <div className="mt-3 flex gap-1.5">
-              <button
-                type="button"
-                disabled={testingSvc !== null}
-                onClick={() => handleTestService("threads")}
-                className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-              >
-                {testingSvc === "threads" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                測試連線
-              </button>
-              <button
-                type="button"
-                disabled={refreshingToken}
-                onClick={handleRefreshThreadsToken}
-                className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshingToken ? "animate-spin" : ""}`} />
-                立即刷新 Token
-              </button>
-            </div>
-            <div className="mt-3 border-t border-slate-200 pt-2.5 space-y-2">
-              <label className="block text-[11px] font-medium text-slate-600">
-                短期 Token 一鍵換取 60 天長效憑證（並自動續期）
-              </label>
-              <div className="flex gap-1.5">
-                <input
-                  type="password"
-                  value={shortTokenInput}
-                  onChange={(e) => setShortTokenInput(e.target.value)}
-                  placeholder="貼上 1 小時短期 Token..."
-                  className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs focus:border-slate-900 focus:outline-none"
-                />
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  disabled={exchangingToken || !shortTokenInput.trim()}
-                  onClick={handleExchangeShortToken}
-                  className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  disabled={testingSvc !== null}
+                  onClick={() => void handleTestService("threads")}
+                  title="測試 Threads 連線"
+                  aria-label="測試 Threads 連線"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                 >
-                  {exchangingToken ? "換取中..." : "換取 60 天"}
+                  {testingSvc === "threads" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Zap className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={refreshingToken}
+                  onClick={() => void handleRefreshThreadsToken()}
+                  title="立即續期 60 天憑證"
+                  aria-label="立即續期 60 天憑證"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingToken ? "animate-spin" : ""}`} />
                 </button>
               </div>
-              {exchangedLongToken && (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2 text-[11px] text-emerald-900 space-y-1">
-                  <p className="font-semibold">已自動儲存於 D1！如需備份至 GitHub Secret：</p>
-                  <div className="flex items-center gap-1.5">
-                    <code className="flex-1 truncate rounded bg-white px-1.5 py-0.5 font-mono text-[10px]">
-                      {exchangedLongToken}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(exchangedLongToken);
-                        notify("info", "已複製 60 天長效 Token");
-                      }}
-                      className="rounded bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-emerald-800"
-                    >
-                      複製
-                    </button>
-                  </div>
-                </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
+              <span>{status.threadsToken.username ? `@${status.threadsToken.username}` : "尚未驗證"}</span>
+              {status.threadsToken.expiresAt && (
+                <span className="font-medium text-emerald-700">
+                  尚餘 {status.threadsToken.daysRemaining ?? "?"} 天
+                </span>
               )}
             </div>
+
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={autoRefreshToken}
+                onChange={(e) => setAutoRefreshToken(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              自動續期 60 天憑證
+            </label>
+
+            <div className="flex gap-1.5">
+              <input
+                type="password"
+                value={shortTokenInput}
+                onChange={(e) => setShortTokenInput(e.target.value)}
+                placeholder="貼上短期 Token 換取 60 天..."
+                className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] focus:border-slate-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={exchangingToken || !shortTokenInput.trim()}
+                onClick={() => void handleExchangeShortToken()}
+                className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {exchangingToken ? "..." : "換取"}
+              </button>
+            </div>
+
+            {exchangedLongToken && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[10px]">
+                <code className="flex-1 truncate font-mono text-emerald-900">
+                  {exchangedLongToken}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(exchangedLongToken);
+                    notify("info", "已複製長效 Token");
+                  }}
+                  title="複製"
+                  className="text-emerald-700 hover:text-emerald-900"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
           </div>
 
-          {/* Amazon Creators API Card */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-semibold text-slate-900">Amazon Creators API</span>
+          {/* Card 3: Amazon & DB Retention */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-slate-900">Amazon 與資料庫</span>
                 <SecretBadge ok={status.secrets.amazonConfigured} />
               </div>
-              <p className="mt-1 text-[11px] text-slate-500">
-                OAuth 2.0 Credential ID + Secret（Version {status.amazonCredentialVersion}）
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                Partner Tag：
-                {status.secrets.amazonPartnerTagConfigured ? (
-                  <span className="text-emerald-700 font-medium">
-                    已設定{status.amazonPartnerTag ? ` (${status.amazonPartnerTag})` : ""}
-                  </span>
-                ) : (
-                  <span className="text-amber-600">未設定（請填寫或重跑 Deploy 同步 Secret）</span>
-                )}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={testingSvc !== null}
-              onClick={() => handleTestService("amazon")}
-              className="mt-3 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-            >
-              {testingSvc === "amazon" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              測試 OAuth2 認證
-            </button>
-          </div>
-        </div>
-
-        {/* Editable Runtime Settings */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 pt-3 border-t border-slate-100">
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
-              Gemini 模型選擇
-            </label>
-            <select
-              value={geminiModel}
-              onChange={(e) => handleSelectGeminiModel(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-            >
-              {GEMINI_MODELS.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
-              Gemini 思考深度 (Thinking Level)
-            </label>
-            <select
-              value={geminiThinkingLevel}
-              onChange={(e) => setGeminiThinkingLevel(e.target.value as ThinkingLevel)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-            >
-              {currentModelMeta.supportedThinkingLevels.map((lvl) => (
-                <option key={lvl} value={lvl}>
-                  {THINKING_LEVEL_LABELS[lvl]}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
-              Amazon Associate Partner Tag
-            </label>
-            <input
-              type="text"
-              value={amazonPartnerTag}
-              onChange={(e) => setAmazonPartnerTag(e.target.value)}
-              placeholder="例：yvrjournal-20"
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
-              Amazon 預設站點 (Marketplace)
-            </label>
-            <select
-              value={amazonMarketplace}
-              onChange={(e) => setAmazonMarketplace(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="www.amazon.ca">www.amazon.ca (加拿大)</option>
-              <option value="www.amazon.com">www.amazon.com (美國)</option>
-              <option value="www.amazon.co.uk">www.amazon.co.uk (英國)</option>
-              <option value="www.amazon.co.jp">www.amazon.co.jp (日本)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
-              Amazon Credential Version (區域)
-            </label>
-            <select
-              value={amazonVersion}
-              onChange={(e) => setAmazonVersion(e.target.value)}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="3.1">Version 3.1 — North America (CA / US)</option>
-              <option value="3.2">Version 3.2 — Europe (UK / DE / FR)</option>
-              <option value="3.3">Version 3.3 — Far East (JP / SG / AU)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
-              每次 Cron 最多抓取來源數（免費額度保護）
-            </label>
-            <input
-              type="number"
-              min={1}
-              max={10}
-              value={maxSourcesPerCron}
-              onChange={(e) => setMaxSourcesPerCron(Number(e.target.value))}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <label className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={autoRefreshToken}
-              onChange={(e) => setAutoRefreshToken(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            每日自動檢查並於到期前續期 Threads 60 天長效憑證
-          </label>
-
-          <button
-            type="button"
-            disabled={savingSettings}
-            onClick={handleSaveGeneralSettings}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {savingSettings ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Save className="h-3.5 w-3.5" />
-            )}
-            儲存系統參數
-          </button>
-        </div>
-
-        <div className="flex items-start gap-2 rounded-xl border border-sky-100 bg-sky-50/60 p-3 text-xs text-sky-900">
-          <Info className="h-4 w-4 mt-0.5 shrink-0 text-sky-600" />
-          <p className="leading-relaxed">
-            <strong>免費額度提醒：</strong>
-            Google AI Studio 的免費方案已包含 <code className="font-mono">gemini-4-hydrogen</code> 與{" "}
-            <code className="font-mono">gemini-3.5-flash-lite</code>（在 RPM/RPD 限額內 $0 免費使用）。Google AI Pro 訂閱與開發者 API 計費分開，建議維持上述免費模型搭配{" "}
-            <code className="font-mono">low</code>／<code className="font-mono">minimal</code> 思考深度。
-          </p>
-        </div>
-      </section>
-
-      {/* Style Editor Modal */}
-      {styleModalOpen && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-4">
-          <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <h3 className="text-base font-semibold text-slate-900">
-                {editingStyle ? "編輯帖文風格" : "新增自定帖文風格"}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setStyleModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <div className="space-y-4 overflow-y-auto p-5 text-sm">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">風格名稱 *</label>
-                  <input
-                    type="text"
-                    value={stName}
-                    onChange={(e) => setStName(e.target.value)}
-                    placeholder="例：溫哥華美食探店風"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
-                    字數上限（≤ 490）
-                  </label>
-                  <input
-                    type="number"
-                    min={120}
-                    max={490}
-                    value={stMaxLen}
-                    onChange={(e) => setStMaxLen(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={pruningFeed}
+                  onClick={() => void handlePruneFeedNow()}
+                  title="立即清理過期資訊"
+                  aria-label="立即清理過期資訊"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  <Eraser className={`h-3.5 w-3.5 ${pruningFeed ? "animate-pulse" : ""}`} />
+                </button>
+                <button
+                  type="button"
+                  disabled={testingSvc !== null}
+                  onClick={() => void handleTestService("amazon")}
+                  title="測試 Amazon OAuth2"
+                  aria-label="測試 Amazon OAuth2"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {testingSvc === "amazon" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Zap className="h-3.5 w-3.5" />
+                  )}
+                </button>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">簡介說明</label>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  Partner Tag
+                </label>
                 <input
                   type="text"
-                  value={stDesc}
-                  onChange={(e) => setStDesc(e.target.value)}
-                  placeholder="簡短說明此風格適合哪類內容"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+                  value={amazonPartnerTag}
+                  onChange={(e) => setAmazonPartnerTag(e.target.value)}
+                  placeholder="yourtag-20"
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs focus:border-slate-900 focus:outline-none"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  Gemini System Prompt（風格規則與口吻）*
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  Amazon 站點
                 </label>
-                <textarea
-                  rows={5}
-                  value={stPrompt}
-                  onChange={(e) => setStPrompt(e.target.value)}
-                  placeholder="告訴 Gemini 應該用什麼語言、語氣、結構撰寫 Threads 帖文..."
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm leading-relaxed"
-                />
+                <select
+                  value={amazonMarketplace}
+                  onChange={(e) => setAmazonMarketplace(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
+                >
+                  <option value="www.amazon.ca">amazon.ca</option>
+                  <option value="www.amazon.com">amazon.com</option>
+                  <option value="www.amazon.co.uk">amazon.co.uk</option>
+                  <option value="www.amazon.co.jp">amazon.co.jp</option>
+                </select>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Emoji 程度</label>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  資訊保留天數
+                </label>
+                <select
+                  value={feedRetentionDays}
+                  onChange={(e) => setFeedRetentionDays(Number(e.target.value))}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
+                >
+                  {FEED_RETENTION_OPTIONS.map((opt) => (
+                    <option key={opt.days} value={opt.days}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  單次排程上限 / 區域
+                </label>
+                <div className="flex gap-1">
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={maxSourcesPerCron}
+                    onChange={(e) => setMaxSourcesPerCron(Number(e.target.value))}
+                    title="每次 Cron 最多抓取來源數"
+                    className="w-14 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs"
+                  />
                   <select
-                    value={stEmoji}
-                    onChange={(e) => setStEmoji(e.target.value as EmojiLevel)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                    value={amazonVersion}
+                    onChange={(e) => setAmazonVersion(e.target.value)}
+                    title="Amazon 區域版本"
+                    className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-xs"
                   >
-                    <option value="none">不使用 (none)</option>
-                    <option value="light">少量點綴 (light)</option>
-                    <option value="moderate">適度使用 (moderate)</option>
-                    <option value="high">豐富活潑 (high)</option>
+                    <option value="3.1">v3.1 NA</option>
+                    <option value="3.2">v3.2 EU</option>
+                    <option value="3.3">v3.3 FE</option>
                   </select>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">語氣標記</label>
-                  <input
-                    type="text"
-                    value={stTone}
-                    onChange={(e) => setStTone(e.target.value)}
-                    placeholder="friendly / energetic / concise"
-                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                  />
-                </div>
               </div>
-              <div className="flex flex-wrap gap-4 text-xs text-slate-700">
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={stIncludeLink}
-                    onChange={(e) => setStIncludeLink(e.target.checked)}
-                  />
-                  附上來源 / Amazon 聯盟連結
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={stIncludeTags}
-                    onChange={(e) => setStIncludeTags(e.target.checked)}
-                  />
-                  允許加入精簡標籤
-                </label>
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={stDefault}
-                    onChange={(e) => setStDefault(e.target.checked)}
-                  />
-                  設為預設風格
-                </label>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5">
-              <button
-                type="button"
-                onClick={() => setStyleModalOpen(false)}
-                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={savingStyle || !stName.trim() || !stPrompt.trim()}
-                onClick={handleSaveStyle}
-                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {savingStyle ? "儲存中..." : "儲存風格"}
-              </button>
             </div>
           </div>
         </div>
-      )}
+      </section>
     </div>
   );
 }
 
 function SecretBadge({ ok }: { ok: boolean }) {
   return ok ? (
-    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+    <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
       <CheckCircle2 className="h-3 w-3" /> 已設定
     </span>
   ) : (
-    <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-800">
+    <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-800">
       <XCircle className="h-3 w-3" /> 未設定
     </span>
   );

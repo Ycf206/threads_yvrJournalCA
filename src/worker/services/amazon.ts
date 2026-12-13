@@ -234,6 +234,11 @@ export async function fetchAmazonDeals(
       keywords: payload.keywords,
       error: errBody,
     });
+    if (response.status === 403 && errBody.includes("AssociateNotEligible")) {
+      throw new Error(
+        "Amazon Associates 帳號尚未符合 Creators API 資格：需於過去 30 天內累積至少 10 筆合格出貨訂單（達標後約 48 小時會自動恢復，建議先暫停此來源）。"
+      );
+    }
     throw new Error(`Amazon Creators API 錯誤 (HTTP ${response.status}): ${errBody}`);
   }
 

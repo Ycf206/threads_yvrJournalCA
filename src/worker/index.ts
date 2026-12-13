@@ -2,15 +2,17 @@ import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import {
   ALLOWED_FREQUENCIES,
+  DEFAULT_TOPIC_TAG,
   type AnalyticsSummary,
   type Channel,
   type DataSource,
+  type EmojiLevel,
   type FeedItem,
   type FrequencyMinutes,
   type Post,
-  type PostStyle,
+  type PostComposeDraft,
+  type PostTone,
   type SourceConfig,
-  type SourceType,
   type SystemLog,
   type SystemStatus,
 } from "../shared/types";
@@ -30,10 +32,12 @@ import {
 import { getAmazonCreatorsAccessToken } from "./services/amazon";
 import {
   crawlSingleSource,
+  getVancouverRetentionCutoffIso,
+  pruneExpiredFeedItems,
   runScheduledCrawl,
-  testSourceFetch,
 } from "./services/crawler";
 import {
+  buildFinalThreadsContent,
   generateThreadsPostWithGemini,
   testGeminiConnection,
 } from "./services/gemini";
@@ -52,7 +56,6 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
 
-// Global structured error handler
 app.onError((err, c) => {
   const message = err instanceof Error ? err.message : "未知伺服器錯誤";
   console.error(
@@ -191,10 +194,13 @@ async function computeCurrentQuota(db: D1Database, env: WorkerEnv) {
 }
 
 app.get("/api/status", async (c) => {
-  const [settings, tokenInfo, quota] = await Promise.all([
+  const [settings, tokenInfo, quota, publishedRow] = await Promise.all([
     getAllSettings(c.env.DB, c.env),
     getEffectiveThreadsToken(c.env.DB, c.env),
     computeCurrentQuota(c.env.DB, c.env),
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`).first<{
+      cnt: number;
+    }>(),
   ]);
 
   let daysRemaining: number | null = null;
@@ -206,8 +212,16 @@ app.get("/api/status", async (c) => {
   const status: SystemStatus = {
     crawlerEnabled: settings.crawler_enabled,
     logRetentionDays: settings.log_retention_days,
+    feedRetentionDays: settings.feed_retention_days,
     geminiModel: settings.gemini_model,
     geminiThinkingLevel: settings.gemini_thinking_level,
+    geminiUsePastPosts: settings.gemini_use_past_posts,
+    geminiPastPostsLimit: settings.gemini_past_posts_limit,
+    geminiDefaultTone: settings.gemini_default_tone,
+    geminiDefaultEmoji: settings.gemini_default_emoji,
+    geminiDefaultMaxLength: settings.gemini_default_max_length,
+    geminiDefaultInstruction: settings.gemini_default_instruction,
+    publishedPostsCount: Number(publishedRow?.cnt ?? 0),
     amazonMarketplace: settings.amazon_marketplace,
     amazonCredentialVersion: settings.amazon_credential_version,
     amazonPartnerTag: settings.amazon_partner_tag,
@@ -244,8 +258,15 @@ app.put("/api/settings", async (c) => {
   const body = (await c.req.json()) as Partial<{
     crawlerEnabled: boolean;
     logRetentionDays: number;
+    feedRetentionDays: number;
     geminiModel: string;
     geminiThinkingLevel: string;
+    geminiUsePastPosts: boolean;
+    geminiPastPostsLimit: number;
+    geminiDefaultTone: PostTone;
+    geminiDefaultEmoji: EmojiLevel;
+    geminiDefaultMaxLength: number;
+    geminiDefaultInstruction: string;
     amazonMarketplace: string;
     amazonCredentialVersion: string;
     amazonPartnerTag: string;
@@ -261,6 +282,10 @@ app.put("/api/settings", async (c) => {
     const days = Math.max(1, Math.min(365, Math.floor(body.logRetentionDays)));
     updates.push(["log_retention_days", String(days)]);
   }
+  if (typeof body.feedRetentionDays === "number") {
+    const days = Math.max(1, Math.min(30, Math.floor(body.feedRetentionDays)));
+    updates.push(["feed_retention_days", String(days)]);
+  }
   if (typeof body.geminiModel === "string" && body.geminiModel.trim()) {
     updates.push(["gemini_model", body.geminiModel.trim()]);
   }
@@ -270,10 +295,39 @@ app.put("/api/settings", async (c) => {
   ) {
     updates.push(["gemini_thinking_level", body.geminiThinkingLevel.toLowerCase()]);
   }
+  if (typeof body.geminiUsePastPosts === "boolean") {
+    updates.push(["gemini_use_past_posts", String(body.geminiUsePastPosts)]);
+  }
+  if (typeof body.geminiPastPostsLimit === "number") {
+    const capped = Math.max(3, Math.min(20, Math.floor(body.geminiPastPostsLimit)));
+    updates.push(["gemini_past_posts_limit", String(capped)]);
+  }
+  if (
+    typeof body.geminiDefaultTone === "string" &&
+    ["casual", "serious", "concise", "energetic"].includes(body.geminiDefaultTone)
+  ) {
+    updates.push(["gemini_default_tone", body.geminiDefaultTone]);
+  }
+  if (
+    typeof body.geminiDefaultEmoji === "string" &&
+    ["none", "light", "moderate", "high"].includes(body.geminiDefaultEmoji)
+  ) {
+    updates.push(["gemini_default_emoji", body.geminiDefaultEmoji]);
+  }
+  if (typeof body.geminiDefaultMaxLength === "number") {
+    const capped = Math.max(120, Math.min(490, Math.floor(body.geminiDefaultMaxLength)));
+    updates.push(["gemini_default_max_length", String(capped)]);
+  }
+  if (typeof body.geminiDefaultInstruction === "string") {
+    updates.push(["gemini_default_instruction", body.geminiDefaultInstruction.trim().slice(0, 1000)]);
+  }
   if (typeof body.amazonMarketplace === "string" && body.amazonMarketplace.trim()) {
     updates.push(["amazon_marketplace", body.amazonMarketplace.trim()]);
   }
-  if (typeof body.amazonCredentialVersion === "string" && ["3.1", "3.2", "3.3"].includes(body.amazonCredentialVersion)) {
+  if (
+    typeof body.amazonCredentialVersion === "string" &&
+    ["3.1", "3.2", "3.3"].includes(body.amazonCredentialVersion)
+  ) {
     updates.push(["amazon_credential_version", body.amazonCredentialVersion]);
   }
   if (typeof body.amazonPartnerTag === "string") {
@@ -310,7 +364,7 @@ app.post("/api/connections/test/:service", async (c) => {
       result.ok ? "success" : "error",
       "gemini",
       result.ok
-        ? `Gemini API (${result.model} · thinking: ${result.thinkingLevel}) 連線測試成功`
+        ? `Gemini API (${result.model} · ${result.thinkingLevel}) 連線測試成功`
         : `Gemini API 測試失敗：${result.error}`
     );
     return c.json(result, result.ok ? 200 : 400);
@@ -397,15 +451,24 @@ app.post("/api/threads/exchange-short-token", async (c) => {
 // ========================
 
 app.get("/api/feed", async (c) => {
+  const settings = await getAllSettings(c.env.DB, c.env);
   const channelId = c.req.query("channelId")?.trim();
   const sourceId = c.req.query("sourceId")?.trim();
-  const status = c.req.query("status")?.trim();
   const search = c.req.query("search")?.trim();
-  const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") ?? 40) || 40));
+  const rawRetention = Number(c.req.query("retentionDays") ?? settings.feed_retention_days);
+  const retentionDays = Math.max(1, Math.min(30, Number.isFinite(rawRetention) ? Math.floor(rawRetention) : 1));
+  const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
-  const where: string[] = ["f.is_deleted = 0"];
-  const params: unknown[] = [];
+  const nowIso = new Date().toISOString();
+  const cutoffIso = getVancouverRetentionCutoffIso(retentionDays);
+
+  const where: string[] = [
+    "f.is_deleted = 0",
+    "f.fetched_at >= ?",
+    "(f.published_at IS NULL OR f.published_at >= ? OR f.published_at > ?)",
+  ];
+  const params: unknown[] = [cutoffIso, cutoffIso, nowIso];
 
   if (channelId) {
     where.push("f.channel_id = ?");
@@ -414,10 +477,6 @@ app.get("/api/feed", async (c) => {
   if (sourceId) {
     where.push("f.source_id = ?");
     params.push(sourceId);
-  }
-  if (status && ["new", "drafted", "published", "archived"].includes(status)) {
-    where.push("f.status = ?");
-    params.push(status);
   }
   if (search) {
     where.push("(f.title LIKE ? OR f.summary LIKE ? OR COALESCE(f.price_text, '') LIKE ?)");
@@ -437,14 +496,12 @@ app.get("/api/feed", async (c) => {
               ds.type AS source_type,
               ch.name AS channel_name,
               ch.icon AS channel_icon,
-              ch.color AS channel_color,
-              (SELECT COUNT(*) FROM posts p WHERE p.feed_item_id = f.id) AS post_count,
-              (SELECT p.id FROM posts p WHERE p.feed_item_id = f.id AND p.status IN ('draft', 'pending_approval', 'approved') ORDER BY p.created_at DESC LIMIT 1) AS pending_post_id
+              ch.color AS channel_color
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        LEFT JOIN channels ch ON ch.id = f.channel_id
        WHERE ${whereSql}
-       ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
+       ORDER BY f.fetched_at DESC, COALESCE(f.published_at, f.fetched_at) DESC
        LIMIT ? OFFSET ?`
     )
       .bind(...params, limit, offset)
@@ -456,7 +513,20 @@ app.get("/api/feed", async (c) => {
     total: countRow?.total ?? 0,
     limit,
     offset,
+    retentionDays,
   });
+});
+
+app.post("/api/feed/prune", async (c) => {
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const pruned = await pruneExpiredFeedItems(c.env.DB, settings.feed_retention_days);
+  await writeLog(
+    c.env.DB,
+    "info",
+    "crawler",
+    `已清理過期資訊 ${pruned.deletedItems} 則與過期去重記錄 ${pruned.deletedTombstones} 筆（保留 ${settings.feed_retention_days} 天）`
+  );
+  return c.json({ ok: true, ...pruned, retentionDays: settings.feed_retention_days });
 });
 
 app.patch("/api/feed/:id", async (c) => {
@@ -489,7 +559,7 @@ app.patch("/api/feed/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-// Soft-delete feed item: hides from list while retaining dedupe_hash tombstone so it's never fetched again!
+// Soft-delete feed item: hides from list while retaining dedupe_hash tombstone
 app.delete("/api/feed/:id", async (c) => {
   const id = c.req.param("id");
   const now = new Date().toISOString();
@@ -501,28 +571,25 @@ app.delete("/api/feed/:id", async (c) => {
     return c.json({ error: "找不到該資訊項目" }, 404);
   }
 
-  await c.env.DB.prepare(
-    `UPDATE feed_items SET is_deleted = 1, deleted_at = ? WHERE id = ?`
-  )
+  await c.env.DB.prepare(`UPDATE feed_items SET is_deleted = 1, deleted_at = ? WHERE id = ?`)
     .bind(now, id)
     .run();
 
-  await writeLog(c.env.DB, "info", "crawler", `已從資訊清單移除並加入防重複記錄：${existing.title.slice(0, 60)}`, {
+  await writeLog(c.env.DB, "info", "crawler", `已移除資訊並記錄防重複：${existing.title.slice(0, 60)}`, {
     itemId: id,
   });
 
   return c.json({ ok: true });
 });
 
-// One-click Gemini Post Generation from a Feed Item
+// One-click Gemini Post Generation (returns transient compose draft without polluting posts DB)
 app.post("/api/feed/:id/generate", async (c) => {
   const id = c.req.param("id");
   const body = (await c.req.json().catch(() => ({}))) as {
-    styleId?: string;
     channelId?: string | null;
+    tone?: PostTone;
+    includeSourceUrl?: boolean;
     customInstruction?: string;
-    includeImage?: boolean;
-    initialStatus?: "draft" | "pending_approval";
   };
 
   const item = await c.env.DB.prepare(
@@ -545,78 +612,42 @@ app.post("/api/feed/:id/generate", async (c) => {
         .first<Channel>()
     : null;
 
-  const targetStyleId = body.styleId || channel?.default_style_id || null;
-  let style = targetStyleId
-    ? await c.env.DB.prepare(`SELECT * FROM post_styles WHERE id = ?`)
-        .bind(targetStyleId)
-        .first<PostStyle>()
-    : null;
-
-  if (!style) {
-    style = await c.env.DB.prepare(
-      `SELECT * FROM post_styles ORDER BY is_default DESC, created_at ASC LIMIT 1`
-    ).first<PostStyle>();
-  }
-
-  if (!style) {
-    return c.json({ error: "系統尚未建立任何帖文風格，請先於「設定」新增。" }, 400);
-  }
-
   try {
+    const includeSourceUrl = body.includeSourceUrl ?? Boolean(item.affiliate_url);
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
       item,
-      style,
       channel,
+      tone: body.tone,
+      includeSourceUrl,
       customInstruction: body.customInstruction,
     });
 
-    const postId = `post_${crypto.randomUUID()}`;
-    const now = new Date().toISOString();
-    const useImage = Boolean(body.includeImage && item.image_url);
-    const postStatus = body.initialStatus === "draft" ? "draft" : "pending_approval";
+    if (channel?.id && channel.id !== item.channel_id) {
+      await c.env.DB.prepare(`UPDATE feed_items SET channel_id = ? WHERE id = ?`)
+        .bind(channel.id, item.id)
+        .run();
+    }
 
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `INSERT INTO posts (
-          id, feed_item_id, channel_id, style_id, content, media_type, image_url,
-          topic_tag, source_url, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(
-        postId,
-        item.id,
-        channel?.id ?? null,
-        style.id,
-        generated.content,
-        useImage ? "IMAGE" : "TEXT",
-        useImage ? item.image_url : null,
-        generated.topicTag || null,
-        item.affiliate_url || item.url,
-        postStatus,
-        now,
-        now
-      ),
-      c.env.DB.prepare(
-        `UPDATE feed_items SET status = CASE WHEN status = 'published' THEN 'published' ELSE 'drafted' END,
-         channel_id = COALESCE(?, channel_id)
-         WHERE id = ?`
-      ).bind(channel?.id ?? null, item.id),
-    ]);
+    const draft: PostComposeDraft = {
+      feed_item_id: item.id,
+      feed_title: item.title,
+      channel_id: channel?.id ?? null,
+      tone: generated.tone,
+      content: generated.content,
+      media_type: item.image_url ? "IMAGE" : "TEXT",
+      image_url: item.image_url ?? null,
+      topic_tag: DEFAULT_TOPIC_TAG,
+      source_url: item.affiliate_url || item.url,
+      include_source_url: includeSourceUrl,
+      pastPostsUsed: generated.pastPostsUsed,
+    };
 
-    const createdPost = await c.env.DB.prepare(
-      `SELECT p.*,
-              ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
-              st.name AS style_name,
-              f.title AS feed_title
-       FROM posts p
-       LEFT JOIN channels ch ON ch.id = p.channel_id
-       LEFT JOIN post_styles st ON st.id = p.style_id
-       LEFT JOIN feed_items f ON f.id = p.feed_item_id
-       WHERE p.id = ?`
-    )
-      .bind(postId)
-      .first<Post>();
-
-    return c.json({ ok: true, post: createdPost, model: generated.model });
+    return c.json({
+      ok: true,
+      draft,
+      model: generated.model,
+      pastPostsUsed: generated.pastPostsUsed,
+    });
   } catch (err) {
     return c.json(
       { error: err instanceof Error ? err.message : String(err) },
@@ -626,19 +657,15 @@ app.post("/api/feed/:id/generate", async (c) => {
 });
 
 // ========================
-// Tab 2: Data Sources (/api/sources)
+// Tab 2: Data Sources (/api/sources) — System-managed list, user edits frequency & enabled only
 // ========================
 
 app.get("/api/sources", async (c) => {
   const [rows, quota, settings] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT ds.*,
-              ch.name AS channel_name,
-              ch.icon AS channel_icon,
-              ch.color AS channel_color
+      `SELECT ds.*
        FROM data_sources ds
-       LEFT JOIN channels ch ON ch.id = ds.channel_id
-       ORDER BY ds.enabled DESC, ds.created_at ASC`
+       ORDER BY ds.enabled DESC, ds.name ASC`
     ).all<DataSource>(),
     computeCurrentQuota(c.env.DB, c.env),
     getAllSettings(c.env.DB, c.env),
@@ -675,125 +702,6 @@ app.post("/api/sources/crawler-toggle", async (c) => {
   return c.json({ ok: true, crawlerEnabled: enabled, quota });
 });
 
-app.post("/api/sources/test", async (c) => {
-  const body = (await c.req.json()) as {
-    type: SourceType;
-    url: string;
-    fallback_url?: string | null;
-    config?: SourceConfig;
-  };
-
-  if (!["rss", "html", "amazon"].includes(body.type)) {
-    return c.json({ error: "不支援的來源類型" }, 400);
-  }
-
-  const res = await testSourceFetch(c.env.DB, c.env, {
-    type: body.type,
-    url: body.url || "https://www.amazon.ca",
-    fallbackUrl: body.fallback_url ?? null,
-    config: body.config,
-  });
-
-  return c.json(res, res.ok ? 200 : 400);
-});
-
-app.post("/api/sources", async (c) => {
-  const body = (await c.req.json()) as {
-    name?: string;
-    type?: SourceType;
-    url?: string;
-    fallback_url?: string | null;
-    channel_id?: string | null;
-    frequency_minutes?: FrequencyMinutes;
-    enabled?: boolean;
-    config?: SourceConfig;
-  };
-
-  const name = body.name?.trim();
-  const type = body.type;
-  const url = (body.url?.trim() || (type === "amazon" ? "https://www.amazon.ca" : ""));
-  const freq = Number(body.frequency_minutes ?? 60) as FrequencyMinutes;
-
-  if (!name || !type || !["rss", "html", "amazon"].includes(type)) {
-    return c.json({ error: "請填寫有效的資料來源名稱與類型" }, 400);
-  }
-  if (type !== "amazon" && !/^https?:\/\//i.test(url)) {
-    return c.json({ error: "網址必須以 http:// 或 https:// 開頭" }, 400);
-  }
-  if (!ALLOWED_FREQUENCIES.includes(freq)) {
-    return c.json({ error: "更新頻率僅支援 10 分鐘、1 小時、6 小時、12 小時或 1 天" }, 400);
-  }
-
-  const enabled = body.enabled !== false ? 1 : 0;
-  const config = body.config ?? { maxItems: 15 };
-
-  // Pre-validate free-tier quota before inserting
-  const [settings, existingRows] = await Promise.all([
-    getAllSettings(c.env.DB, c.env),
-    c.env.DB.prepare(`SELECT type, frequency_minutes, enabled, config_json FROM data_sources`).all<
-      Pick<DataSource, "type" | "frequency_minutes" | "enabled" | "config_json">
-    >(),
-  ]);
-
-  const simulated = [
-    ...existingRows.results.map((r) => ({
-      type: r.type,
-      frequency_minutes: r.frequency_minutes,
-      enabled: r.enabled,
-    })),
-    { type, frequency_minutes: freq, enabled, maxItems: config.maxItems },
-  ];
-  const projectedQuota = estimateFreeTierQuota(simulated, {
-    crawlerEnabled: settings.crawler_enabled,
-    maxSourcesPerCron: settings.max_sources_per_cron,
-  });
-
-  if (projectedQuota.status === "exceeded") {
-    await writeLog(c.env.DB, "warn", "quota", `已攔截超出免費額度風險的來源設定：${name}`, {
-      warnings: projectedQuota.warnings,
-    });
-    return c.json(
-      {
-        error: projectedQuota.warnings[0] ?? "此更新頻率將超出 Cloudflare 免費額度安全上限，請調低頻率。",
-        quota: projectedQuota,
-      },
-      400
-    );
-  }
-
-  const id = `src_${crypto.randomUUID()}`;
-  const now = new Date().toISOString();
-
-  await c.env.DB.prepare(
-    `INSERT INTO data_sources (
-      id, name, type, url, fallback_url, channel_id, frequency_minutes, enabled,
-      config_json, next_fetch_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
-      id,
-      name,
-      type,
-      url,
-      body.fallback_url?.trim() || null,
-      body.channel_id || null,
-      freq,
-      enabled,
-      JSON.stringify(config),
-      now,
-      now,
-      now
-    )
-    .run();
-
-  await writeLog(c.env.DB, "info", "crawler", `已新增資料來源「${name}」(${type}, 每 ${freq} 分鐘)`, {
-    sourceId: id,
-    url,
-  });
-
-  return c.json({ ok: true, id, quota: projectedQuota }, 201);
-});
-
 app.put("/api/sources/:id", async (c) => {
   const id = c.req.param("id");
   const existing = await c.env.DB.prepare(`SELECT * FROM data_sources WHERE id = ?`)
@@ -805,26 +713,13 @@ app.put("/api/sources/:id", async (c) => {
   }
 
   const body = (await c.req.json()) as Partial<{
-    name: string;
-    type: SourceType;
-    url: string;
-    fallback_url: string | null;
-    channel_id: string | null;
     frequency_minutes: FrequencyMinutes;
     enabled: boolean | number;
-    config: SourceConfig;
   }>;
 
-  const name = body.name?.trim() ?? existing.name;
-  const type = body.type ?? existing.type;
-  const url = body.url?.trim() ?? existing.url;
-  const fallbackUrl =
-    body.fallback_url !== undefined ? body.fallback_url?.trim() || null : existing.fallback_url;
-  const channelId = body.channel_id !== undefined ? body.channel_id || null : existing.channel_id;
   const freq = (body.frequency_minutes ?? existing.frequency_minutes) as FrequencyMinutes;
   const enabled =
     body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled;
-  const configJson = body.config ? JSON.stringify(body.config) : existing.config_json;
 
   if (!ALLOWED_FREQUENCIES.includes(freq)) {
     return c.json({ error: "更新頻率僅支援 10 分鐘、1 小時、6 小時、12 小時或 1 天" }, 400);
@@ -839,7 +734,7 @@ app.put("/api/sources/:id", async (c) => {
   ]);
 
   const simulated = allSources.results.map((s) =>
-    s.id === id ? { type, frequency_minutes: freq, enabled } : s
+    s.id === id ? { type: s.type, frequency_minutes: freq, enabled } : s
   );
   const projectedQuota = estimateFreeTierQuota(simulated, {
     crawlerEnabled: settings.crawler_enabled,
@@ -859,34 +754,21 @@ app.put("/api/sources/:id", async (c) => {
   const now = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE data_sources
-     SET name = ?, type = ?, url = ?, fallback_url = ?, channel_id = ?,
-         frequency_minutes = ?, enabled = ?, config_json = ?, updated_at = ?
+     SET frequency_minutes = ?, enabled = ?, updated_at = ?
      WHERE id = ?`
   )
-    .bind(name, type, url, fallbackUrl, channelId, freq, enabled, configJson, now, id)
+    .bind(freq, enabled, now, id)
     .run();
 
-  await writeLog(c.env.DB, "info", "crawler", `已更新資料來源「${name}」(頻率 ${freq} 分鐘, ${enabled ? "啟用" : "暫停"})`, {
-    sourceId: id,
-  });
+  await writeLog(
+    c.env.DB,
+    "info",
+    "crawler",
+    `已更新「${existing.name}」設定（頻率 ${freq} 分鐘，${enabled ? "啟用" : "暫停"}）`,
+    { sourceId: id }
+  );
 
   return c.json({ ok: true, quota: projectedQuota });
-});
-
-app.delete("/api/sources/:id", async (c) => {
-  const id = c.req.param("id");
-  const existing = await c.env.DB.prepare(`SELECT name FROM data_sources WHERE id = ?`)
-    .bind(id)
-    .first<{ name: string }>();
-
-  if (!existing) {
-    return c.json({ error: "找不到該資料來源" }, 404);
-  }
-
-  await c.env.DB.prepare(`DELETE FROM data_sources WHERE id = ?`).bind(id).run();
-  await writeLog(c.env.DB, "info", "crawler", `已刪除資料來源「${existing.name}」`, { sourceId: id });
-  const quota = await computeCurrentQuota(c.env.DB, c.env);
-  return c.json({ ok: true, quota });
 });
 
 app.post("/api/sources/:id/crawl", async (c) => {
@@ -899,14 +781,15 @@ app.post("/api/sources/:id/crawl", async (c) => {
     return c.json({ error: "找不到該資料來源" }, 404);
   }
 
-  const result = await crawlSingleSource(c.env.DB, c.env, source);
+  const result = await crawlSingleSource(c.env.DB, c.env, source, { manual: true });
   return c.json({ ok: result.ok, result });
 });
 
 app.post("/api/sources/crawl-all", async (c) => {
   const run = await runScheduledCrawl(c.env.DB, c.env, {
     ignoreSchedule: true,
-    maxBatch: 8,
+    maxBatch: 16,
+    manual: false, // Respect Friday-only schedule on batch crawl
   });
   return c.json({
     ok: true,
@@ -917,25 +800,18 @@ app.post("/api/sources/crawl-all", async (c) => {
 });
 
 // ========================
-// Tab 3: Posts & Analytics (/api/posts, /api/analytics)
+// Tab 3: Published Threads Posts & Analytics (/api/posts, /api/analytics)
 // ========================
 
 app.get("/api/posts", async (c) => {
-  const status = c.req.query("status")?.trim();
   const channelId = c.req.query("channelId")?.trim();
   const search = c.req.query("search")?.trim();
-  const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") ?? 50) || 50));
+  const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
+  const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
-  const where: string[] = ["1 = 1"];
+  const where: string[] = ["p.status = 'published'"];
   const params: unknown[] = [];
 
-  if (
-    status &&
-    ["draft", "pending_approval", "approved", "published", "rejected", "failed"].includes(status)
-  ) {
-    where.push("p.status = ?");
-    params.push(status);
-  }
   if (channelId) {
     where.push("p.channel_id = ?");
     params.push(channelId);
@@ -945,303 +821,148 @@ app.get("/api/posts", async (c) => {
     params.push(`%${search}%`, `%${search}%`);
   }
 
-  const { results } = await c.env.DB.prepare(
-    `SELECT p.*,
-            ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
-            st.name AS style_name,
-            f.title AS feed_title
-     FROM posts p
-     LEFT JOIN channels ch ON ch.id = p.channel_id
-     LEFT JOIN post_styles st ON st.id = p.style_id
-     LEFT JOIN feed_items f ON f.id = p.feed_item_id
-     WHERE ${where.join(" AND ")}
-     ORDER BY
-       CASE p.status WHEN 'pending_approval' THEN 0 WHEN 'approved' THEN 1 WHEN 'draft' THEN 2 ELSE 3 END,
-       COALESCE(p.published_at, p.updated_at) DESC
-     LIMIT ?`
-  )
-    .bind(...params, limit)
-    .all<Post>();
+  const whereSql = where.join(" AND ");
 
-  return c.json({ posts: results });
+  const [countRow, rows] = await Promise.all([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p WHERE ${whereSql}`)
+      .bind(...params)
+      .first<{ total: number }>(),
+    c.env.DB.prepare(
+      `SELECT p.*,
+              ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
+              f.title AS feed_title
+       FROM posts p
+       LEFT JOIN channels ch ON ch.id = p.channel_id
+       LEFT JOIN feed_items f ON f.id = p.feed_item_id
+       WHERE ${whereSql}
+       ORDER BY COALESCE(p.published_at, p.created_at) DESC
+       LIMIT ? OFFSET ?`
+    )
+      .bind(...params, limit, offset)
+      .all<Post>(),
+  ]);
+
+  return c.json({
+    posts: rows.results,
+    total: countRow?.total ?? 0,
+    limit,
+    offset,
+  });
 });
 
-app.post("/api/posts", async (c) => {
+// Direct publish to Threads (no approval step)
+app.post("/api/posts/publish", async (c) => {
   const body = (await c.req.json()) as {
     content?: string;
     channel_id?: string | null;
-    style_id?: string | null;
     feed_item_id?: string | null;
     media_type?: "TEXT" | "IMAGE";
     image_url?: string | null;
     topic_tag?: string | null;
     source_url?: string | null;
-    status?: "draft" | "pending_approval";
+    include_source_url?: boolean;
   };
 
-  const content = body.content?.trim() ?? "";
-  if (!content) {
+  const rawBody = body.content?.trim() ?? "";
+  if (!rawBody) {
     return c.json({ error: "帖文內容不能為空" }, 400);
   }
-  if (content.length > 500) {
-    return c.json({ error: "Threads 帖文長度不可超過 500 字元" }, 400);
+
+  const channel = body.channel_id
+    ? await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
+        .bind(body.channel_id)
+        .first<Channel>()
+    : null;
+
+  const finalText = buildFinalThreadsContent({
+    body: rawBody,
+    channelName: channel?.name ?? null,
+    includeSourceUrl: Boolean(body.include_source_url),
+    sourceUrl: body.source_url ?? null,
+  });
+
+  if (finalText.length > 500) {
+    return c.json({ error: `最終帖文長度為 ${finalText.length} 字元，不可超過 500 字元` }, 400);
   }
 
-  const id = `post_${crypto.randomUUID()}`;
-  const now = new Date().toISOString();
-  const mediaType = body.media_type === "IMAGE" && body.image_url?.trim() ? "IMAGE" : "TEXT";
-  const status = body.status === "pending_approval" ? "pending_approval" : "draft";
+  const imageUrl = body.image_url?.trim() || null;
+  const mediaType: "TEXT" | "IMAGE" = body.media_type === "IMAGE" && imageUrl ? "IMAGE" : "TEXT";
+  const topicTag = body.topic_tag?.trim() || DEFAULT_TOPIC_TAG;
 
-  await c.env.DB.prepare(
-    `INSERT INTO posts (
-      id, feed_item_id, channel_id, style_id, content, media_type, image_url,
-      topic_tag, source_url, status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  )
-    .bind(
-      id,
-      body.feed_item_id ?? null,
-      body.channel_id ?? null,
-      body.style_id ?? null,
-      content,
-      mediaType,
-      mediaType === "IMAGE" ? body.image_url?.trim() ?? null : null,
-      body.topic_tag?.trim() || null,
-      body.source_url?.trim() || null,
-      status,
-      now,
-      now
-    )
-    .run();
-
-  const post = await c.env.DB.prepare(
-    `SELECT p.*, ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color, st.name AS style_name
-     FROM posts p
-     LEFT JOIN channels ch ON ch.id = p.channel_id
-     LEFT JOIN post_styles st ON st.id = p.style_id
-     WHERE p.id = ?`
-  )
-    .bind(id)
-    .first<Post>();
-
-  return c.json({ ok: true, post }, 201);
-});
-
-app.put("/api/posts/:id", async (c) => {
-  const id = c.req.param("id");
-  const existing = await c.env.DB.prepare(`SELECT * FROM posts WHERE id = ?`)
-    .bind(id)
-    .first<Post>();
-
-  if (!existing) {
-    return c.json({ error: "找不到該帖文" }, 404);
-  }
-  if (existing.status === "published") {
-    return c.json({ error: "已發佈至 Threads 的帖文無法編輯內容" }, 400);
-  }
-
-  const body = (await c.req.json()) as Partial<{
-    content: string;
-    channel_id: string | null;
-    style_id: string | null;
-    media_type: "TEXT" | "IMAGE";
-    image_url: string | null;
-    topic_tag: string | null;
-    status: "draft" | "pending_approval";
-  }>;
-
-  const content = body.content !== undefined ? body.content.trim() : existing.content;
-  if (!content) return c.json({ error: "帖文內容不能為空" }, 400);
-  if (content.length > 500) return c.json({ error: "Threads 帖文長度不可超過 500 字元" }, 400);
-
-  const imageUrl = body.image_url !== undefined ? body.image_url?.trim() || null : existing.image_url;
-  const mediaType =
-    (body.media_type ?? existing.media_type) === "IMAGE" && imageUrl ? "IMAGE" : "TEXT";
-  const channelId = body.channel_id !== undefined ? body.channel_id || null : existing.channel_id;
-  const styleId = body.style_id !== undefined ? body.style_id || null : existing.style_id;
-  const topicTag = body.topic_tag !== undefined ? body.topic_tag?.trim() || null : existing.topic_tag;
-  const status = body.status ?? existing.status;
-  const now = new Date().toISOString();
-
-  await c.env.DB.prepare(
-    `UPDATE posts
-     SET content = ?, channel_id = ?, style_id = ?, media_type = ?, image_url = ?,
-         topic_tag = ?, status = ?, updated_at = ?
-     WHERE id = ?`
-  )
-    .bind(content, channelId, styleId, mediaType, imageUrl, topicTag, status, now, id)
-    .run();
-
-  const updated = await c.env.DB.prepare(
-    `SELECT p.*, ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color, st.name AS style_name
-     FROM posts p
-     LEFT JOIN channels ch ON ch.id = p.channel_id
-     LEFT JOIN post_styles st ON st.id = p.style_id
-     WHERE p.id = ?`
-  )
-    .bind(id)
-    .first<Post>();
-
-  return c.json({ ok: true, post: updated });
-});
-
-async function executePostPublish(db: D1Database, env: WorkerEnv, post: Post): Promise<Post> {
-  const now = new Date().toISOString();
   try {
-    const published = await publishPostToThreads(db, env, {
-      text: post.content,
-      mediaType: post.media_type,
-      imageUrl: post.image_url,
-      topicTag: post.topic_tag,
+    const published = await publishPostToThreads(c.env.DB, c.env, {
+      text: finalText,
+      mediaType,
+      imageUrl,
+      topicTag,
     });
 
+    const postId = `th_${published.threadsPostId}`;
+    const now = new Date().toISOString();
     const batch: D1PreparedStatement[] = [
-      db
-        .prepare(
-          `UPDATE posts
-           SET status = 'published',
-               approved_at = COALESCE(approved_at, ?),
-               threads_container_id = ?,
-               threads_post_id = ?,
-               threads_permalink = ?,
-               published_at = ?,
-               error_message = NULL,
-               updated_at = ?
-           WHERE id = ?`
-        )
-        .bind(
-          now,
-          published.containerId,
-          published.threadsPostId,
-          published.permalink,
-          now,
-          now,
-          post.id
-        ),
+      c.env.DB.prepare(
+        `INSERT INTO posts (
+          id, feed_item_id, channel_id, style_id, content, media_type, image_url,
+          topic_tag, source_url, status, threads_container_id, threads_post_id,
+          threads_permalink, published_at, created_at, updated_at
+        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 'published', ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
+          content = excluded.content,
+          channel_id = COALESCE(excluded.channel_id, posts.channel_id),
+          media_type = excluded.media_type,
+          image_url = excluded.image_url,
+          topic_tag = excluded.topic_tag,
+          threads_permalink = excluded.threads_permalink,
+          updated_at = excluded.updated_at`
+      ).bind(
+        postId,
+        body.feed_item_id ?? null,
+        channel?.id ?? null,
+        finalText,
+        mediaType,
+        mediaType === "IMAGE" ? imageUrl : null,
+        topicTag,
+        body.source_url?.trim() || null,
+        published.containerId,
+        published.threadsPostId,
+        published.permalink,
+        now,
+        now,
+        now
+      ),
     ];
 
-    if (post.feed_item_id) {
+    if (body.feed_item_id) {
       batch.push(
-        db
-          .prepare(`UPDATE feed_items SET status = 'published' WHERE id = ?`)
-          .bind(post.feed_item_id)
+        c.env.DB.prepare(`UPDATE feed_items SET status = 'published' WHERE id = ?`).bind(
+          body.feed_item_id
+        )
       );
     }
 
-    await db.batch(batch);
+    await c.env.DB.batch(batch);
 
-    await writeLog(db, "success", "threads", `帖文已審批並發佈至 Threads (${published.threadsPostId})`, {
-      postId: post.id,
+    await writeLog(c.env.DB, "success", "threads", `帖文已直接發佈至 Threads (${published.threadsPostId})`, {
+      postId,
       threadsPostId: published.threadsPostId,
       permalink: published.permalink,
+      channel: channel?.name ?? null,
     });
 
-    const refreshed = await db
-      .prepare(
-        `SELECT p.*, ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color, st.name AS style_name
-         FROM posts p
-         LEFT JOIN channels ch ON ch.id = p.channel_id
-         LEFT JOIN post_styles st ON st.id = p.style_id
-         WHERE p.id = ?`
-      )
-      .bind(post.id)
+    const saved = await c.env.DB.prepare(
+      `SELECT p.*, ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color
+       FROM posts p
+       LEFT JOIN channels ch ON ch.id = p.channel_id
+       WHERE p.threads_post_id = ?`
+    )
+      .bind(published.threadsPostId)
       .first<Post>();
 
-    return refreshed ?? post;
+    return c.json({ ok: true, post: saved }, 201);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    await db
-      .prepare(
-        `UPDATE posts SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ?`
-      )
-      .bind(errMsg.slice(0, 500), now, post.id)
-      .run();
-
-    await writeLog(db, "error", "threads", `發佈帖文至 Threads 失敗：${errMsg}`, {
-      postId: post.id,
-    });
-    throw err;
-  }
-}
-
-app.post("/api/posts/:id/approve", async (c) => {
-  const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => ({}))) as {
-    publishNow?: boolean;
-    note?: string;
-  };
-
-  const post = await c.env.DB.prepare(`SELECT * FROM posts WHERE id = ?`)
-    .bind(id)
-    .first<Post>();
-
-  if (!post) return c.json({ error: "找不到該帖文" }, 404);
-  if (post.status === "published") {
-    return c.json({ error: "該帖文已經發佈" }, 400);
-  }
-
-  const now = new Date().toISOString();
-  await c.env.DB.prepare(
-    `UPDATE posts SET status = 'approved', approval_note = ?, approved_at = ?, updated_at = ? WHERE id = ?`
-  )
-    .bind(body.note?.trim() || null, now, now, id)
-    .run();
-
-  if (body.publishNow) {
-    try {
-      const publishedPost = await executePostPublish(c.env.DB, c.env, {
-        ...post,
-        status: "approved",
-        approved_at: now,
-      });
-      return c.json({ ok: true, published: true, post: publishedPost });
-    } catch (err) {
-      return c.json(
-        { ok: false, error: err instanceof Error ? err.message : String(err) },
-        400
-      );
-    }
-  }
-
-  await writeLog(c.env.DB, "info", "threads", `帖文已通過審批（待手動發佈）`, { postId: id });
-  return c.json({ ok: true, published: false });
-});
-
-app.post("/api/posts/:id/reject", async (c) => {
-  const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => ({}))) as { note?: string };
-  const now = new Date().toISOString();
-
-  await c.env.DB.prepare(
-    `UPDATE posts SET status = 'rejected', approval_note = ?, updated_at = ? WHERE id = ?`
-  )
-    .bind(body.note?.trim() || "審批退回", now, id)
-    .run();
-
-  await writeLog(c.env.DB, "info", "threads", `帖文已退回審批`, {
-    postId: id,
-    note: body.note?.trim() || "",
-  });
-  return c.json({ ok: true });
-});
-
-app.post("/api/posts/:id/publish", async (c) => {
-  const id = c.req.param("id");
-  const post = await c.env.DB.prepare(`SELECT * FROM posts WHERE id = ?`)
-    .bind(id)
-    .first<Post>();
-
-  if (!post) return c.json({ error: "找不到該帖文" }, 404);
-  if (post.status === "published") return c.json({ error: "此帖文已發佈" }, 400);
-
-  try {
-    const publishedPost = await executePostPublish(c.env.DB, c.env, post);
-    return c.json({ ok: true, post: publishedPost });
-  } catch (err) {
-    return c.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err) },
-      400
-    );
+    await writeLog(c.env.DB, "error", "threads", `發佈帖文至 Threads 失敗：${errMsg}`);
+    return c.json({ ok: false, error: errMsg }, 400);
   }
 });
 
@@ -1275,7 +996,9 @@ app.delete("/api/posts/:id", async (c) => {
     c.env.DB,
     "info",
     "threads",
-    deletedRemote ? `已從系統與 Threads 帳號同步刪除帖文 (${post.threads_post_id})` : `已從系統刪除帖文記錄`,
+    deletedRemote
+      ? `已從系統與 Threads 帳號同步刪除帖文 (${post.threads_post_id})`
+      : `已從系統移除帖文記錄`,
     { postId: id, deletedRemote }
   );
 
@@ -1283,27 +1006,20 @@ app.delete("/api/posts/:id", async (c) => {
 });
 
 app.get("/api/analytics", async (c) => {
-  const [totalsRow, byChannelRes, recentRes, snapshotsRes] = await Promise.all([
+  const [totalsRow, byChannelRes, snapshotsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT
-        COUNT(*) AS totalPosts,
-        SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS publishedPosts,
-        SUM(CASE WHEN status = 'pending_approval' THEN 1 ELSE 0 END) AS pendingApproval,
-        SUM(CASE WHEN status = 'draft' THEN 1 ELSE 0 END) AS drafts,
-        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failedPosts,
+        COUNT(*) AS publishedPosts,
         COALESCE(SUM(views), 0) AS views,
         COALESCE(SUM(likes), 0) AS likes,
         COALESCE(SUM(replies), 0) AS replies,
         COALESCE(SUM(reposts), 0) AS reposts,
         COALESCE(SUM(quotes), 0) AS quotes,
         COALESCE(SUM(shares), 0) AS shares
-       FROM posts`
+       FROM posts
+       WHERE status = 'published'`
     ).first<{
-      totalPosts: number;
       publishedPosts: number;
-      pendingApproval: number;
-      drafts: number;
-      failedPosts: number;
       views: number;
       likes: number;
       replies: number;
@@ -1330,53 +1046,64 @@ app.get("/api/analytics", async (c) => {
        ORDER BY views DESC, post_count DESC`
     ).all<AnalyticsSummary["byChannel"][number]>(),
     c.env.DB.prepare(
-      `SELECT
-        p.id, p.content, p.published_at,
-        COALESCE(ch.name, '未分類') AS channel_name,
-        COALESCE(ch.icon, '📌') AS channel_icon,
-        p.views, p.likes, p.replies, p.reposts, p.quotes, p.threads_permalink
-       FROM posts p
-       LEFT JOIN channels ch ON ch.id = p.channel_id
-       WHERE p.status = 'published'
-       ORDER BY p.published_at DESC
-       LIMIT 10`
-    ).all<AnalyticsSummary["recentPublished"][number]>(),
-    c.env.DB.prepare(
-      `SELECT snapshot_date, followers_count, views, likes, replies, reposts, quotes
+      `SELECT snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at
        FROM account_insights_snapshots
        ORDER BY snapshot_date DESC
        LIMIT 30`
-    ).all<AnalyticsSummary["snapshots"][number]>(),
+    ).all<AnalyticsSummary["snapshots"][number] & { synced_at: string }>(),
   ]);
 
-  const views = Number(totalsRow?.views ?? 0);
-  const engagements =
+  const postViews = Number(totalsRow?.views ?? 0);
+  const postEngagements =
     Number(totalsRow?.likes ?? 0) +
     Number(totalsRow?.replies ?? 0) +
     Number(totalsRow?.reposts ?? 0) +
     Number(totalsRow?.quotes ?? 0);
-  const engagementRate = views > 0 ? Number(((engagements / views) * 100).toFixed(2)) : 0;
-  const latestSnapshot = snapshotsRes.results[0];
+  const postEngagementRate =
+    postViews > 0 ? Number(((postEngagements / postViews) * 100).toFixed(2)) : 0;
+
+  const latestSnap = snapshotsRes.results[0];
+  const acctViews = Number(latestSnap?.views ?? 0);
+  const acctLikes = Number(latestSnap?.likes ?? 0);
+  const acctReplies = Number(latestSnap?.replies ?? 0);
+  const acctReposts = Number(latestSnap?.reposts ?? 0);
+  const acctQuotes = Number(latestSnap?.quotes ?? 0);
+  const acctEngagementRate =
+    acctViews > 0
+      ? Number((((acctLikes + acctReplies + acctReposts + acctQuotes) / acctViews) * 100).toFixed(2))
+      : 0;
 
   const summary: AnalyticsSummary = {
+    account: {
+      followersCount: Number(latestSnap?.followers_count ?? 0),
+      views: acctViews,
+      likes: acctLikes,
+      replies: acctReplies,
+      reposts: acctReposts,
+      quotes: acctQuotes,
+      engagementRate: acctEngagementRate,
+      syncedAt: latestSnap?.synced_at ?? null,
+    },
     totals: {
-      totalPosts: Number(totalsRow?.totalPosts ?? 0),
       publishedPosts: Number(totalsRow?.publishedPosts ?? 0),
-      pendingApproval: Number(totalsRow?.pendingApproval ?? 0),
-      drafts: Number(totalsRow?.drafts ?? 0),
-      failedPosts: Number(totalsRow?.failedPosts ?? 0),
-      views,
+      views: postViews,
       likes: Number(totalsRow?.likes ?? 0),
       replies: Number(totalsRow?.replies ?? 0),
       reposts: Number(totalsRow?.reposts ?? 0),
       quotes: Number(totalsRow?.quotes ?? 0),
       shares: Number(totalsRow?.shares ?? 0),
-      engagementRate,
-      followersCount: Number(latestSnapshot?.followers_count ?? 0),
+      engagementRate: postEngagementRate,
     },
     byChannel: byChannelRes.results,
-    recentPublished: recentRes.results,
-    snapshots: [...snapshotsRes.results].reverse(),
+    snapshots: [...snapshotsRes.results].reverse().map((s) => ({
+      snapshot_date: s.snapshot_date,
+      followers_count: s.followers_count,
+      views: s.views,
+      likes: s.likes,
+      replies: s.replies,
+      reposts: s.reposts,
+      quotes: s.quotes,
+    })),
   };
 
   return c.json(summary);
@@ -1395,116 +1122,8 @@ app.post("/api/analytics/sync", async (c) => {
 });
 
 // ========================
-// Tab 4: Settings — Styles & Channels CRUD
+// Tab 4: Settings — Channels CRUD
 // ========================
-
-app.get("/api/styles", async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT * FROM post_styles ORDER BY is_default DESC, created_at ASC`
-  ).all<PostStyle>();
-  return c.json({ styles: results });
-});
-
-app.post("/api/styles", async (c) => {
-  const body = (await c.req.json()) as Partial<PostStyle>;
-  const name = body.name?.trim();
-  const systemPrompt = body.system_prompt?.trim();
-  if (!name || !systemPrompt) {
-    return c.json({ error: "請填寫風格名稱與 AI 提示詞 (System Prompt)" }, 400);
-  }
-
-  const id = `style_${crypto.randomUUID()}`;
-  const now = new Date().toISOString();
-  const isDefault = body.is_default ? 1 : 0;
-
-  const statements: D1PreparedStatement[] = [];
-  if (isDefault) {
-    statements.push(c.env.DB.prepare(`UPDATE post_styles SET is_default = 0`));
-  }
-  statements.push(
-    c.env.DB.prepare(
-      `INSERT INTO post_styles (
-        id, name, description, system_prompt, tone, max_length,
-        include_link, include_hashtags, emoji_level, is_default, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      id,
-      name,
-      body.description?.trim() ?? "",
-      systemPrompt,
-      body.tone?.trim() || "friendly",
-      Math.max(120, Math.min(490, Number(body.max_length ?? 450) || 450)),
-      body.include_link === 0 ? 0 : 1,
-      body.include_hashtags === 0 ? 0 : 1,
-      ["none", "light", "moderate", "high"].includes(String(body.emoji_level))
-        ? body.emoji_level
-        : "moderate",
-      isDefault,
-      now,
-      now
-    )
-  );
-
-  await c.env.DB.batch(statements);
-  await writeLog(c.env.DB, "info", "system", `已新增帖文風格「${name}」`, { styleId: id });
-  return c.json({ ok: true, id }, 201);
-});
-
-app.put("/api/styles/:id", async (c) => {
-  const id = c.req.param("id");
-  const existing = await c.env.DB.prepare(`SELECT * FROM post_styles WHERE id = ?`)
-    .bind(id)
-    .first<PostStyle>();
-  if (!existing) return c.json({ error: "找不到該帖文風格" }, 404);
-
-  const body = (await c.req.json()) as Partial<PostStyle>;
-  const now = new Date().toISOString();
-  const isDefault = body.is_default !== undefined ? (body.is_default ? 1 : 0) : existing.is_default;
-
-  const statements: D1PreparedStatement[] = [];
-  if (isDefault) {
-    statements.push(c.env.DB.prepare(`UPDATE post_styles SET is_default = 0 WHERE id != ?`).bind(id));
-  }
-  statements.push(
-    c.env.DB.prepare(
-      `UPDATE post_styles
-       SET name = ?, description = ?, system_prompt = ?, tone = ?, max_length = ?,
-           include_link = ?, include_hashtags = ?, emoji_level = ?, is_default = ?, updated_at = ?
-       WHERE id = ?`
-    ).bind(
-      body.name?.trim() || existing.name,
-      body.description !== undefined ? body.description.trim() : existing.description,
-      body.system_prompt?.trim() || existing.system_prompt,
-      body.tone?.trim() || existing.tone,
-      Math.max(120, Math.min(490, Number(body.max_length ?? existing.max_length) || 450)),
-      body.include_link !== undefined ? (body.include_link ? 1 : 0) : existing.include_link,
-      body.include_hashtags !== undefined ? (body.include_hashtags ? 1 : 0) : existing.include_hashtags,
-      body.emoji_level && ["none", "light", "moderate", "high"].includes(body.emoji_level)
-        ? body.emoji_level
-        : existing.emoji_level,
-      isDefault,
-      now,
-      id
-    )
-  );
-
-  await c.env.DB.batch(statements);
-  await writeLog(c.env.DB, "info", "system", `已更新帖文風格「${body.name?.trim() || existing.name}」`);
-  return c.json({ ok: true });
-});
-
-app.delete("/api/styles/:id", async (c) => {
-  const id = c.req.param("id");
-  const count = await c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM post_styles`).first<{
-    cnt: number;
-  }>();
-  if ((count?.cnt ?? 0) <= 1) {
-    return c.json({ error: "系統必須至少保留 1 個帖文風格" }, 400);
-  }
-  await c.env.DB.prepare(`DELETE FROM post_styles WHERE id = ?`).bind(id).run();
-  await writeLog(c.env.DB, "info", "system", `已刪除帖文風格`, { styleId: id });
-  return c.json({ ok: true });
-});
 
 app.get("/api/channels", async (c) => {
   const { results } = await c.env.DB.prepare(
@@ -1528,7 +1147,7 @@ app.post("/api/channels", async (c) => {
     `INSERT INTO channels (
       id, name, slug, icon, color, description, default_topic_tag,
       default_style_id, prompt_hint, sort_order, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, '', ?, NULL, '', ?, ?, ?)`
   )
     .bind(
       id,
@@ -1536,10 +1155,7 @@ app.post("/api/channels", async (c) => {
       slug,
       body.icon?.trim() || "📰",
       body.color?.trim() || "#6366f1",
-      body.description?.trim() ?? "",
-      body.default_topic_tag?.trim() ?? "",
-      body.default_style_id || null,
-      body.prompt_hint?.trim() ?? "",
+      DEFAULT_TOPIC_TAG,
       Number(body.sort_order ?? 99),
       now,
       now
@@ -1562,22 +1178,11 @@ app.put("/api/channels/:id", async (c) => {
 
   await c.env.DB.prepare(
     `UPDATE channels
-     SET name = ?, slug = ?, icon = ?, color = ?, description = ?,
-         default_topic_tag = ?, default_style_id = ?, prompt_hint = ?,
-         sort_order = ?, updated_at = ?
+     SET name = ?, sort_order = ?, updated_at = ?
      WHERE id = ?`
   )
     .bind(
       body.name?.trim() || existing.name,
-      body.slug?.trim() || existing.slug,
-      body.icon?.trim() || existing.icon,
-      body.color?.trim() || existing.color,
-      body.description !== undefined ? body.description.trim() : existing.description,
-      body.default_topic_tag !== undefined
-        ? body.default_topic_tag.trim()
-        : existing.default_topic_tag,
-      body.default_style_id !== undefined ? body.default_style_id || null : existing.default_style_id,
-      body.prompt_hint !== undefined ? body.prompt_hint.trim() : existing.prompt_hint,
       body.sort_order !== undefined ? Number(body.sort_order) : existing.sort_order,
       now,
       id
@@ -1681,18 +1286,43 @@ app.delete("/api/logs", async (c) => {
 async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   const settings = await getAllSettings(env.DB, env);
 
-  // 1. Prune expired system logs
-  const pruned = await pruneExpiredLogs(env.DB, settings.log_retention_days);
-  if (pruned > 0) {
+  // 1. Prune expired feed items & stale tombstones based on feed_retention_days
+  try {
+    const prunedFeed = await pruneExpiredFeedItems(env.DB, settings.feed_retention_days);
+    if (prunedFeed.deletedItems > 0 || prunedFeed.deletedTombstones > 0) {
+      await writeLog(
+        env.DB,
+        "info",
+        "crawler",
+        `排程清理過期資訊 ${prunedFeed.deletedItems} 則與過期去重記錄 ${prunedFeed.deletedTombstones} 筆（保留 ${settings.feed_retention_days} 天）`
+      );
+    }
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        message: "daily feed pruning failed",
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
+  }
+
+  // 2. Prune expired system logs & snapshots > 90 days
+  const prunedLogs = await pruneExpiredLogs(env.DB, settings.log_retention_days);
+  if (prunedLogs > 0) {
     await writeLog(
       env.DB,
       "info",
       "system",
-      `排程自動清理 ${pruned} 筆超過 ${settings.log_retention_days} 天的過期系統日誌`
+      `排程自動清理 ${prunedLogs} 筆超過 ${settings.log_retention_days} 天的過期系統日誌`
     );
   }
 
-  // 2. Auto-refresh Threads Long-Lived Access Token (keeps 60-day token alive indefinitely)
+  const snapCutoff = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  await env.DB.prepare(`DELETE FROM account_insights_snapshots WHERE snapshot_date < ?`)
+    .bind(snapCutoff)
+    .run();
+
+  // 3. Auto-refresh Threads Long-Lived Access Token
   if (settings.auto_refresh_threads_token) {
     try {
       const refreshResult = await refreshThreadsAccessToken(env.DB, env, false);
@@ -1713,7 +1343,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     }
   }
 
-  // 3. Sync Threads insights if token is configured
+  // 4. Sync Threads account posts & insights if token is configured
   const tokenInfo = await getEffectiveThreadsToken(env.DB, env);
   if (tokenInfo.token) {
     try {
@@ -1753,7 +1383,6 @@ export default {
       return;
     }
 
-    // Default: */10 * * * * due-source crawler
     ctx.waitUntil(
       runScheduledCrawl(env.DB, env).catch((err) =>
         writeLog(

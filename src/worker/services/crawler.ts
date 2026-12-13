@@ -8,12 +8,83 @@ import { computeDedupeKeys } from "./dedupe";
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-const MAX_RESPONSE_BYTES = 512 * 1024; // 512 KB cap protects Workers 128MB RAM & 10ms CPU
+const DEFAULT_MAX_RESPONSE_BYTES = 512 * 1024; // 512 KB cap for RSS/JSON
+const LARGE_HTML_MAX_RESPONSE_BYTES = 1800 * 1024; // 1.8 MB cap for JSON-LD / Next.js event pages
+
+export function getVancouverDateString(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Vancouver",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+}
+
+export function getVancouverWeekday(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Vancouver",
+    weekday: "short",
+  }).format(date);
+}
+
+export function getVancouverDayStartUtcIso(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const targetLocalUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0);
+  let guessMs = Date.UTC(y, m - 1, d, 8, 0, 0);
+
+  for (let i = 0; i < 2; i++) {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Vancouver",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }).formatToParts(new Date(guessMs));
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const hr = Number(map.hour) === 24 ? 0 : Number(map.hour);
+    const actualLocalAsUtcMs = Date.UTC(
+      Number(map.year),
+      Number(map.month) - 1,
+      Number(map.day),
+      hr,
+      Number(map.minute),
+      Number(map.second)
+    );
+    const diffMs = actualLocalAsUtcMs - targetLocalUtcMs;
+    if (diffMs === 0) break;
+    guessMs -= diffMs;
+  }
+
+  return new Date(guessMs).toISOString();
+}
+
+/**
+ * Returns the UTC ISO start timestamp for the Vancouver retention window.
+ * retentionDays = 1 => today 00:00:00 America/Vancouver
+ * retentionDays = 3 => 2 days ago 00:00:00 America/Vancouver
+ */
+export function getVancouverRetentionCutoffIso(
+  retentionDays = 1,
+  now: Date = new Date()
+): string {
+  const safeDays = Math.max(1, Math.min(30, Math.floor(retentionDays)));
+  const todayStr = getVancouverDateString(now);
+  const [y, m, d] = todayStr.split("-").map(Number);
+  const targetCalendarDate = new Date(Date.UTC(y, m - 1, d - (safeDays - 1), 12, 0, 0));
+  const targetDateStr = targetCalendarDate.toISOString().slice(0, 10);
+  return getVancouverDayStartUtcIso(targetDateStr);
+}
 
 /**
  * Streams a fetch Response up to `maxBytes` so large pages never exhaust Worker memory.
  */
-async function readBoundedText(response: Response, maxBytes = MAX_RESPONSE_BYTES): Promise<string> {
+async function readBoundedText(
+  response: Response,
+  maxBytes = DEFAULT_MAX_RESPONSE_BYTES
+): Promise<string> {
   if (!response.body) return "";
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -88,13 +159,48 @@ function extractTagContent(block: string, tagNames: string[]): string {
   return "";
 }
 
+/**
+ * Prioritizes full-resolution <media:content> (picking the widest candidate)
+ * over small <media:thumbnail> tags so Threads preview images stay crisp.
+ */
 function extractFirstImageUrl(block: string): string | null {
-  const mediaMatch =
-    block.match(/<media:(?:content|thumbnail)[^>]+url=["']([^"']+)["']/i) ??
-    block.match(/<enclosure[^>]+type=["']image\/[^"']+["'][^>]+url=["']([^"']+)["']/i) ??
-    block.match(/<enclosure[^>]+url=["']([^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i) ??
-    block.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
-  return mediaMatch?.[1] ? decodeHtmlEntities(mediaMatch[1]) : null;
+  const mediaContents = [...block.matchAll(/<media:content\b([^>]+)>/gi)];
+  let bestUrl: string | null = null;
+  let bestWidth = -1;
+
+  for (const m of mediaContents) {
+    const attrs = m[1];
+    const urlMatch = attrs.match(/url=["'](https?:\/\/[^"']+)["']/i);
+    if (!urlMatch?.[1]) continue;
+    const typeMatch = attrs.match(/type=["']([^"']+)["']/i);
+    const mediumMatch = attrs.match(/medium=["']([^"']+)["']/i);
+    if (
+      (typeMatch && !typeMatch[1].startsWith("image/")) ||
+      (mediumMatch && mediumMatch[1].toLowerCase() !== "image")
+    ) {
+      continue;
+    }
+    const widthMatch = attrs.match(/width=["'](\d+)["']/i);
+    const width = widthMatch ? Number(widthMatch[1]) : 0;
+    if (!bestUrl || width > bestWidth) {
+      bestUrl = decodeHtmlEntities(urlMatch[1]);
+      bestWidth = width;
+    }
+  }
+  if (bestUrl) return bestUrl;
+
+  const enclosureMatch =
+    block.match(/<enclosure[^>]+type=["']image\/[^"']+["'][^>]+url=["'](https?:\/\/[^"']+)["']/i) ??
+    block.match(/<enclosure[^>]+url=["'](https?:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i);
+  if (enclosureMatch?.[1]) return decodeHtmlEntities(enclosureMatch[1]);
+
+  const imgMatch = block.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+  if (imgMatch?.[1] && !/gravatar|emoji|pixel|1x1/i.test(imgMatch[1])) {
+    return decodeHtmlEntities(imgMatch[1]);
+  }
+
+  const thumbMatch = block.match(/<media:thumbnail[^>]+url=["'](https?:\/\/[^"']+)["']/i);
+  return thumbMatch?.[1] ? decodeHtmlEntities(thumbMatch[1]) : null;
 }
 
 function parseDateSafe(raw: string): string | null {
@@ -131,7 +237,6 @@ export function parseRssOrAtomXml(
     const title = stripHtmlTags(rawTitle);
     if (!title) continue;
 
-    // RSS <link>text</link> or Atom <link href="..." />
     let rawLink = extractTagContent(block, ["link"]);
     if (!rawLink) {
       const atomLink =
@@ -170,6 +275,543 @@ export function parseRssOrAtomXml(
   return candidates;
 }
 
+export function parseTranslinkAlertsJson(
+  jsonText: string,
+  maxItems = 20,
+  cutoffIso?: string
+): CrawledItemCandidate[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(raw)) return [];
+
+  const cutoffMs = cutoffIso ? Date.parse(cutoffIso) : NaN;
+  const candidates: CrawledItemCandidate[] = [];
+
+  // Sort newest startTime first so today's alerts appear before older long-running advisories
+  const sorted = [...raw].sort((a, b) => {
+    const tA = Date.parse(String((a as Record<string, unknown>)?.startTime ?? "")) || 0;
+    const tB = Date.parse(String((b as Record<string, unknown>)?.startTime ?? "")) || 0;
+    return tB - tA;
+  });
+
+  for (const entry of sorted) {
+    if (candidates.length >= maxItems) break;
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Record<string, unknown>;
+    if (item.closed === true) continue;
+
+    const startIso =
+      parseDateSafe(String(item.startTime ?? "")) ??
+      (Array.isArray(item.activePeriods) && item.activePeriods[0]
+        ? parseDateSafe(String((item.activePeriods[0] as Record<string, unknown>).startTime ?? ""))
+        : null);
+
+    if (Number.isFinite(cutoffMs) && startIso) {
+      if (Date.parse(startIso) < cutoffMs) continue;
+    }
+
+    const alertId = String(item.alertId ?? item.id ?? "").trim();
+    const route = String(item.routeLongName ?? item.routeId ?? item.stationName ?? "").trim();
+    const alertText = stripHtmlTags(String(item.alertText ?? "")).trim();
+    const header = stripHtmlTags(String(item.header ?? "")).trim();
+    const description = stripHtmlTags(String(item.description ?? "")).trim();
+    const effect = String(item.effect ?? "").trim();
+    const directions = Array.isArray(item.directions)
+      ? item.directions.map((d) => String(d)).filter(Boolean)
+      : [];
+
+    const headline = alertText || header;
+    if (!headline) continue;
+
+    const title = route ? `[${route}] ${headline}` : headline;
+    const summaryParts: string[] = [];
+    if (header && header !== headline) summaryParts.push(header);
+    if (description) summaryParts.push(description);
+    if (directions.length > 0) summaryParts.push(`影響方向：${directions.join(" / ")}`);
+    if (effect) summaryParts.push(`狀態：${effect}`);
+
+    candidates.push({
+      externalId: alertId ? `translink-alert:${alertId}` : null,
+      title: title.slice(0, 260),
+      summary: summaryParts.join("\n").slice(0, 600),
+      url: `https://www.translink.ca/alerts#alert-${encodeURIComponent(alertId || String(candidates.length + 1))}`,
+      affiliateUrl: null,
+      imageUrl: null,
+      author: "TransLink",
+      priceText: item.critical === true ? "緊急交通警報" : null,
+      publishedAt: startIso ?? new Date().toISOString(),
+      metadata: {
+        parser: "translink_alerts",
+        alertId,
+        route,
+        effect,
+        critical: Boolean(item.critical),
+      },
+    });
+  }
+
+  return candidates;
+}
+
+export function parseTranslinkBannerJson(
+  jsonText: string,
+  maxItems = 10
+): CrawledItemCandidate[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" && Array.isArray((raw as Record<string, unknown>).alerts)
+      ? ((raw as Record<string, unknown>).alerts as unknown[])
+      : [];
+
+  const nowIso = new Date().toISOString();
+  const candidates: CrawledItemCandidate[] = [];
+
+  for (const entry of list) {
+    if (candidates.length >= maxItems) break;
+    if (!entry || typeof entry !== "object") continue;
+    const item = entry as Record<string, unknown>;
+    if (item.closed === true) continue;
+
+    const title = stripHtmlTags(
+      String(item.title ?? item.header ?? item.alertText ?? item.message ?? item.text ?? "")
+    ).trim();
+    if (!title) continue;
+
+    const description = stripHtmlTags(
+      String(item.description ?? item.body ?? item.details ?? "")
+    ).trim();
+    const id = String(item.alertId ?? item.id ?? "").trim();
+    const link =
+      resolveUrl(String(item.url ?? item.link ?? ""), "https://www.translink.ca/alerts") ??
+      `https://www.translink.ca/alerts#banner-${encodeURIComponent(id || title.slice(0, 32))}`;
+    const publishedAt =
+      parseDateSafe(String(item.startTime ?? item.updatedAt ?? item.createdAt ?? "")) ?? nowIso;
+
+    candidates.push({
+      externalId: id ? `translink-banner:${id}` : null,
+      title: `[TransLink 公告] ${title}`.slice(0, 260),
+      summary: description.slice(0, 600),
+      url: link,
+      affiliateUrl: null,
+      imageUrl: null,
+      author: "TransLink",
+      priceText: "重要公告",
+      publishedAt,
+      metadata: { parser: "translink_banner", bannerId: id || null },
+    });
+  }
+
+  return candidates;
+}
+
+export function parseEventbriteJsonLd(
+  html: string,
+  baseUrl: string,
+  maxItems = 20
+): CrawledItemCandidate[] {
+  const candidates: CrawledItemCandidate[] = [];
+  const seenUrls = new Set<string>();
+  const nowIso = new Date().toISOString();
+
+  const ldMatches = html.matchAll(
+    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
+  );
+
+  for (const m of ldMatches) {
+    if (candidates.length >= maxItems) break;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(m[1].trim());
+    } catch {
+      continue;
+    }
+
+    const queue: unknown[] = Array.isArray(parsed) ? [...parsed] : [parsed];
+    while (queue.length > 0 && candidates.length < maxItems) {
+      const node = queue.shift();
+      if (!node || typeof node !== "object") continue;
+      const obj = node as Record<string, unknown>;
+
+      if (Array.isArray(obj.itemListElement)) {
+        for (const el of obj.itemListElement) {
+          if (el && typeof el === "object" && (el as Record<string, unknown>).item) {
+            queue.push((el as Record<string, unknown>).item);
+          } else {
+            queue.push(el);
+          }
+        }
+        continue;
+      }
+
+      if (String(obj["@type"] ?? "").toLowerCase().includes("event")) {
+        const title = stripHtmlTags(String(obj.name ?? "")).trim();
+        const url = resolveUrl(String(obj.url ?? ""), baseUrl);
+        if (!title || !url || seenUrls.has(url)) continue;
+        seenUrls.add(url);
+
+        const startDate = String(obj.startDate ?? "").trim();
+        const endDate = String(obj.endDate ?? "").trim();
+        const desc = stripHtmlTags(String(obj.description ?? "")).trim();
+        const loc = obj.location as Record<string, unknown> | undefined;
+        const venue = String(loc?.name ?? "").trim();
+
+        let imageUrl: string | null = null;
+        if (typeof obj.image === "string") {
+          imageUrl = obj.image;
+        } else if (Array.isArray(obj.image) && typeof obj.image[0] === "string") {
+          imageUrl = obj.image[0];
+        } else if (obj.image && typeof obj.image === "object") {
+          imageUrl = String((obj.image as Record<string, unknown>).url ?? "") || null;
+        }
+
+        const summaryParts: string[] = [];
+        if (startDate) {
+          summaryParts.push(
+            `活動日期：${startDate}${endDate && endDate !== startDate ? ` – ${endDate}` : ""}`
+          );
+        }
+        if (venue) summaryParts.push(`地點：${venue}`);
+        if (desc) summaryParts.push(desc);
+
+        candidates.push({
+          externalId: null,
+          title: title.slice(0, 260),
+          summary: summaryParts.join("\n").slice(0, 600),
+          url,
+          affiliateUrl: null,
+          imageUrl,
+          author: "Eventbrite",
+          priceText: startDate ? `📅 ${startDate.slice(0, 10)}` : null,
+          publishedAt: nowIso,
+          metadata: {
+            parser: "eventbrite_jsonld",
+            isUpcomingEvent: true,
+            startDate,
+            endDate,
+            venue,
+          },
+        });
+      }
+    }
+  }
+
+  return candidates;
+}
+
+function prettifyEventSlug(slug: string): string {
+  return slug
+    .replace(/-\d{8,}$/, "")
+    .replace(/-/g, " ")
+    .replace(/\btm\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function parseDestinationVancouverEvents(
+  html: string,
+  baseUrl: string,
+  maxItems = 20
+): CrawledItemCandidate[] {
+  const candidates: CrawledItemCandidate[] = [];
+  const seenUrls = new Set<string>();
+  const nowIso = new Date().toISOString();
+  const excludedSlugs = new Set([
+    "events-calendar",
+    "annual-events",
+    "sporting-events",
+    "legacy-events",
+  ]);
+
+  // 1. Extract rich event links embedded in Next.js RSC Sanity payloads (href + surrounding text)
+  const rscUrlRegex =
+    /https:\/\/www\.destinationvancouver\.com\/events\/([A-Za-z0-9][A-Za-z0-9_-]{4,})/g;
+  let m: RegExpExecArray | null;
+  while ((m = rscUrlRegex.exec(html)) !== null && candidates.length < maxItems) {
+    const url = m[0];
+    const slug = m[1];
+    if (excludedSlugs.has(slug.toLowerCase()) || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+
+    // Look backward up to 600 chars for Sanity text block describing this event
+    const windowBefore = html.slice(Math.max(0, m.index - 650), m.index);
+    const textChunks = [...windowBefore.matchAll(/\\"text\\":\\"([^\\"]{8,220})\\"/g)].map((t) =>
+      t[1].replace(/\\u0026/g, "&").replace(/\\n/g, " ").trim()
+    );
+    const summary = textChunks.slice(-3).join(" ").trim().slice(0, 600);
+    const title = prettifyEventSlug(slug);
+    if (!title || title.length < 4) continue;
+
+    candidates.push({
+      externalId: `dv-event:${slug}`,
+      title: title.slice(0, 260),
+      summary,
+      url,
+      affiliateUrl: null,
+      imageUrl: null,
+      author: "Destination Vancouver",
+      priceText: null,
+      publishedAt: nowIso,
+      metadata: { parser: "destination_vancouver", isUpcomingEvent: true },
+    });
+  }
+
+  // 2. Fallback to standard anchor links if RSC didn't yield enough
+  if (candidates.length < maxItems) {
+    const anchorRegex = /<a\b[^>]*href=["'](\/events\/([A-Za-z0-9_-]{6,}))["'][^>]*>([\s\S]*?)<\/a>/gi;
+    while ((m = anchorRegex.exec(html)) !== null && candidates.length < maxItems) {
+      const slug = m[2];
+      if (excludedSlugs.has(slug.toLowerCase())) continue;
+      const url = resolveUrl(m[1], baseUrl);
+      if (!url || seenUrls.has(url)) continue;
+      seenUrls.add(url);
+
+      const text = stripHtmlTags(m[3]).trim() || prettifyEventSlug(slug);
+      if (text.length < 4) continue;
+
+      candidates.push({
+        externalId: `dv-event:${slug}`,
+        title: text.slice(0, 260),
+        summary: "",
+        url,
+        affiliateUrl: null,
+        imageUrl: null,
+        author: "Destination Vancouver",
+        priceText: null,
+        publishedAt: nowIso,
+        metadata: { parser: "destination_vancouver", isUpcomingEvent: true },
+      });
+    }
+  }
+
+  return candidates;
+}
+
+export function parseFlippFlyersJson(
+  jsonText: string,
+  maxItems = 20,
+  todayVancouverDate?: string
+): CrawledItemCandidate[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+
+  const flyers =
+    parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).flyers)
+      ? ((parsed as Record<string, unknown>).flyers as Array<Record<string, unknown>>)
+      : [];
+
+  const targetDate = todayVancouverDate || getVancouverDateString();
+  const nowIso = new Date().toISOString();
+  const candidates: CrawledItemCandidate[] = [];
+
+  for (const flyer of flyers) {
+    if (candidates.length >= maxItems) break;
+    const id = flyer.id;
+    const validFrom = String(flyer.valid_from ?? "").slice(0, 10);
+    const validTo = String(flyer.valid_to ?? "").slice(0, 10);
+    if (!id || validFrom !== targetDate) continue;
+
+    const merchant = String(flyer.merchant ?? "商店").trim();
+    const flyerName = String(flyer.name ?? "優惠傳單").trim();
+    const categories = Array.isArray(flyer.categories)
+      ? flyer.categories.map((c) => String(c)).filter((c) => c && c !== "All Flyers")
+      : [];
+    const period = validTo ? `${validFrom} 至 ${validTo}` : validFrom;
+
+    // Note: Flipp renders full flyers as tiled canvas (up to 22000px wide); only cover thumbnails exist as single JPEGs
+    const imageUrl =
+      String(flyer.mobile_thumbnail_url ?? flyer.premium_thumbnail_url ?? flyer.thumbnail_url ?? "").trim() ||
+      null;
+
+    candidates.push({
+      externalId: `flipp-flyer:${id}`,
+      title: `${merchant} ${flyerName} (${period})`.slice(0, 260),
+      summary: [
+        `商店名稱：${merchant}`,
+        `優惠期：${period}`,
+        categories.length > 0 ? `分類：${categories.join("、")}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+      url: `https://flipp.com/en-ca/vancouver-bc/flyer/${encodeURIComponent(String(id))}`,
+      affiliateUrl: null,
+      imageUrl,
+      author: merchant,
+      priceText: `優惠期：${period}`,
+      publishedAt: nowIso,
+      metadata: {
+        parser: "flipp_flyers",
+        isFlyer: true,
+        flyerId: id,
+        merchant,
+        validFrom,
+        validTo,
+      },
+    });
+  }
+
+  return candidates;
+}
+
+function defaultTntWeeklyPeriod(now: Date): string {
+  const startStr = getVancouverDateString(now);
+  const [y, m, d] = startStr.split("-").map(Number);
+  const endDate = new Date(Date.UTC(y, m - 1, d + 6, 12, 0, 0));
+  return `${startStr} 至 ${endDate.toISOString().slice(0, 10)}`;
+}
+
+/**
+ * Adaptive parser for T&T Supermarket V3 eFlyer API:
+ * https://www.tntsupermarket.com/rest/V3/xmapi/get-store-eflyers?postcode=V6P&default=1
+ * Extracts every flyer `image_url` along with store name & validity period.
+ */
+export function parseTntEflyersJson(
+  jsonText: string,
+  maxItems = 15,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+
+  const nowIso = now.toISOString();
+  const fallbackPeriod = defaultTntWeeklyPeriod(now);
+  const seenImages = new Set<string>();
+  const candidates: CrawledItemCandidate[] = [];
+
+  interface ContextInfo {
+    storeName: string;
+    validFrom: string;
+    validTo: string;
+    flyerTitle: string;
+  }
+
+  function extractContext(obj: Record<string, unknown>, parent: ContextInfo): ContextInfo {
+    const storeName = String(
+      obj.store_name ?? obj.storeName ?? obj.branch_name ?? obj.merchant ?? parent.storeName
+    ).trim();
+    const validFrom = String(
+      obj.valid_from ??
+        obj.start_date ??
+        obj.start_time ??
+        obj.from_date ??
+        obj.effective_date ??
+        parent.validFrom
+    )
+      .trim()
+      .slice(0, 10);
+    const validTo = String(
+      obj.valid_to ??
+        obj.end_date ??
+        obj.end_time ??
+        obj.to_date ??
+        obj.expiry_date ??
+        obj.expire_date ??
+        parent.validTo
+    )
+      .trim()
+      .slice(0, 10);
+    const flyerTitle = String(obj.title ?? obj.flyer_name ?? obj.name ?? parent.flyerTitle).trim();
+    return {
+      storeName: storeName || "T&T 大統華超級市場",
+      validFrom,
+      validTo,
+      flyerTitle,
+    };
+  }
+
+  function walk(node: unknown, ctx: ContextInfo) {
+    if (candidates.length >= maxItems || !node) return;
+    if (Array.isArray(node)) {
+      for (const el of node) {
+        if (candidates.length >= maxItems) break;
+        walk(el, ctx);
+      }
+      return;
+    }
+    if (typeof node !== "object") return;
+
+    const obj = node as Record<string, unknown>;
+    const nextCtx = extractContext(obj, ctx);
+
+    const rawImg = String(
+      obj.image_url ?? obj.imageUrl ?? obj.flyer_image ?? obj.img_url ?? ""
+    ).trim();
+
+    if (rawImg && /\.(?:jpg|jpeg|png|webp)(?:\?|$)/i.test(rawImg)) {
+      const resolvedImg = resolveUrl(rawImg, "https://www.tntsupermarket.com/");
+      if (resolvedImg && !seenImages.has(resolvedImg)) {
+        seenImages.add(resolvedImg);
+        const pageNum = candidates.length + 1;
+        const period =
+          nextCtx.validFrom && nextCtx.validTo
+            ? `${nextCtx.validFrom} 至 ${nextCtx.validTo}`
+            : nextCtx.validFrom || fallbackPeriod;
+
+        const baseLabel = nextCtx.flyerTitle || `${nextCtx.storeName} 每週特價傳單`;
+        const title = `${baseLabel} (第 ${pageNum} 頁 · ${period})`;
+        const imgFileKey = resolvedImg.split("/").pop()?.replace(/[^a-zA-Z0-9._-]/g, "") || `p${pageNum}`;
+
+        candidates.push({
+          externalId: `tnt-eflyer:${imgFileKey}`,
+          title: title.slice(0, 260),
+          summary: [
+            `商店名稱：${nextCtx.storeName}`,
+            `優惠期：${period}`,
+            nextCtx.flyerTitle ? `主題：${nextCtx.flyerTitle}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          url: `https://www.tntsupermarket.com/cht/#eflyer-${encodeURIComponent(imgFileKey)}`,
+          affiliateUrl: null,
+          imageUrl: resolvedImg,
+          author: nextCtx.storeName,
+          priceText: `優惠期：${period}`,
+          publishedAt: nowIso,
+          metadata: {
+            parser: "tnt_eflyer",
+            isFlyer: true,
+            storeName: nextCtx.storeName,
+            period,
+            page: pageNum,
+          },
+        });
+      }
+    }
+
+    for (const val of Object.values(obj)) {
+      if (val && typeof val === "object") {
+        walk(val, nextCtx);
+      }
+    }
+  }
+
+  walk(parsed, {
+    storeName: "T&T 大統華超級市場",
+    validFrom: "",
+    validTo: "",
+    flyerTitle: "",
+  });
+
+  return candidates;
+}
+
 export function parseHtmlListings(
   html: string,
   baseUrl: string,
@@ -198,7 +840,6 @@ export function parseHtmlListings(
     }
   }
 
-  // Site-specific smart heuristics + generic anchor extractor
   const anchorRegex = /<a\b([^>]*?)href=["']([^"'#][^"']*)["']([^>]*)>([\s\S]*?)<\/a>/gi;
   let match: RegExpExecArray | null;
 
@@ -221,27 +862,28 @@ export function parseHtmlListings(
     if (customLinkRegex) {
       matched = customLinkRegex.test(url);
     } else if (lowerUrl.includes("forums.redflagdeals.com")) {
-      // RedFlagDeals hot deals thread links
       matched =
         /topictitle|topic_title|thread_title/i.test(attrs) ||
         /forums\.redflagdeals\.com\/[a-z0-9-]+-\d{6,}\/?$/i.test(url);
     } else if (lowerUrl.includes("vancouver.ca")) {
-      // City of Vancouver news releases
       matched =
         /vancouver\.ca\/news-calendar\/(?!news\.aspx|default\.aspx)[a-z0-9-]+\.aspx/i.test(url) ||
         /vancouver\.ca\/news-calendar\/\d{4}\//i.test(url);
     } else if (lowerUrl.includes("translink.ca")) {
-      matched = /translink\.ca\/news\/20\d\d\//i.test(url) || /buzzer\.translink\.ca\/20\d\d\//i.test(url);
+      matched =
+        /translink\.ca\/news\/20\d\d\//i.test(url) ||
+        /buzzer\.translink\.ca\/20\d\d\//i.test(url);
     } else {
-      // Generic article link heuristic: meaningful path depth + title length
       try {
         const parsed = new URL(url);
         const baseHost = new URL(baseUrl).hostname;
-        const isSameDomain = parsed.hostname === baseHost || parsed.hostname.endsWith(`.${baseHost}`);
+        const isSameDomain =
+          parsed.hostname === baseHost || parsed.hostname.endsWith(`.${baseHost}`);
         const segments = parsed.pathname.split("/").filter(Boolean);
-        const isBoilerplate = /^(login|signup|register|privacy|terms|contact|about|tag|category|author|page)$/i.test(
-          segments[0] ?? ""
-        );
+        const isBoilerplate =
+          /^(login|signup|register|privacy|terms|contact|about|tag|category|author|page)$/i.test(
+            segments[0] ?? ""
+          );
         matched = isSameDomain && segments.length >= 2 && !isBoilerplate && text.length >= 16;
       } catch {
         matched = false;
@@ -271,34 +913,64 @@ export function parseHtmlListings(
 async function fetchUrlCandidates(
   url: string,
   type: "rss" | "html",
-  config: SourceConfig
+  config: SourceConfig,
+  cutoffIso?: string
 ): Promise<CrawledItemCandidate[]> {
+  const parser = config.parser;
+  const isJsonParser =
+    parser === "translink_alerts" ||
+    parser === "translink_banner" ||
+    parser === "flipp_flyers" ||
+    parser === "tnt_eflyer";
+  const isLargeHtmlParser =
+    parser === "eventbrite_jsonld" || parser === "destination_vancouver";
+
   const response = await fetch(url, {
     headers: {
       "User-Agent": USER_AGENT,
-      Accept:
-        type === "rss"
+      Accept: isJsonParser
+        ? "application/json, text/plain, */*"
+        : type === "rss"
           ? "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
           : "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
       "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
     },
     redirect: "follow",
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(14_000),
   });
 
   if (!response.ok) {
     if (response.status === 403) {
       throw new Error(
-        `HTTP 403 Forbidden（目標網站啟用防爬蟲防火牆 WAF 阻擋自動化抓取，建議改用其他開放 RSS 來源）`
+        `HTTP 403 Forbidden（目標網站啟用防爬蟲防火牆 WAF 阻擋自動化抓取）`
       );
     }
     throw new Error(`HTTP ${response.status} ${response.statusText || ""}`.trim());
   }
 
-  const bodyText = await readBoundedText(response);
-  const maxItems = Math.max(1, Math.min(30, Number(config.maxItems ?? 15)));
+  const maxBytes = isLargeHtmlParser ? LARGE_HTML_MAX_RESPONSE_BYTES : DEFAULT_MAX_RESPONSE_BYTES;
+  const bodyText = await readBoundedText(response, maxBytes);
+  const maxItems = Math.max(1, Math.min(30, Number(config.maxItems ?? 20)));
 
-  // Auto-detect XML feed even if user marked it html, or parse HTML
+  if (parser === "translink_alerts") {
+    return parseTranslinkAlertsJson(bodyText, maxItems, cutoffIso);
+  }
+  if (parser === "translink_banner") {
+    return parseTranslinkBannerJson(bodyText, maxItems);
+  }
+  if (parser === "eventbrite_jsonld") {
+    return parseEventbriteJsonLd(bodyText, url, maxItems);
+  }
+  if (parser === "destination_vancouver") {
+    return parseDestinationVancouverEvents(bodyText, url, maxItems);
+  }
+  if (parser === "flipp_flyers") {
+    return parseFlippFlyersJson(bodyText, maxItems);
+  }
+  if (parser === "tnt_eflyer") {
+    return parseTntEflyersJson(bodyText, maxItems);
+  }
+
   const looksLikeFeed =
     type === "rss" || /<(?:rss|feed|rdf:RDF)\b/i.test(bodyText.slice(0, 1000));
 
@@ -330,7 +1002,12 @@ export async function testSourceFetch(
   try {
     if (params.type === "amazon") {
       const items = await fetchAmazonDeals(db, env, config);
-      return { ok: true, usedUrl: "https://creatorsapi.amazon/catalog/v1/searchItems", count: items.length, sample: items.slice(0, 5) };
+      return {
+        ok: true,
+        usedUrl: "https://creatorsapi.amazon/catalog/v1/searchItems",
+        count: items.length,
+        sample: items.slice(0, 5),
+      };
     }
 
     try {
@@ -344,7 +1021,6 @@ export async function testSourceFetch(
       }
     }
 
-    // Try fallback URL
     const fallbackItems = await fetchUrlCandidates(params.fallbackUrl, "html", config);
     return {
       ok: true,
@@ -370,13 +1046,15 @@ export interface CrawlSourceResult {
   fetchedCount: number;
   insertedCount: number;
   skippedDuplicates: number;
+  skippedOutdated?: number;
   error?: string;
 }
 
 export async function crawlSingleSource(
   db: D1Database,
   env: WorkerEnv,
-  source: DataSource
+  source: DataSource,
+  options?: { manual?: boolean }
 ): Promise<CrawlSourceResult> {
   let config: SourceConfig = {};
   try {
@@ -391,24 +1069,82 @@ export async function crawlSingleSource(
     now.getTime() + source.frequency_minutes * 60 * 1000
   ).toISOString();
 
+  // Friday-only schedule guard (e.g., T&T weekly eFlyers on Vancouver Friday)
+  if (config.fridayOnly && !options?.manual && getVancouverWeekday(now) !== "Fri") {
+    const checkAgainIso = new Date(now.getTime() + 6 * 60 * 60 * 1000).toISOString();
+    await db
+      .prepare(
+        `UPDATE data_sources
+         SET next_fetch_at = ?, last_status = 'ok', last_error = NULL, updated_at = ?
+         WHERE id = ?`
+      )
+      .bind(checkAgainIso, nowIso, source.id)
+      .run();
+    return {
+      sourceId: source.id,
+      sourceName: source.name,
+      ok: true,
+      fetchedCount: 0,
+      insertedCount: 0,
+      skippedDuplicates: 0,
+      skippedOutdated: 0,
+    };
+  }
+
   try {
+    const settings = await getAllSettings(db, env);
+    const retentionCutoffIso = getVancouverRetentionCutoffIso(settings.feed_retention_days, now);
+    const retentionCutoffMs = Date.parse(retentionCutoffIso);
+
     let candidates: CrawledItemCandidate[] = [];
 
     if (source.type === "amazon") {
       candidates = await fetchAmazonDeals(db, env, config);
     } else {
       try {
-        candidates = await fetchUrlCandidates(source.url, source.type, config);
+        candidates = await fetchUrlCandidates(
+          source.url,
+          source.type,
+          config,
+          retentionCutoffIso
+        );
       } catch (primaryErr) {
         if (source.fallback_url) {
-          candidates = await fetchUrlCandidates(source.fallback_url, "html", config);
+          candidates = await fetchUrlCandidates(
+            source.fallback_url,
+            "html",
+            config,
+            retentionCutoffIso
+          );
         } else {
           throw primaryErr;
         }
       }
       if (candidates.length === 0 && source.fallback_url) {
-        candidates = await fetchUrlCandidates(source.fallback_url, "html", config);
+        candidates = await fetchUrlCandidates(
+          source.fallback_url,
+          "html",
+          config,
+          retentionCutoffIso
+        );
       }
+    }
+
+    // Keep only items within the Vancouver date window (default: today only),
+    // while allowing upcoming events & today's flyers
+    let skippedOutdated = 0;
+    const freshCandidates: CrawledItemCandidate[] = [];
+    for (const candidate of candidates) {
+      const isUpcoming = Boolean(candidate.metadata?.isUpcomingEvent);
+      const isFlyer = Boolean(candidate.metadata?.isFlyer);
+      if (!isUpcoming && !isFlyer && candidate.publishedAt) {
+        const pubMs = Date.parse(candidate.publishedAt);
+        if (Number.isFinite(pubMs) && pubMs < retentionCutoffMs) {
+          skippedOutdated++;
+          continue;
+        }
+      }
+      freshCandidates.push(candidate);
     }
 
     // Deduplicate within batch and compute SHA-256 keys
@@ -421,7 +1157,7 @@ export async function crawlSingleSource(
     const batchHashes = new Set<string>();
     const batchTitles = new Set<string>();
 
-    for (const candidate of candidates) {
+    for (const candidate of freshCandidates) {
       const keys = await computeDedupeKeys(
         candidate.url,
         candidate.title,
@@ -435,7 +1171,7 @@ export async function crawlSingleSource(
       prepared.push({ candidate, ...keys });
     }
 
-    // Check existing hashes + title fingerprints in D1 (including soft-deleted tombstones!)
+    // Check existing hashes + title fingerprints in D1 (including soft-deleted tombstones)
     const existingHashes = new Set<string>();
     const existingTitleFps = new Set<string>();
 
@@ -470,7 +1206,7 @@ export async function crawlSingleSource(
           id, source_id, channel_id, external_id, dedupe_hash, title_fingerprint,
           title, summary, url, affiliate_url, image_url, author, price_text,
           metadata_json, published_at, fetched_at, status, is_deleted
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0)`
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0)`
       );
 
       await db.batch(
@@ -478,7 +1214,6 @@ export async function crawlSingleSource(
           insertStmt.bind(
             `item_${crypto.randomUUID()}`,
             source.id,
-            source.channel_id,
             entry.candidate.externalId,
             entry.dedupeHash,
             entry.titleFingerprint,
@@ -512,19 +1247,19 @@ export async function crawlSingleSource(
       .bind(nowIso, nextFetchIso, toInsert.length, toInsert.length, nowIso, source.id)
       .run();
 
-    const skippedDuplicates = candidates.length - toInsert.length;
+    const skippedDuplicates = freshCandidates.length - toInsert.length;
 
     await writeLog(
       db,
       "success",
       "crawler",
-      `抓取「${source.name}」完成：新增 ${toInsert.length} 則（過濾重複 ${skippedDuplicates} 則）`,
+      `抓取「${source.name}」完成：新增 ${toInsert.length} 則（重複 ${skippedDuplicates}、過期略過 ${skippedOutdated}）`,
       {
         sourceId: source.id,
-        type: source.type,
         fetchedCount: candidates.length,
         insertedCount: toInsert.length,
         skippedDuplicates,
+        skippedOutdated,
       }
     );
 
@@ -535,6 +1270,7 @@ export async function crawlSingleSource(
       fetchedCount: candidates.length,
       insertedCount: toInsert.length,
       skippedDuplicates,
+      skippedOutdated,
     };
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
@@ -555,7 +1291,6 @@ export async function crawlSingleSource(
     await writeLog(db, "error", "crawler", `抓取「${source.name}」失敗：${errMessage}`, {
       sourceId: source.id,
       url: source.url,
-      type: source.type,
     });
 
     return {
@@ -571,13 +1306,41 @@ export async function crawlSingleSource(
 }
 
 /**
+ * Prunes expired feed items from D1 based on `feed_retention_days` (default 1 = today only)
+ * and cleans up old soft-deleted tombstones after a short buffer so the database stays lean.
+ */
+export async function pruneExpiredFeedItems(
+  db: D1Database,
+  retentionDays: number
+): Promise<{ deletedItems: number; deletedTombstones: number }> {
+  const safeDays = Math.max(1, Math.min(30, Math.floor(retentionDays)));
+  const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays);
+  const tombstoneBufferDays = Math.max(safeDays + 2, 7);
+  const tombstoneCutoffIso = getVancouverRetentionCutoffIso(tombstoneBufferDays);
+
+  const [activeRes, tombRes] = await db.batch([
+    db
+      .prepare(`DELETE FROM feed_items WHERE is_deleted = 0 AND fetched_at < ?`)
+      .bind(activeCutoffIso),
+    db
+      .prepare(`DELETE FROM feed_items WHERE is_deleted = 1 AND COALESCE(deleted_at, fetched_at) < ?`)
+      .bind(tombstoneCutoffIso),
+  ]);
+
+  return {
+    deletedItems: activeRes.meta.changes ?? 0,
+    deletedTombstones: tombRes.meta.changes ?? 0,
+  };
+}
+
+/**
  * Runs scheduled crawl for due sources only, strictly capped by `max_sources_per_cron`
  * to stay comfortably inside Cloudflare Workers Free Tier limits (50 subrequests & 10ms CPU).
  */
 export async function runScheduledCrawl(
   db: D1Database,
   env: WorkerEnv,
-  options?: { ignoreSchedule?: boolean; maxBatch?: number }
+  options?: { ignoreSchedule?: boolean; maxBatch?: number; manual?: boolean }
 ): Promise<{
   skipped: boolean;
   reason?: string;
@@ -589,7 +1352,7 @@ export async function runScheduledCrawl(
   }
 
   const maxBatch = Math.min(
-    10,
+    18,
     Math.max(1, options?.maxBatch ?? settings.max_sources_per_cron ?? 6)
   );
   const nowIso = new Date().toISOString();
@@ -613,7 +1376,7 @@ export async function runScheduledCrawl(
 
   const results: CrawlSourceResult[] = [];
   for (const source of dueSources) {
-    const res = await crawlSingleSource(db, env, source);
+    const res = await crawlSingleSource(db, env, source, { manual: options?.manual });
     results.push(res);
   }
 

@@ -4,10 +4,9 @@ import type {
   DataSource,
   FeedItem,
   Post,
-  PostStyle,
+  PostComposeDraft,
+  PostTone,
   QuotaEstimate,
-  SourceConfig,
-  SourceType,
   SystemLog,
   SystemStatus,
 } from "../shared/types";
@@ -90,22 +89,31 @@ export const api = {
   getFeed: (params: {
     channelId?: string;
     sourceId?: string;
-    status?: string;
     search?: string;
+    retentionDays?: number;
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params.channelId) qs.set("channelId", params.channelId);
     if (params.sourceId) qs.set("sourceId", params.sourceId);
-    if (params.status) qs.set("status", params.status);
     if (params.search) qs.set("search", params.search);
+    if (params.retentionDays) qs.set("retentionDays", String(params.retentionDays));
     if (params.limit) qs.set("limit", String(params.limit));
-    if (params.offset) qs.set("offset", String(params.offset));
-    return request<{ items: FeedItem[]; total: number; limit: number; offset: number }>(
-      `/api/feed?${qs.toString()}`
-    );
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return request<{
+      items: FeedItem[];
+      total: number;
+      limit: number;
+      offset: number;
+      retentionDays: number;
+    }>(`/api/feed?${qs.toString()}`);
   },
+  pruneFeed: () =>
+    request<{ ok: boolean; deletedItems: number; deletedTombstones: number; retentionDays: number }>(
+      "/api/feed/prune",
+      { method: "POST" }
+    ),
   updateFeedItem: (id: string, payload: { channel_id?: string | null; status?: string }) =>
     request<{ ok: boolean }>(`/api/feed/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -118,14 +126,13 @@ export const api = {
   generatePostFromFeed: (
     id: string,
     payload: {
-      styleId?: string;
       channelId?: string | null;
+      tone?: PostTone;
+      includeSourceUrl?: boolean;
       customInstruction?: string;
-      includeImage?: boolean;
-      initialStatus?: "draft" | "pending_approval";
     }
   ) =>
-    request<{ ok: boolean; post: Post; model: string }>(
+    request<{ ok: boolean; draft: PostComposeDraft; model: string; pastPostsUsed: number }>(
       `/api/feed/${encodeURIComponent(id)}/generate`,
       {
         method: "POST",
@@ -133,7 +140,7 @@ export const api = {
       }
     ),
 
-  // Sources (Tab 2)
+  // Sources (Tab 2 — system-managed)
   getSources: () =>
     request<{ sources: DataSource[]; crawlerEnabled: boolean; quota: QuotaEstimate }>("/api/sources"),
   toggleCrawler: (enabled: boolean) =>
@@ -144,35 +151,10 @@ export const api = {
         body: JSON.stringify({ enabled }),
       }
     ),
-  testSource: (payload: {
-    type: SourceType;
-    url: string;
-    fallback_url?: string | null;
-    config?: SourceConfig;
-  }) =>
-    request<{
-      ok: boolean;
-      usedUrl: string;
-      count: number;
-      sample: Array<{ title: string; url: string; priceText?: string | null }>;
-      error?: string;
-    }>("/api/sources/test", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  createSource: (payload: Record<string, unknown>) =>
-    request<{ ok: boolean; id: string; quota: QuotaEstimate }>("/api/sources", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  updateSource: (id: string, payload: Record<string, unknown>) =>
+  updateSource: (id: string, payload: { frequency_minutes?: number; enabled?: boolean }) =>
     request<{ ok: boolean; quota: QuotaEstimate }>(`/api/sources/${encodeURIComponent(id)}`, {
       method: "PUT",
       body: JSON.stringify(payload),
-    }),
-  deleteSource: (id: string) =>
-    request<{ ok: boolean; quota: QuotaEstimate }>(`/api/sources/${encodeURIComponent(id)}`, {
-      method: "DELETE",
     }),
   crawlSource: (id: string) =>
     request<{
@@ -183,6 +165,7 @@ export const api = {
         fetchedCount: number;
         insertedCount: number;
         skippedDuplicates: number;
+        skippedOutdated?: number;
         error?: string;
       };
     }>(`/api/sources/${encodeURIComponent(id)}/crawl`, { method: "POST" }),
@@ -200,40 +183,30 @@ export const api = {
       }>;
     }>("/api/sources/crawl-all", { method: "POST" }),
 
-  // Posts & Analytics (Tab 3)
-  getPosts: (params: { status?: string; channelId?: string; search?: string }) => {
+  // Posts & Analytics (Tab 3 — Published Threads Account Posts)
+  getPosts: (params: { channelId?: string; search?: string; limit?: number; offset?: number }) => {
     const qs = new URLSearchParams();
-    if (params.status) qs.set("status", params.status);
     if (params.channelId) qs.set("channelId", params.channelId);
     if (params.search) qs.set("search", params.search);
-    return request<{ posts: Post[] }>(`/api/posts?${qs.toString()}`);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return request<{ posts: Post[]; total: number; limit: number; offset: number }>(
+      `/api/posts?${qs.toString()}`
+    );
   },
-  createPost: (payload: Record<string, unknown>) =>
-    request<{ ok: boolean; post: Post }>("/api/posts", {
+  publishDirectPost: (payload: {
+    content: string;
+    channel_id: string | null;
+    feed_item_id: string | null;
+    media_type: "TEXT" | "IMAGE";
+    image_url: string | null;
+    topic_tag: string;
+    source_url: string | null;
+    include_source_url: boolean;
+  }) =>
+    request<{ ok: boolean; post: Post }>("/api/posts/publish", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
-  updatePost: (id: string, payload: Record<string, unknown>) =>
-    request<{ ok: boolean; post: Post }>(`/api/posts/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
-  approvePost: (id: string, payload: { publishNow?: boolean; note?: string }) =>
-    request<{ ok: boolean; published?: boolean; post?: Post }>(
-      `/api/posts/${encodeURIComponent(id)}/approve`,
-      {
-        method: "POST",
-        body: JSON.stringify(payload),
-      }
-    ),
-  rejectPost: (id: string, note?: string) =>
-    request<{ ok: boolean }>(`/api/posts/${encodeURIComponent(id)}/reject`, {
-      method: "POST",
-      body: JSON.stringify({ note }),
-    }),
-  publishPost: (id: string) =>
-    request<{ ok: boolean; post: Post }>(`/api/posts/${encodeURIComponent(id)}/publish`, {
-      method: "POST",
     }),
   deletePost: (id: string, deleteFromThreads = false) =>
     request<{ ok: boolean; deletedRemote: boolean }>(
@@ -242,26 +215,15 @@ export const api = {
     ),
   getAnalytics: () => request<AnalyticsSummary>("/api/analytics"),
   syncAnalytics: () =>
-    request<{ ok: boolean; syncedPosts: number; accountSynced: boolean; errors: string[] }>(
-      "/api/analytics/sync",
-      { method: "POST" }
-    ),
+    request<{
+      ok: boolean;
+      importedPosts: number;
+      syncedPosts: number;
+      accountSynced: boolean;
+      errors: string[];
+    }>("/api/analytics/sync", { method: "POST" }),
 
-  // Styles & Channels (Tab 4)
-  getStyles: () => request<{ styles: PostStyle[] }>("/api/styles"),
-  createStyle: (payload: Partial<PostStyle>) =>
-    request<{ ok: boolean; id: string }>("/api/styles", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  updateStyle: (id: string, payload: Partial<PostStyle>) =>
-    request<{ ok: boolean }>(`/api/styles/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
-  deleteStyle: (id: string) =>
-    request<{ ok: boolean }>(`/api/styles/${encodeURIComponent(id)}`, { method: "DELETE" }),
-
+  // Channels (Tab 4)
   getChannels: () => request<{ channels: Channel[] }>("/api/channels"),
   createChannel: (payload: Partial<Channel>) =>
     request<{ ok: boolean; id: string }>("/api/channels", {
@@ -293,7 +255,7 @@ export const api = {
     if (params.from) qs.set("from", params.from);
     if (params.to) qs.set("to", params.to);
     if (params.limit) qs.set("limit", String(params.limit));
-    if (params.offset) qs.set("offset", String(params.offset));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
     return request<{
       logs: SystemLog[];
       total: number;

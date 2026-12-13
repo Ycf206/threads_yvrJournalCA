@@ -1,12 +1,19 @@
 import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
-import type { ThinkingLevel } from "../../shared/types";
+import type { EmojiLevel, PostTone, ThinkingLevel } from "../../shared/types";
 import type { WorkerEnv } from "../types";
 
 export interface SettingsMap {
   crawler_enabled: boolean;
   log_retention_days: number;
+  feed_retention_days: number;
   gemini_model: string;
   gemini_thinking_level: ThinkingLevel;
+  gemini_use_past_posts: boolean;
+  gemini_past_posts_limit: number;
+  gemini_default_tone: PostTone;
+  gemini_default_emoji: EmojiLevel;
+  gemini_default_max_length: number;
+  gemini_default_instruction: string;
   amazon_marketplace: string;
   amazon_credential_version: string;
   amazon_partner_tag: string;
@@ -29,9 +36,22 @@ const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
   "xhigh",
 ];
 
+const VALID_TONES: readonly PostTone[] = ["casual", "serious", "concise", "energetic"];
+const VALID_EMOJIS: readonly EmojiLevel[] = ["none", "light", "moderate", "high"];
+
 function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
   const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
   return VALID_THINKING_LEVELS.includes(lower) ? lower : fallback;
+}
+
+function parseTone(raw: string | undefined, fallback: PostTone): PostTone {
+  const lower = (raw ?? "").toLowerCase() as PostTone;
+  return VALID_TONES.includes(lower) ? lower : fallback;
+}
+
+function parseEmoji(raw: string | undefined, fallback: EmojiLevel): EmojiLevel {
+  const lower = (raw ?? "").toLowerCase() as EmojiLevel;
+  return VALID_EMOJIS.includes(lower) ? lower : fallback;
 }
 
 export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<SettingsMap> {
@@ -47,11 +67,24 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
     log_retention_days: Math.max(1, Math.min(365, Number(raw.get("log_retention_days") ?? "14") || 14)),
+    feed_retention_days: Math.max(1, Math.min(30, Number(raw.get("feed_retention_days") ?? "1") || 1)),
     gemini_model: raw.get("gemini_model") || env.GEMINI_DEFAULT_MODEL || "gemini-4-hydrogen",
     gemini_thinking_level: parseThinkingLevel(
       raw.get("gemini_thinking_level") || env.GEMINI_DEFAULT_THINKING_LEVEL,
       "low"
     ),
+    gemini_use_past_posts: (raw.get("gemini_use_past_posts") ?? "true") === "true",
+    gemini_past_posts_limit: Math.max(
+      3,
+      Math.min(20, Number(raw.get("gemini_past_posts_limit") ?? "10") || 10)
+    ),
+    gemini_default_tone: parseTone(raw.get("gemini_default_tone"), "casual"),
+    gemini_default_emoji: parseEmoji(raw.get("gemini_default_emoji"), "moderate"),
+    gemini_default_max_length: Math.max(
+      120,
+      Math.min(490, Number(raw.get("gemini_default_max_length") ?? "450") || 450)
+    ),
+    gemini_default_instruction: raw.get("gemini_default_instruction") ?? "",
     amazon_marketplace: raw.get("amazon_marketplace") || env.AMAZON_MARKETPLACE || "www.amazon.ca",
     amazon_credential_version: raw.get("amazon_credential_version") || env.AMAZON_CREDENTIAL_VERSION || "3.1",
     amazon_partner_tag: raw.get("amazon_partner_tag") || env.AMAZON_PARTNER_TAG || "",
@@ -123,7 +156,6 @@ export async function getEffectiveThreadsToken(
       const expiresMs = settings.threads_token_expires_at
         ? Date.parse(settings.threads_token_expires_at)
         : NaN;
-      // Use D1 token if not expired
       if (!Number.isFinite(expiresMs) || expiresMs > Date.now() + 60_000) {
         return {
           token: decrypted,

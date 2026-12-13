@@ -51,10 +51,10 @@ export function estimateFreeTierQuota(
   const dailyWorkerRequestsEst = dailyCronInvocations + dashboardRequests;
 
   // Subrequests per source:
-  // RSS/HTML: 1 primary fetch (+1 fallback worst-case) = ~2 subrequests
+  // RSS/HTML/API: typically 1 primary fetch (fallback only on failure)
   // Amazon Creators API: 1 OAuth token fetch (cached 1h) + 1 SearchItems call = ~2 subrequests
   const avgSubrequestsPerSource = (type: SourceType): number =>
-    type === "amazon" ? 2 : 2;
+    type === "amazon" ? 2 : 1.5;
 
   // Compute peak simultaneous sources due on the same 10-minute boundary (capped by batch guard)
   const rawPeakSources = enabledSources.length;

@@ -1,33 +1,46 @@
 import { useEffect, useState, useCallback } from "react";
 import {
+  Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
-  FileEdit,
   Loader2,
   RefreshCw,
   Search,
-  ShoppingBag,
   Sparkles,
   Trash2,
 } from "lucide-react";
-import type { Channel, DataSource, FeedItem, Post, PostStyle } from "../../shared/types";
+import {
+  FEED_RETENTION_OPTIONS,
+  POST_TONE_OPTIONS,
+  type Channel,
+  type DataSource,
+  type FeedItem,
+  type PostComposeDraft,
+  type PostTone,
+} from "../../shared/types";
 import { api } from "../api";
-import { formatRelativeTime, formatVancouverTime } from "../utils";
+import { formatVancouverTime } from "../utils";
+
+const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
 
 interface FeedTabProps {
   channels: Channel[];
-  styles: PostStyle[];
   sources: DataSource[];
-  onOpenPostEditor: (post: Post) => void;
+  defaultTone: PostTone;
+  retentionDays: number;
+  onOpenPostComposer: (draft: PostComposeDraft) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export function FeedTab({
   channels,
-  styles,
   sources,
-  onOpenPostEditor,
+  defaultTone,
+  retentionDays,
+  onOpenPostComposer,
   onDataMutated,
   notify,
 }: FeedTabProps) {
@@ -36,25 +49,25 @@ export function FeedTab({
   const [loading, setLoading] = useState(true);
   const [crawlingAll, setCrawlingAll] = useState(false);
 
-  // Filters
+  // Filters & Pagination
   const [channelId, setChannelId] = useState("");
   const [sourceId, setSourceId] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
   const [search, setSearch] = useState("");
+  const [selectedTone, setSelectedTone] = useState<PostTone>(defaultTone);
+  const [daysFilter, setDaysFilter] = useState<number>(retentionDays);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
 
-  // Quick Gemini generation defaults
-  const [selectedStyleId, setSelectedStyleId] = useState<string>(
-    styles.find((s) => s.is_default)?.id ?? styles[0]?.id ?? ""
-  );
-  const [includeImage, setIncludeImage] = useState(true);
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!selectedStyleId && styles.length > 0) {
-      setSelectedStyleId(styles.find((s) => s.is_default)?.id ?? styles[0].id);
-    }
-  }, [styles, selectedStyleId]);
+    setSelectedTone(defaultTone);
+  }, [defaultTone]);
+
+  useEffect(() => {
+    setDaysFilter(retentionDays);
+  }, [retentionDays]);
 
   const loadFeed = useCallback(async () => {
     setLoading(true);
@@ -62,9 +75,10 @@ export function FeedTab({
       const res = await api.getFeed({
         channelId: channelId || undefined,
         sourceId: sourceId || undefined,
-        status: statusFilter || undefined,
         search: search.trim() || undefined,
-        limit: 50,
+        retentionDays: daysFilter,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
       });
       setItems(res.items);
       setTotal(res.total);
@@ -73,7 +87,7 @@ export function FeedTab({
     } finally {
       setLoading(false);
     }
-  }, [channelId, sourceId, statusFilter, search, notify]);
+  }, [channelId, sourceId, search, daysFilter, page, pageSize, notify]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -82,14 +96,26 @@ export function FeedTab({
     return () => clearTimeout(timer);
   }, [loadFeed]);
 
+  async function handleRetentionChange(nextDays: number) {
+    setDaysFilter(nextDays);
+    setPage(1);
+    try {
+      await api.updateSettings({ feedRetentionDays: nextDays });
+      onDataMutated();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "更新保留天數失敗");
+    }
+  }
+
   async function handleCrawlNow() {
     setCrawlingAll(true);
     try {
       const res = await api.crawlAllSources();
       notify(
         "success",
-        `已完成手動抓取 ${res.crawledCount} 個啟用來源，新增 ${res.totalNewItems} 則不重複資訊！`
+        `已抓取 ${res.crawledCount} 個來源，新增 ${res.totalNewItems} 則資訊`
       );
+      setPage(1);
       await loadFeed();
       onDataMutated();
     } catch (err) {
@@ -102,39 +128,21 @@ export function FeedTab({
   async function handleGenerate(item: FeedItem) {
     setGeneratingId(item.id);
     try {
-      const targetChannelId = item.channel_id || channelId || null;
-      const ch = channels.find((c) => c.id === targetChannelId);
-      const effectiveStyleId = selectedStyleId || ch?.default_style_id || styles[0]?.id;
-
+      const targetChannelId = item.channel_id || channelId || channels[0]?.id || null;
       const res = await api.generatePostFromFeed(item.id, {
-        styleId: effectiveStyleId,
         channelId: targetChannelId,
-        includeImage,
-        initialStatus: "pending_approval",
+        tone: selectedTone,
+        includeSourceUrl: Boolean(item.affiliate_url),
       });
-
-      notify("success", `已由 Gemini (${res.model}) 生成帖文，請編輯與審批發佈`);
-      await loadFeed();
-      onDataMutated();
-      onOpenPostEditor(res.post);
+      notify(
+        "success",
+        `已由 Gemini 生成帖文${res.pastPostsUsed > 0 ? `（參考 ${res.pastPostsUsed} 篇過往帖文）` : ""}`
+      );
+      onOpenPostComposer(res.draft);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
     } finally {
       setGeneratingId(null);
-    }
-  }
-
-  async function handleOpenExistingDraft(postId: string) {
-    try {
-      const res = await api.getPosts({});
-      const found = res.posts.find((p) => p.id === postId);
-      if (found) {
-        onOpenPostEditor(found);
-      } else {
-        notify("info", "找不到對應草稿，請到「帖文管理」檢視");
-      }
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "讀取草稿失敗");
     }
   }
 
@@ -155,7 +163,6 @@ export function FeedTab({
             : it
         )
       );
-      notify("info", `已更新分台為「${ch?.name ?? "未分類"}」`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "更新分台失敗");
     }
@@ -167,7 +174,6 @@ export function FeedTab({
       await api.deleteFeedItem(item.id);
       setItems((prev) => prev.filter((it) => it.id !== item.id));
       setTotal((t) => Math.max(0, t - 1));
-      notify("info", "已從清單刪除（系統將保留防重複記錄，不會再次爬取）");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "刪除失敗");
     } finally {
@@ -175,298 +181,334 @@ export function FeedTab({
     }
   }
 
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const pageNumbers = getVisiblePageNumbers(page, totalPages);
+
   return (
-    <div className="space-y-5">
-      {/* Top Action & AI Generation Preset Bar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">即時資訊與優惠清單</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              共 {total} 則不重複資訊 · 選擇風格即可一鍵以 Gemini 生成 Threads 帖文並進入發佈審批
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5">
-              <Sparkles className="h-4 w-4 text-indigo-600 shrink-0" />
-              <span className="text-xs font-medium text-indigo-900">預設生成風格：</span>
-              <select
-                value={selectedStyleId}
-                onChange={(e) => setSelectedStyleId(e.target.value)}
-                className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 focus:outline-none"
-              >
-                {styles.map((st) => (
-                  <option key={st.id} value={st.id}>
-                    {st.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={includeImage}
-                onChange={(e) => setIncludeImage(e.target.checked)}
-                className="rounded border-slate-300 text-slate-900"
-              />
-              自動附帶封面圖
-            </label>
-
-            <button
-              type="button"
-              disabled={crawlingAll}
-              onClick={handleCrawlNow}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${crawlingAll ? "animate-spin" : ""}`} />
-              {crawlingAll ? "抓取中..." : "立即手動抓取"}
-            </button>
-          </div>
-        </div>
-
-        {/* Channel Pills */}
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            onClick={() => setChannelId("")}
-            className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-              channelId === ""
-                ? "bg-slate-900 text-white"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-            }`}
+    <div className="space-y-4">
+      {/* Compact Search & Filter Bar (Channel dropdown on left of search, retention days, tone, icon refresh) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Channel dropdown LEFT of Search */}
+          <select
+            aria-label="篩選分台"
+            value={channelId}
+            onChange={(e) => {
+              setChannelId(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
-            全部分台
-          </button>
-          {channels.map((ch) => (
-            <button
-              key={ch.id}
-              type="button"
-              onClick={() => setChannelId(channelId === ch.id ? "" : ch.id)}
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition ${
-                channelId === ch.id
-                  ? "text-white shadow-xs"
-                  : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-              }`}
-              style={channelId === ch.id ? { backgroundColor: ch.color } : undefined}
-            >
-              <span>{ch.icon}</span>
-              <span>{ch.name}</span>
-            </button>
-          ))}
-        </div>
+            <option value="">全部分台</option>
+            {channels.map((ch) => (
+              <option key={ch.id} value={ch.id}>
+                {ch.name}
+              </option>
+            ))}
+          </select>
 
-        {/* Search & Secondary Filters */}
-        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-          <div className="relative sm:col-span-6">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          {/* Search Input */}
+          <div className="relative min-w-[180px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜尋標題、摘要或優惠關鍵字..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="搜尋標題、摘要或優惠..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
+
+          {/* Source Filter */}
           <select
+            aria-label="篩選資料來源"
             value={sourceId}
-            onChange={(e) => setSourceId(e.target.value)}
-            className="sm:col-span-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            onChange={(e) => {
+              setSourceId(e.target.value);
+              setPage(1);
+            }}
+            className="max-w-[180px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
-            <option value="">全部資料來源</option>
+            <option value="">全部來源</option>
             {sources.map((src) => (
               <option key={src.id} value={src.id}>
                 {src.name}
               </option>
             ))}
           </select>
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="sm:col-span-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+
+          {/* Retention Days Selector (Default: Today Only) */}
+          <div
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+            title="顯示及保留天數（依溫哥華當日計算）"
           >
-            <option value="">全部狀態</option>
-            <option value="new">🆕 新資訊（未生成）</option>
-            <option value="drafted">✏️ 已生成草稿/待審批</option>
-            <option value="published">✅ 已發佈至 Threads</option>
-          </select>
+            <Calendar className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+            <select
+              aria-label="保留天數"
+              value={daysFilter}
+              onChange={(e) => void handleRetentionChange(Number(e.target.value))}
+              className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+            >
+              {FEED_RETENTION_OPTIONS.map((opt) => (
+                <option key={opt.days} value={opt.days}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Tone Selector for Gemini Generation */}
+          <div
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5"
+            title="Gemini 生成語氣"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+            <select
+              aria-label="生成語氣"
+              value={selectedTone}
+              onChange={(e) => setSelectedTone(e.target.value as PostTone)}
+              className="bg-transparent text-xs font-medium text-indigo-900 focus:outline-none"
+            >
+              {POST_TONE_OPTIONS.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Manual Crawl Icon Button */}
+          <button
+            type="button"
+            disabled={crawlingAll}
+            onClick={handleCrawlNow}
+            title="立即手動抓取"
+            aria-label="立即手動抓取"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+          </button>
         </div>
       </div>
 
       {/* Feed List */}
       {loading ? (
-        <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-16 text-sm text-slate-500">
-          <Loader2 className="mr-2 h-5 w-5 animate-spin text-slate-400" />
-          載入最新爬取資訊中...
+        <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-14 text-xs text-slate-500">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
+          載入中...
         </div>
       ) : items.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center">
-          <p className="text-sm font-medium text-slate-700">目前沒有符合條件的資訊項目</p>
-          <p className="mt-1 text-xs text-slate-500">
-            點擊上方「立即手動抓取」從已啟用的新聞/優惠來源取得最新資訊，或於「資料來源」分頁新增來源。
-          </p>
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
+          <p className="text-sm font-medium text-slate-700">目前沒有符合條件的資訊</p>
           <button
             type="button"
             onClick={handleCrawlNow}
             disabled={crawlingAll}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            title="立即手動抓取"
+            className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${crawlingAll ? "animate-spin" : ""}`} />
-            立即抓取資料來源
+            立即抓取
           </button>
         </div>
       ) : (
-        <div className="divide-y divide-slate-200 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
-          {items.map((item) => {
-            const isGenerating = generatingId === item.id;
-            const isDeleting = deletingId === item.id;
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+          <div className="divide-y divide-slate-100">
+            {items.map((item) => {
+              const isGenerating = generatingId === item.id;
+              const isDeleting = deletingId === item.id;
 
-            return (
-              <article
-                key={item.id}
-                className="flex flex-col gap-4 p-4 transition hover:bg-slate-50/70 sm:flex-row sm:items-start"
-              >
-                {/* Thumbnail if available */}
-                {item.image_url && (
-                  <div className="h-24 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-24 sm:w-32">
-                    <img
-                      src={item.image_url}
-                      alt=""
-                      loading="lazy"
-                      className="h-full w-full object-cover"
-                      onError={(e) => {
-                        (e.currentTarget.parentElement as HTMLElement).style.display = "none";
-                      }}
-                    />
-                  </div>
-                )}
-
-                {/* Content */}
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
-                      {item.source_name ?? "未知來源"}
-                    </span>
-                    {item.source_type === "amazon" && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 font-semibold text-amber-800">
-                        <ShoppingBag className="h-3 w-3" /> Amazon Associate
-                      </span>
-                    )}
-                    {item.status === "published" ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">
-                        <CheckCircle2 className="h-3 w-3" /> 已發佈
-                      </span>
-                    ) : item.status === "drafted" ? (
-                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
-                        已生成 ({item.post_count ?? 1})
-                      </span>
-                    ) : (
-                      <span className="rounded-md bg-sky-50 px-2 py-0.5 font-medium text-sky-700">
-                        新資訊
-                      </span>
-                    )}
-                    <span
-                      className="ml-auto text-slate-400"
-                      title={formatVancouverTime(item.published_at || item.fetched_at)}
-                    >
-                      {formatRelativeTime(item.published_at || item.fetched_at)}
-                    </span>
-                  </div>
-
-                  <h3 className="text-sm font-semibold leading-snug text-slate-900">
-                    <a
-                      href={item.affiliate_url || item.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="hover:text-indigo-700 hover:underline inline-flex items-start gap-1"
-                    >
-                      <span>{item.title}</span>
-                      <ExternalLink className="h-3.5 w-3.5 mt-0.5 shrink-0 text-slate-400" />
-                    </a>
-                  </h3>
-
-                  {item.price_text && (
-                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-orange-50 border border-orange-200 px-2.5 py-1 text-xs font-semibold text-orange-800">
-                      🏷️ {item.price_text}
-                      {item.affiliate_url && (
-                        <span className="font-normal text-orange-600">· 已附聯盟付款連結</span>
-                      )}
+              return (
+                <article
+                  key={item.id}
+                  className="flex flex-col gap-3 p-3.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-start"
+                >
+                  {item.image_url && (
+                    <div className="h-20 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-20 sm:w-28">
+                      <img
+                        src={item.image_url}
+                        alt=""
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                        onError={(e) => {
+                          (e.currentTarget.parentElement as HTMLElement).style.display = "none";
+                        }}
+                      />
                     </div>
                   )}
 
-                  {item.summary && (
-                    <p className="line-clamp-2 text-xs leading-relaxed text-slate-600">
-                      {item.summary}
-                    </p>
-                  )}
-
-                  {/* Controls row */}
-                  <div className="flex flex-wrap items-center gap-2 pt-1.5">
-                    {/* Quick channel switcher */}
-                    <select
-                      aria-label="選擇分台"
-                      value={item.channel_id ?? ""}
-                      onChange={(e) => handleChangeChannel(item, e.target.value)}
-                      className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 hover:border-slate-300 focus:outline-none"
-                    >
-                      <option value="">未指定分台</option>
-                      {channels.map((ch) => (
-                        <option key={ch.id} value={ch.id}>
-                          {ch.icon} {ch.name}
-                        </option>
-                      ))}
-                    </select>
-
-                    {/* One-click Gemini generate */}
-                    <button
-                      type="button"
-                      disabled={isGenerating}
-                      onClick={() => handleGenerate(item)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
-                    >
-                      {isGenerating ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                        {item.source_name ?? "未知來源"}
+                      </span>
+                      {item.status === "published" && (
+                        <span className="inline-flex items-center gap-0.5 rounded-md bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700">
+                          <CheckCircle2 className="h-3 w-3" /> 已發佈
+                        </span>
                       )}
-                      {isGenerating ? "Gemini 生成中..." : "一鍵 Gemini 生成帖文"}
-                    </button>
+                      {item.price_text && (
+                        <span className="rounded-md bg-orange-50 px-2 py-0.5 font-medium text-orange-700">
+                          {item.price_text}
+                        </span>
+                      )}
+                      <span className="ml-auto font-mono text-[11px] text-slate-400">
+                        {formatVancouverTime(item.published_at || item.fetched_at)}
+                      </span>
+                    </div>
 
-                    {/* Jump to pending/draft editor if exists */}
-                    {item.pending_post_id && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenExistingDraft(item.pending_post_id!)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                    <h3 className="text-sm font-semibold leading-snug text-slate-900">
+                      <a
+                        href={item.affiliate_url || item.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-start gap-1 hover:text-indigo-700 hover:underline"
                       >
-                        <FileEdit className="h-3.5 w-3.5" />
-                        編輯 / 審批草稿
-                      </button>
+                        <span>{item.title}</span>
+                        <ExternalLink className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      </a>
+                    </h3>
+
+                    {item.summary && (
+                      <p className="line-clamp-2 text-xs leading-relaxed text-slate-600">
+                        {item.summary}
+                      </p>
                     )}
 
-                    {/* Delete button */}
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => handleDeleteItem(item)}
-                      title="從清單刪除（保留防重複指紋）"
-                      className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
-                    >
-                      {isDeleting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                      刪除
-                    </button>
+                    <div className="flex items-center gap-2 pt-1">
+                      <select
+                        aria-label="指定分台"
+                        value={item.channel_id ?? ""}
+                        onChange={(e) => void handleChangeChannel(item, e.target.value)}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:border-slate-300 focus:outline-none"
+                      >
+                        <option value="">分台</option>
+                        {channels.map((ch) => (
+                          <option key={ch.id} value={ch.id}>
+                            {ch.name}
+                          </option>
+                        ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={isGenerating}
+                        onClick={() => void handleGenerate(item)}
+                        title="以 Gemini 生成 Threads 帖文"
+                        className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 py-1 text-xs font-semibold text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                      >
+                        {isGenerating ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-3.5 w-3.5" />
+                        )}
+                        {isGenerating ? "生成中" : "生成帖文"}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => void handleDeleteItem(item)}
+                        title="刪除（保留防重複記錄）"
+                        aria-label="刪除資訊"
+                        className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                      >
+                        {isDeleting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </article>
-            );
-          })}
+                </article>
+              );
+            })}
+          </div>
+
+          {/* Pagination & Page Size Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-4 py-2.5 text-xs text-slate-600">
+            <div className="flex items-center gap-2">
+              <span>共 {total} 則</span>
+              <select
+                aria-label="每頁顯示筆數"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none"
+              >
+                {PAGE_SIZE_OPTIONS.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} 則 / 頁
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  title="上一頁"
+                  aria-label="上一頁"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                {pageNumbers.map((num, idx) =>
+                  num === "..." ? (
+                    <span key={`e-${idx}`} className="px-1.5 text-slate-400">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => setPage(num)}
+                      className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium transition ${
+                        num === page
+                          ? "bg-slate-900 text-white"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {num}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  title="下一頁"
+                  aria-label="下一頁"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
   );
+}
+
+function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages: Array<number | "..."> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("...");
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (end < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
 }

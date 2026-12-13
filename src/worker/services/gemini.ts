@@ -1,8 +1,11 @@
 import {
+  DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
+  POST_TONE_OPTIONS,
   type Channel,
+  type EmojiLevel,
   type FeedItem,
-  type PostStyle,
+  type PostTone,
   type ThinkingLevel,
 } from "../../shared/types";
 import { FREE_TIER_LIMITS } from "../../shared/quota";
@@ -15,6 +18,8 @@ export interface GeneratedPostResult {
   topicTag: string;
   model: string;
   thinkingLevel: ThinkingLevel;
+  tone: PostTone;
+  pastPostsUsed: number;
 }
 
 export function resolveValidThinkingLevel(
@@ -29,18 +34,135 @@ export function resolveValidThinkingLevel(
   return modelMeta.defaultThinkingLevel;
 }
 
-const EMOJI_INSTRUCTIONS: Record<string, string> = {
+const EMOJI_INSTRUCTIONS: Record<EmojiLevel, string> = {
   none: "不要使用任何 emoji。",
   light: "只使用 1-2 個精準的 emoji 點綴標題或重點。",
   moderate: "適度使用 3-5 個自然貼切的 emoji 提升可讀性。",
-  high: "活潑使用豐富 emoji 強化視覺吸引力與優惠感。",
+  high: "活潑使用豐富 emoji 強化視覺吸引力。",
 };
 
-function sanitizeTopicTag(raw: string): string {
-  return raw
-    .replace(/[#&.,!?;:()[\]{}"'`]/g, "")
-    .trim()
-    .slice(0, 48);
+/**
+ * Formats final Threads post text with automatic 【XX台】 prefix and optional trailing source URL.
+ * Safe against duplicate prefix or duplicate URL.
+ */
+export function buildFinalThreadsContent(params: {
+  body: string;
+  channelName?: string | null;
+  includeSourceUrl?: boolean;
+  sourceUrl?: string | null;
+}): string {
+  const cleanBody = params.body.trim();
+  let result = cleanBody;
+
+  const chName = params.channelName?.trim();
+  if (chName) {
+    const prefix = `【${chName}】`;
+    if (!result.startsWith(prefix)) {
+      // Replace any other leading 【...】 channel prefix if user switched channels
+      result = result.replace(/^【[^】]{1,16}】\s*/, "");
+      result = result ? `${prefix}${result}` : prefix;
+    }
+  }
+
+  const url = params.sourceUrl?.trim();
+  if (params.includeSourceUrl && url && !result.includes(url)) {
+    result = result ? `${result}\n\n${url}` : url;
+  }
+
+  return result;
+}
+
+export function buildGeminiSystemInstruction(params: {
+  tone: PostTone;
+  emojiLevel: EmojiLevel;
+  maxBodyLength: number;
+  channel: Channel | null;
+  pastPosts: string[];
+  defaultInstruction?: string;
+}): string {
+  const toneMeta =
+    POST_TONE_OPTIONS.find((t) => t.id === params.tone) ?? POST_TONE_OPTIONS[0];
+
+  const lines: string[] = [
+    "你是經營溫哥華本地資訊 Threads 帳號「YVR Journal CA」的專業編輯。",
+    "語言規定：必須使用流暢自然的「繁體中文書面語」撰寫，切勿使用廣東話口語字詞（例如：係、嘅、唔、咁、啲、喺、咗、咩、睇、講）。",
+    `指定語氣（${toneMeta.label}）：${toneMeta.promptRule}`,
+    params.channel
+      ? `目標分台：【${params.channel.name}】（系統會自動在帖文最前面加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
+      : "請勿在開頭自行加上【XX台】前綴。",
+    `表情符號要求：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.moderate}`,
+    `字數硬性限制：正文不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與原文連結，確保最終總字數不超過 500 字元）。`,
+    "不要在正文中附上任何網址連結（系統會依使用者勾選自動附加原文連結），也不要堆砌 #hashtag。",
+  ];
+
+  if (params.pastPosts.length > 0) {
+    lines.push(
+      "\n以下為本 Threads 帳號過往已發佈的帖文樣本，請參考其行文風格、段落節奏、資訊整理方式與切入角度（但務必遵守上述「繁體中文書面語」與「指定語氣」要求）："
+    );
+    params.pastPosts.forEach((sample, idx) => {
+      lines.push(`--- 範例 ${idx + 1} ---\n${sample}`);
+    });
+  }
+
+  if (params.defaultInstruction?.trim()) {
+    lines.push(`\n帳號長期寫作規則：${params.defaultInstruction.trim()}`);
+  }
+
+  lines.push(
+    '\n請務必以 JSON 格式回覆，只包含欄位：{"content": "帖文正文"}。'
+  );
+
+  return lines.join("\n");
+}
+
+async function loadPastThreadsSamples(
+  db: D1Database,
+  channelId: string | null,
+  limit: number
+): Promise<string[]> {
+  const capped = Math.max(1, Math.min(20, limit));
+  const samples: string[] = [];
+  const seenIds = new Set<string>();
+
+  if (channelId) {
+    const { results: channelRows } = await db
+      .prepare(
+        `SELECT id, content FROM posts
+         WHERE status = 'published' AND channel_id = ? AND LENGTH(TRIM(content)) >= 20
+         ORDER BY published_at DESC
+         LIMIT ?`
+      )
+      .bind(channelId, capped)
+      .all<{ id: string; content: string }>();
+
+    for (const row of channelRows) {
+      seenIds.add(row.id);
+      samples.push(row.content.trim().slice(0, 350));
+    }
+  }
+
+  if (samples.length < capped) {
+    const remaining = capped - samples.length;
+    const { results: recentRows } = await db
+      .prepare(
+        `SELECT id, content FROM posts
+         WHERE status = 'published' AND LENGTH(TRIM(content)) >= 20
+         ORDER BY published_at DESC
+         LIMIT ?`
+      )
+      .bind(capped + 5)
+      .all<{ id: string; content: string }>();
+
+    for (const row of recentRows) {
+      if (samples.length >= capped) break;
+      if (seenIds.has(row.id)) continue;
+      seenIds.add(row.id);
+      samples.push(row.content.trim().slice(0, 350));
+      if (samples.length >= capped || remaining <= 0) break;
+    }
+  }
+
+  return samples;
 }
 
 export async function generateThreadsPostWithGemini(
@@ -48,8 +170,10 @@ export async function generateThreadsPostWithGemini(
   env: WorkerEnv,
   params: {
     item: FeedItem;
-    style: PostStyle;
     channel: Channel | null;
+    tone?: PostTone;
+    emojiLevel?: EmojiLevel;
+    includeSourceUrl?: boolean;
     customInstruction?: string;
   }
 ): Promise<GeneratedPostResult> {
@@ -60,43 +184,42 @@ export async function generateThreadsPostWithGemini(
   const settings = await getAllSettings(db, env);
   const model = settings.gemini_model || "gemini-4-hydrogen";
   const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
-  const maxLength = Math.min(
-    FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 10,
-    Math.max(120, params.style.max_length || 450)
-  );
+  const tone: PostTone = params.tone || settings.gemini_default_tone || "casual";
+  const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const linkToUse = params.item.affiliate_url || params.item.url;
-  const isAffiliate = Boolean(params.item.affiliate_url);
+  const includeUrl = params.includeSourceUrl ?? Boolean(params.item.affiliate_url);
 
-  const systemInstruction = [
-    params.style.system_prompt,
-    params.channel
-      ? `目標分台：【${params.channel.name}】(${params.channel.description})。分台專屬要求：${params.channel.prompt_hint || "符合該分台讀者興趣"}`
-      : "",
-    `表情符號要求：${EMOJI_INSTRUCTIONS[params.style.emoji_level] ?? EMOJI_INSTRUCTIONS.moderate}`,
-    `字數硬性限制：總字元數（包含換行、標點與連結）絕對不可超過 ${maxLength} 字元（Threads 上限為 500 字元）。`,
-    params.style.include_link
-      ? isAffiliate
-        ? `請務必在文末附上此 Amazon 聯盟購買連結，且不可改動連結內容：${linkToUse}`
-        : `可在文末附上原文參考連結（保留完整 URL）：${linkToUse}`
-      : "不要在正文中附上網址連結。",
-    params.style.include_hashtags
-      ? "可自然加入 1-2 個精簡相關標籤或透過 topicTag 回傳主要主題標籤（勿堆砌大量 hashtag）。"
-      : "不要在正文中加入 #hashtag。",
-    "請務必以 JSON 格式回覆，包含欄位：{\"content\": \"帖文正文\", \"topicTag\": \"單一精簡Threads主題標籤(不含#與句號)\"}。",
-  ]
-    .filter(Boolean)
-    .join("\n");
+  // Reserve room for 【XX台】 prefix + optional trailing URL so final post never exceeds 500 chars
+  const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
+  const urlReserve = includeUrl && linkToUse ? linkToUse.length + 2 : 0;
+  const configuredMax = Math.min(
+    FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 10,
+    Math.max(120, settings.gemini_default_max_length || 450)
+  );
+  const maxBodyLength = Math.max(100, configuredMax - prefixReserve - urlReserve);
+
+  const pastPosts = settings.gemini_use_past_posts
+    ? await loadPastThreadsSamples(db, params.channel?.id ?? null, settings.gemini_past_posts_limit)
+    : [];
+
+  const systemInstruction = buildGeminiSystemInstruction({
+    tone,
+    emojiLevel,
+    maxBodyLength,
+    channel: params.channel,
+    pastPosts,
+    defaultInstruction: settings.gemini_default_instruction,
+  });
 
   const userPromptParts = [
     `【資料來源】：${params.item.source_name ?? "新聞/優惠來源"}`,
     `【標題】：${params.item.title}`,
-    params.item.price_text ? `【價格與優惠】：${params.item.price_text}` : "",
+    params.item.price_text ? `【價格與優惠期】：${params.item.price_text}` : "",
     params.item.summary ? `【摘要內容】：\n${params.item.summary}` : "",
-    `【連結】：${linkToUse}`,
     params.item.published_at ? `【發佈時間】：${params.item.published_at}` : "",
     params.customInstruction?.trim()
-      ? `【本次額外補充指示】：${params.customInstruction.trim()}`
+      ? `【本次額外指示】：${params.customInstruction.trim()}`
       : "",
   ].filter(Boolean);
 
@@ -119,7 +242,7 @@ export async function generateThreadsPostWithGemini(
         },
       ],
       generationConfig: {
-        temperature: 0.75,
+        temperature: tone === "serious" || tone === "concise" ? 0.5 : 0.75,
         maxOutputTokens: 2048,
         responseMimeType: "application/json",
         thinkingConfig: {
@@ -158,52 +281,43 @@ export async function generateThreadsPostWithGemini(
   }
 
   let content = rawText;
-  let topicTag = params.channel?.default_topic_tag ?? "";
-
   try {
     const cleaned = rawText.replace(/^```json\s*/i, "").replace(/\s*```$/i, "").trim();
-    const parsed = JSON.parse(cleaned) as { content?: string; topicTag?: string };
+    const parsed = JSON.parse(cleaned) as { content?: string };
     if (parsed.content) {
       content = parsed.content.trim();
     }
-    if (parsed.topicTag) {
-      topicTag = sanitizeTopicTag(parsed.topicTag);
-    }
   } catch {
-    // Plain text fallback if JSON wasn't returned cleanly
     content = rawText;
   }
 
-  // Ensure affiliate link is present if style includes link and item is an Amazon deal
-  if (params.style.include_link && isAffiliate && !content.includes(linkToUse)) {
-    const suffix = `\n🛒 ${linkToUse}`;
-    const allowedBody = FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - suffix.length;
-    content = `${content.slice(0, Math.max(50, allowedBody)).trim()}${suffix}`;
-  }
-
-  // Hard cap at 500 chars for Threads API compliance
-  if (content.length > FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS) {
-    content = `${content.slice(0, FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 1).trim()}…`;
+  // Strip accidental leading 【XX台】 or duplicated URL so the preview/formatter handles them cleanly
+  content = content.replace(/^【[^】]{1,16}】\s*/, "").trim();
+  if (content.length > maxBodyLength + 30) {
+    content = `${content.slice(0, Math.max(80, maxBodyLength)).trim()}…`;
   }
 
   await writeLog(
     db,
     "success",
     "gemini",
-    `已使用 ${model} (thinking: ${thinkingLevel}) 生成「${params.style.name}」帖文`,
+    `已使用 ${model} (${tone}) 生成帖文（參考 ${pastPosts.length} 篇過往帖文）`,
     {
       itemId: params.item.id,
       channel: params.channel?.name ?? null,
+      tone,
+      pastPostsUsed: pastPosts.length,
       charLength: content.length,
-      thinkingLevel,
     }
   );
 
   return {
     content,
-    topicTag: sanitizeTopicTag(topicTag || params.channel?.default_topic_tag || ""),
+    topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
+    tone,
+    pastPostsUsed: pastPosts.length,
   };
 }
 

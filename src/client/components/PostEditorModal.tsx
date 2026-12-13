@@ -1,152 +1,90 @@
 import { useState } from "react";
 import {
-  CheckCircle2,
+  AlertTriangle,
   ExternalLink,
   Image as ImageIcon,
+  Link2,
   Loader2,
-  Save,
   Send,
   Sparkles,
   Tag,
   X,
-  XCircle,
 } from "lucide-react";
-import type { Channel, Post, PostStyle } from "../../shared/types";
+import {
+  DEFAULT_TOPIC_TAG,
+  POST_TONE_OPTIONS,
+  type Channel,
+  type PostComposeDraft,
+  type PostTone,
+} from "../../shared/types";
 import { api } from "../api";
-import { POST_STATUS_META } from "../utils";
+import { buildPreviewContent } from "../utils";
 
 interface PostEditorModalProps {
-  post: Post | null; // null = create new manual post
+  draft: PostComposeDraft | null; // null = compose manual new Threads post
   channels: Channel[];
-  styles: PostStyle[];
+  defaultTone: PostTone;
   username: string | null;
   onClose: () => void;
-  onSaved: () => void;
+  onPublished: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export function PostEditorModal({
-  post,
+  draft,
   channels,
-  styles,
+  defaultTone,
   username,
   onClose,
-  onSaved,
+  onPublished,
   notify,
 }: PostEditorModalProps) {
-  const isNew = !post;
-  const isPublished = post?.status === "published";
-
-  const [content, setContent] = useState(post?.content ?? "");
-  const [channelId, setChannelId] = useState<string>(post?.channel_id ?? channels[0]?.id ?? "");
-  const [styleId, setStyleId] = useState<string>(post?.style_id ?? styles[0]?.id ?? "");
-  const [topicTag, setTopicTag] = useState(post?.topic_tag ?? "");
-  const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(post?.media_type ?? "TEXT");
-  const [imageUrl, setImageUrl] = useState(post?.image_url ?? "");
+  const [content, setContent] = useState(draft?.content ?? "");
+  const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
+  const [tone, setTone] = useState<PostTone>(draft?.tone ?? defaultTone);
+  const [topicTag, setTopicTag] = useState(draft?.topic_tag || DEFAULT_TOPIC_TAG);
+  const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(draft?.media_type ?? "TEXT");
+  const [imageUrl, setImageUrl] = useState(draft?.image_url ?? "");
+  const [sourceUrl] = useState(draft?.source_url ?? "");
+  const [includeSourceUrl, setIncludeSourceUrl] = useState<boolean>(
+    draft?.include_source_url ?? false
+  );
   const [customInstruction, setCustomInstruction] = useState("");
-  const [approvalNote, setApprovalNote] = useState(post?.approval_note ?? "");
+  const [pastPostsUsed, setPastPostsUsed] = useState(draft?.pastPostsUsed ?? 0);
+  const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
 
-  const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
-  const charCount = content.length;
+  const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
+
+  // Live preview automatically prepends 【XX台】 and optionally appends source URL at the end
+  const finalPreviewText = buildPreviewContent({
+    body: content,
+    channelName: selectedChannel?.name ?? null,
+    includeSourceUrl,
+    sourceUrl: sourceUrl || null,
+  });
+
+  const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
-  const selectedChannel = channels.find((c) => c.id === channelId);
-
-  async function handleSave(targetStatus: "draft" | "pending_approval"): Promise<Post | null> {
-    if (!content.trim()) {
-      notify("error", "請輸入帖文內容");
-      return null;
-    }
-    if (isOverLimit) {
-      notify("error", "Threads 帖文長度不可超過 500 字元");
-      return null;
-    }
-
-    setSaving(true);
-    try {
-      const payload = {
-        content,
-        channel_id: channelId || null,
-        style_id: styleId || null,
-        media_type: mediaType === "IMAGE" && imageUrl.trim() ? "IMAGE" : "TEXT",
-        image_url: mediaType === "IMAGE" ? imageUrl.trim() || null : null,
-        topic_tag: topicTag.trim() || null,
-        status: targetStatus,
-      };
-      const res = isNew
-        ? await api.createPost(payload)
-        : await api.updatePost(post.id, payload);
-      notify(
-        "success",
-        targetStatus === "pending_approval" ? "已儲存並提交發佈審批" : "已儲存草稿"
-      );
-      onSaved();
-      return res.post;
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存失敗");
-      return null;
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleApproveAndPublish(publishNow: boolean) {
-    setPublishing(true);
-    try {
-      const saved = await handleSave("pending_approval");
-      const targetId = saved?.id ?? post?.id;
-      if (!targetId) return;
-
-      const res = await api.approvePost(targetId, {
-        publishNow,
-        note: approvalNote,
-      });
-
-      if (publishNow) {
-        notify("success", "已審批並成功發佈至 Threads！");
-      } else {
-        notify("success", "已通過審批（標記為已審批）");
-      }
-      onSaved();
-      if (res.ok) onClose();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "審批或發佈失敗");
-    } finally {
-      setPublishing(false);
-    }
-  }
-
-  async function handleReject() {
-    if (!post) return;
-    setSaving(true);
-    try {
-      await api.rejectPost(post.id, approvalNote || "退回修改");
-      notify("info", "已退回此帖文");
-      onSaved();
-      onClose();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "操作失敗");
-    } finally {
-      setSaving(false);
-    }
-  }
 
   async function handleRegenerate() {
-    if (!post?.feed_item_id) return;
+    if (!draft?.feed_item_id) return;
     setRegenerating(true);
     try {
-      const res = await api.generatePostFromFeed(post.feed_item_id, {
-        styleId: styleId || undefined,
+      const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
+        tone,
+        includeSourceUrl,
         customInstruction: customInstruction.trim() || undefined,
-        includeImage: mediaType === "IMAGE",
       });
-      setContent(res.post.content);
-      if (res.post.topic_tag) setTopicTag(res.post.topic_tag);
-      notify("success", `已使用 Gemini (${res.model}) 重新生成帖文！`);
-      onSaved();
+      setContent(res.draft.content);
+      setPastPostsUsed(res.pastPostsUsed);
+      notify(
+        "success",
+        `已以 Gemini 重新生成${res.pastPostsUsed > 0 ? `（參考 ${res.pastPostsUsed} 篇過往帖文）` : ""}`
+      );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
     } finally {
@@ -154,26 +92,58 @@ export function PostEditorModal({
     }
   }
 
+  async function handlePublish() {
+    if (!content.trim()) {
+      notify("error", "請輸入帖文內容");
+      return;
+    }
+    if (isOverLimit) {
+      notify("error", `最終帖文長度 ${charCount} 字元，不可超過 500 字元`);
+      return;
+    }
+
+    setPublishing(true);
+    try {
+      await api.publishDirectPost({
+        content,
+        channel_id: channelId || null,
+        feed_item_id: draft?.feed_item_id ?? null,
+        media_type: mediaType === "IMAGE" && imageUrl.trim() ? "IMAGE" : "TEXT",
+        image_url: mediaType === "IMAGE" ? imageUrl.trim() || null : null,
+        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
+        source_url: sourceUrl || null,
+        include_source_url: includeSourceUrl,
+      });
+      notify("success", "已發佈至 Threads！");
+      onPublished();
+      onClose();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "發佈至 Threads 失敗");
+    } finally {
+      setPublishing(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-3 sm:p-6">
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl border border-slate-200">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <div className="flex items-center gap-3">
-            <h2 className="text-lg font-semibold text-slate-900">
-              {isNew ? "新增 Threads 帖文" : isPublished ? "檢視已發佈帖文" : "編輯與審批帖文"}
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-base font-semibold text-slate-900">
+              {draft?.feed_item_id ? "編輯並發佈 Threads 帖文" : "撰寫 Threads 帖文"}
             </h2>
-            {post && (
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${POST_STATUS_META[post.status].className}`}
-              >
-                {POST_STATUS_META[post.status].label}
+            {pastPostsUsed > 0 && (
+              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                已參考 {pastPostsUsed} 篇過往風格
               </span>
             )}
           </div>
           <button
             type="button"
             onClick={onClose}
+            title="關閉"
+            aria-label="關閉"
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
           >
             <X className="h-5 w-5" />
@@ -181,95 +151,92 @@ export function PostEditorModal({
         </div>
 
         {/* Body */}
-        <div className="grid flex-1 grid-cols-1 gap-6 overflow-y-auto p-5 lg:grid-cols-12">
+        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto p-5 lg:grid-cols-12">
           {/* Left: Editor */}
-          <div className="space-y-4 lg:col-span-7">
-            {post?.feed_title && (
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600">
-                <span className="font-medium text-slate-800">來源資訊：</span>
-                {post.feed_title}
-                {post.source_url && (
+          <div className="space-y-3.5 lg:col-span-7">
+            {draft?.feed_title && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+                <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
+                {sourceUrl && (
                   <a
-                    href={post.source_url}
+                    href={sourceUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="ml-2 inline-flex items-center gap-1 text-indigo-600 hover:underline"
+                    title="開啟原文連結"
+                    className="shrink-0 text-indigo-600 hover:text-indigo-800"
                   >
-                    原文/購買連結 <ExternalLink className="h-3 w-3" />
+                    <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 )}
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">分台選擇</label>
+                <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
                 <select
-                  disabled={isPublished}
                   value={channelId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setChannelId(nextId);
-                    const ch = channels.find((c) => c.id === nextId);
-                    if (ch?.default_topic_tag && !topicTag) {
-                      setTopicTag(ch.default_topic_tag);
-                    }
-                  }}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-100"
+                  onChange={(e) => setChannelId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 >
                   <option value="">不指定分台</option>
                   {channels.map((ch) => (
                     <option key={ch.id} value={ch.id}>
-                      {ch.icon} {ch.name}
+                      {ch.name}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">帖文風格</label>
+                <label className="mb-1 block text-xs font-medium text-slate-600">語氣</label>
                 <select
-                  disabled={isPublished}
-                  value={styleId}
-                  onChange={(e) => setStyleId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-100"
+                  value={tone}
+                  onChange={(e) => setTone(e.target.value as PostTone)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 >
-                  {styles.map((st) => (
-                    <option key={st.id} value={st.id}>
-                      {st.name}
+                  {POST_TONE_OPTIONS.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.label}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            {post?.feed_item_id && !isPublished && (
-              <div className="flex flex-col sm:flex-row gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-3">
+            {/* Extra instruction bar for Gemini regeneration */}
+            {draft?.feed_item_id && (
+              <div className="flex gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
                 <input
                   type="text"
                   value={customInstruction}
                   onChange={(e) => setCustomInstruction(e.target.value)}
-                  placeholder="可選：補充 AI 修改指示（例如：語氣再搞笑一點、強調今日截止）"
-                  className="flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                  placeholder="額外指令（例：更嚴肅客觀、精簡為 3 點、強調地點）"
+                  className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={regenerating}
-                  onClick={handleRegenerate}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  onClick={() => void handleRegenerate()}
+                  title="依額外指令重新生成"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {regenerating ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
                     <Sparkles className="h-3.5 w-3.5" />
                   )}
-                  Gemini 重新生成
+                  重新生成
                 </button>
               </div>
             )}
 
+            {/* Main Body Textarea */}
             <div>
               <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-medium text-slate-600">帖文正文</label>
+                <label className="text-xs font-medium text-slate-600">
+                  帖文內容（預覽與發佈時自動於起首加入{" "}
+                  {selectedChannel ? `【${selectedChannel.name}】` : "分台前綴"}）
+                </label>
                 <span
                   className={`text-xs font-mono ${
                     isOverLimit
@@ -283,12 +250,11 @@ export function PostEditorModal({
                 </span>
               </div>
               <textarea
-                disabled={isPublished}
-                rows={8}
+                rows={7}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 placeholder="輸入或由 Gemini 生成 Threads 帖文內容..."
-                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none disabled:bg-slate-100 ${
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none ${
                   isOverLimit
                     ? "border-rose-400 focus:border-rose-600"
                     : "border-slate-300 focus:border-slate-900"
@@ -296,18 +262,35 @@ export function PostEditorModal({
               />
             </div>
 
+            {/* Source URL append toggle */}
+            {sourceUrl && (
+              <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeSourceUrl}
+                  onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                  className="rounded border-slate-300 text-slate-900"
+                />
+                <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                <span className="font-medium">於帖文最後附上原文連結</span>
+                <span className="ml-auto max-w-[200px] truncate font-mono text-[11px] text-slate-400">
+                  {sourceUrl}
+                </span>
+              </label>
+            )}
+
+            {/* Topic Tag & Media Type */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                  <Tag className="h-3.5 w-3.5" /> Threads 主題標籤 (topic_tag)
+                  <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
                 </label>
                 <input
-                  disabled={isPublished}
                   type="text"
                   value={topicTag}
                   onChange={(e) => setTopicTag(e.target.value)}
-                  placeholder="例：溫哥華生活（免輸入 #）"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-100"
+                  placeholder={DEFAULT_TOPIC_TAG}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 />
               </div>
               <div>
@@ -317,7 +300,6 @@ export function PostEditorModal({
                 <div className="flex gap-2">
                   <button
                     type="button"
-                    disabled={isPublished}
                     onClick={() => setMediaType("TEXT")}
                     className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
                       mediaType === "TEXT"
@@ -325,11 +307,10 @@ export function PostEditorModal({
                         : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
                   >
-                    純文字 (TEXT)
+                    純文字
                   </button>
                   <button
                     type="button"
-                    disabled={isPublished}
                     onClick={() => setMediaType("IMAGE")}
                     className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
                       mediaType === "IMAGE"
@@ -337,7 +318,7 @@ export function PostEditorModal({
                         : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
                     }`}
                   >
-                    附圖片 (IMAGE)
+                    附圖片
                   </button>
                 </div>
               </div>
@@ -349,35 +330,15 @@ export function PostEditorModal({
                   公開圖片網址 (HTTPS)
                 </label>
                 <input
-                  disabled={isPublished}
                   type="url"
                   value={imageUrl}
-                  onChange={(e) => setImageUrl(e.target.value)}
+                  onChange={(e) => {
+                    setImageUrl(e.target.value);
+                    setImgDimensions(null);
+                  }}
                   placeholder="https://..."
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-100"
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 />
-              </div>
-            )}
-
-            {!isPublished && (
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  審批備註（可選）
-                </label>
-                <input
-                  type="text"
-                  value={approvalNote}
-                  onChange={(e) => setApprovalNote(e.target.value)}
-                  placeholder="記錄審批意見或修改原因..."
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
-                />
-              </div>
-            )}
-
-            {post?.error_message && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
-                <span className="font-semibold">上次發佈錯誤：</span>
-                {post.error_message}
               </div>
             )}
           </div>
@@ -392,45 +353,67 @@ export function PostEditorModal({
                     className="rounded-full px-2 py-0.5 text-[11px] font-medium text-white"
                     style={{ backgroundColor: selectedChannel.color }}
                   >
-                    {selectedChannel.icon} {selectedChannel.name}
+                    {selectedChannel.name}
                   </span>
                 )}
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
                 <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
                     YVR
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-semibold text-slate-900">
+                      <span className="text-xs font-semibold text-slate-900">
                         {username ? `@${username}` : "yvrjournalca"}
                       </span>
                       {topicTag.trim() && (
-                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500">
+                        <span className="truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
                           {topicTag.trim()}
                         </span>
                       )}
-                      <span className="ml-auto text-xs text-slate-400">剛剛</span>
+                      <span className="ml-auto text-[11px] text-slate-400">剛剛</span>
                     </div>
 
                     <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
-                      {content || (
+                      {finalPreviewText || (
                         <span className="text-slate-400">帖文內容將即時顯示於此...</span>
                       )}
                     </p>
 
                     {mediaType === "IMAGE" && imageUrl.trim() && (
-                      <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                        <img
-                          src={imageUrl}
-                          alt="預覽圖片"
-                          className="max-h-56 w-full object-cover"
-                          onError={(e) => {
-                            (e.currentTarget as HTMLImageElement).style.display = "none";
-                          }}
-                        />
+                      <div className="mt-3 space-y-1">
+                        <div className="flex items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                          <img
+                            src={imageUrl}
+                            alt="預覽圖片"
+                            className="max-h-60 w-auto max-w-full object-contain"
+                            onLoad={(e) => {
+                              const img = e.currentTarget;
+                              setImgDimensions({
+                                w: img.naturalWidth,
+                                h: img.naturalHeight,
+                              });
+                            }}
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.display = "none";
+                              setImgDimensions(null);
+                            }}
+                          />
+                        </div>
+                        {imgDimensions && (
+                          <div className="flex items-center justify-between text-[10px] text-slate-500">
+                            <span className="font-mono">
+                              原圖尺寸：{imgDimensions.w} × {imgDimensions.h} px
+                            </span>
+                            {imgDimensions.w < 600 && (
+                              <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
+                                <AlertTriangle className="h-3 w-3" /> 來源縮圖偏小
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -447,70 +430,28 @@ export function PostEditorModal({
           </div>
         </div>
 
-        {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            {post && !isPublished && (
-              <button
-                type="button"
-                disabled={saving || publishing}
-                onClick={handleReject}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-medium text-rose-700 hover:bg-rose-50"
-              >
-                <XCircle className="h-4 w-4" />
-                退回
-              </button>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {!isPublished ? (
-              <>
-                <button
-                  type="button"
-                  disabled={saving || publishing || isOverLimit}
-                  onClick={() => handleSave("draft")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                >
-                  <Save className="h-4 w-4" />
-                  儲存草稿
-                </button>
-                <button
-                  type="button"
-                  disabled={saving || publishing || isOverLimit}
-                  onClick={() => handleSave("pending_approval")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-                >
-                  <CheckCircle2 className="h-4 w-4" />
-                  提交審批
-                </button>
-                <button
-                  type="button"
-                  disabled={saving || publishing || isOverLimit}
-                  onClick={() => handleApproveAndPublish(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  {publishing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                  審批並發佈至 Threads
-                </button>
-              </>
+        {/* Footer Actions — Direct Publish Only (No Approval Step) */}
+        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={publishing || isOverLimit || !content.trim()}
+            onClick={() => void handlePublish()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {publishing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              post.threads_permalink && (
-                <a
-                  href={post.threads_permalink}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
-                >
-                  開啟 Threads 原帖 <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              )
+              <Send className="h-4 w-4" />
             )}
-          </div>
+            發佈至 Threads
+          </button>
         </div>
       </div>
     </div>
