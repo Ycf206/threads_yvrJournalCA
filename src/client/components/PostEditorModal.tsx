@@ -139,7 +139,7 @@ export function PostEditorModal({
   const [imageUrl, setImageUrl] = useState(draft?.image_url ?? "");
   const [uploadedR2Key, setUploadedR2Key] = useState<string | null>(null);
   const [uploadedSizeKb, setUploadedSizeKb] = useState<number | null>(null);
-  const [sourceUrl] = useState(draft?.source_url ?? "");
+  const [sourceUrl, setSourceUrl] = useState(draft?.source_url ?? "");
   const [includeSourceUrl, setIncludeSourceUrl] = useState<boolean>(
     draft?.include_source_url ?? false
   );
@@ -166,12 +166,13 @@ export function PostEditorModal({
 
   const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
 
-  // Live preview automatically prepends 【XX台】 and optionally appends source URL at the end
+  // Live preview automatically prepends 【XX台】 and optionally appends custom/source URL at the end
+  const trimmedSourceUrl = sourceUrl.trim();
   const finalPreviewText = buildPreviewContent({
     body: content,
     channelName: selectedChannel?.name ?? null,
     includeSourceUrl,
-    sourceUrl: sourceUrl || null,
+    sourceUrl: trimmedSourceUrl || null,
   });
 
   const charCount = finalPreviewText.length;
@@ -380,8 +381,8 @@ export function PostEditorModal({
         image_url: finalMediaType === "IMAGE" ? imageUrl.trim() || null : null,
         link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
-        source_url: sourceUrl || null,
-        include_source_url: includeSourceUrl,
+        source_url: trimmedSourceUrl || null,
+        include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
       });
       // If user uploaded a temp R2 image but switched back to TEXT before publishing, clean it up
       if (uploadedR2Key && finalMediaType !== "IMAGE") {
@@ -427,12 +428,12 @@ export function PostEditorModal({
             {draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
-                {sourceUrl && (
+                {draft.source_url && (
                   <a
-                    href={sourceUrl}
+                    href={draft.source_url}
                     target="_blank"
                     rel="noreferrer"
-                    title="開啟原文連結"
+                    title="開啟來源連結"
                     className="shrink-0 text-indigo-600 hover:text-indigo-800"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -529,22 +530,66 @@ export function PostEditorModal({
               />
             </div>
 
-            {/* Source URL append toggle */}
-            {sourceUrl && (
-              <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
+            {/* Customizable Post URL & Append Toggle */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={includeSourceUrl}
+                    disabled={!trimmedSourceUrl}
+                    onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
+                  />
+                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  <span className="font-medium">於帖文最後附上連結</span>
+                </label>
+                {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                  <a
+                    href={trimmedSourceUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="開啟連結"
+                    aria-label="開啟連結"
+                    className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                )}
+              </div>
+              <div className="relative flex items-center">
                 <input
-                  type="checkbox"
-                  checked={includeSourceUrl}
-                  onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                  className="rounded border-slate-300 text-slate-900 shrink-0"
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSourceUrl(nextVal);
+                    const trimmed = nextVal.trim();
+                    if (!trimmed) {
+                      setIncludeSourceUrl(false);
+                    } else if (/^https?:\/\//i.test(trimmed)) {
+                      setIncludeSourceUrl(true);
+                    }
+                  }}
+                  placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
                 />
-                <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                <span className="font-medium shrink-0">於帖文最後附上原文連結</span>
-                <span className="ml-auto hidden sm:inline max-w-[200px] truncate font-mono text-[11px] text-slate-400">
-                  {sourceUrl}
-                </span>
-              </label>
-            )}
+                {sourceUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceUrl("");
+                      setIncludeSourceUrl(false);
+                    }}
+                    title="清除網址"
+                    aria-label="清除網址"
+                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
 
             {/* Topic Tag & Media Type */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
