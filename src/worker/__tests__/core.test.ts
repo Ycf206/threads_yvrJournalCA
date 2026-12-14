@@ -15,11 +15,13 @@ import {
 } from "../lib/crypto";
 import { buildAmazonAffiliateUrl } from "../services/amazon";
 import {
+  build604NowEventsApiUrl,
   buildDestinationVancouverSanityUrl,
   computeAlignedNextFetchIso,
   decodeHtmlEntities,
   getVancouverDayStartUtcIso,
   getVancouverRetentionCutoffIso,
+  parse604NowEventsJson,
   parseDestinationVancouverEvents,
   parseEventbriteJsonLd,
   parseFlippFlyersJson,
@@ -33,6 +35,7 @@ import { computeDedupeKeys, normalizeCanonicalUrl } from "../services/dedupe";
 import {
   buildFinalThreadsContent,
   buildGeminiSystemInstruction,
+  extractGeminiPostText,
   resolveValidThinkingLevel,
 } from "../services/gemini";
 import {
@@ -412,6 +415,23 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(prompt).toContain("金額統一以加幣標示");
     expect(prompt).toContain("嚴肅專業");
     expect(prompt).toContain("省政府今日公布最新交通撥款方案");
+    expect(prompt).not.toContain('{"content"');
+  });
+
+  it("extracts plain text cleanly even when Gemini wraps output in malformed JSON or fences", () => {
+    // Plain text passes straight through
+    expect(extractGeminiPostText("溫哥華冬季市集登場！\n\n地點：蘭里")).toBe(
+      "溫哥華冬季市集登場！\n\n地點：蘭里"
+    );
+    // Valid JSON wrapper unwrapped cleanly
+    expect(extractGeminiPostText('```json\n{"content": "第一段\\n\\n第二段"}\n```')).toBe(
+      "第一段\n\n第二段"
+    );
+    // Malformed JSON with unescaped literal newlines (exact bug seen on Flash Lite) unwrapped cleanly
+    const brokenJson = `{\n  "content": "蘭里電影小鎮冬季活動！\n\n🎬 活動亮點：夢幻聖誕佈景"\n}`;
+    expect(extractGeminiPostText(brokenJson)).toBe(
+      "蘭里電影小鎮冬季活動！\n\n🎬 活動亮點：夢幻聖誕佈景"
+    );
   });
 
   it("appends Associate partner tag cleanly", () => {
@@ -654,6 +674,51 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(preview.imageUrl).toBe("https://www.gingerbreadlane.ca/images/hero-banner.jpg");
     expect(preview.faviconUrl).toBe("https://www.gingerbreadlane.ca/assets/icon.png");
     expect(preview.siteName).toBe("Gingerbread Lane");
+  });
+
+  it("parses 604 Now Tribe Events API JSON with dates, venues, and official websites", () => {
+    const apiUrl = build604NowEventsApiUrl(20, new Date("2026-12-13T20:00:00Z"));
+    expect(apiUrl).toContain("604now.com/wp-json/tribe/events/v1/events");
+    expect(apiUrl).toContain("per_page=20");
+    expect(apiUrl).toContain("start_date=2026-12-13");
+
+    const sampleJson = JSON.stringify({
+      events: [
+        {
+          id: 225812,
+          title: "Goh Ballet&#8217;s The Nutcracker",
+          url: "https://604now.com/events/goh-ballets-the-nutcracker-vancouver/",
+          website: "www.gohnutcracker.com",
+          start_date: "2026-12-17 19:00:00",
+          end_date: "2026-12-20 14:00:00",
+          excerpt: "<p>Classic holiday ballet returns to Vancouver.</p>",
+          venue: { venue: "Queen Elizabeth Theatre", address: "630 Hamilton St", city: "Vancouver" },
+          image: { url: "https://604now.com/wp-content/uploads/2026/10/nutcracker.jpg" },
+        },
+        {
+          id: 227584,
+          title: "Dine Out Vancouver",
+          url: "https://604now.com/events/dine-out-vancouver/",
+          website: "",
+          start_date: "2027-01-19 08:00:00",
+          end_date: "2027-02-12 17:00:00",
+          venue: [],
+          image: false,
+        },
+      ],
+    });
+    const items = parse604NowEventsJson(sampleJson, 20);
+    expect(items).toHaveLength(2);
+    expect(items[0].title).toBe("Goh Ballet’s The Nutcracker");
+    expect(items[0].isEvent).toBe(true);
+    expect(items[0].eventStartDate).toBe("2026-12-17");
+    expect(items[0].eventEndDate).toBe("2026-12-20");
+    expect(items[0].metadata.officialWebsite).toBe("https://www.gohnutcracker.com/");
+    expect(items[0].imageUrl).toBe("https://604now.com/wp-content/uploads/2026/10/nutcracker.jpg");
+    expect(items[0].summary).toContain("Queen Elizabeth Theatre");
+    // Empty website must resolve to null (never bare https://604now.com/)
+    expect(items[1].metadata.officialWebsite).toBeNull();
+    expect(items[1].imageUrl).toBeNull();
   });
 
   it("aligns next_fetch_at onto exact 10-minute Cron boundaries to prevent missed ticks", () => {

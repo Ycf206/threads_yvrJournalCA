@@ -117,9 +117,46 @@ export function buildGeminiSystemInstruction(params: {
     });
   }
 
-  lines.push('\n請務必只以 JSON 格式回覆：{"content": "帖文正文"}。');
+  lines.push(
+    "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+  );
 
   return lines.join("\n");
+}
+
+/**
+ * Safely extracts plain Threads post text even if a Gemini model unexpectedly wraps
+ * the reply in Markdown code fences or malformed JSON (e.g. unescaped literal newlines).
+ */
+export function extractGeminiPostText(rawText: string): string {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json|text|markdown)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  if (cleaned.startsWith("{") && /"content"\s*:/i.test(cleaned)) {
+    try {
+      const parsed = JSON.parse(cleaned) as { content?: unknown };
+      if (typeof parsed.content === "string" && parsed.content.trim()) {
+        return parsed.content.trim();
+      }
+    } catch {
+      // Fallback for JSON containing unescaped literal newlines/quotes inside "content"
+      const match = cleaned.match(/"content"\s*:\s*"([\s\S]*)"\s*\}?\s*$/i);
+      if (match?.[1]) {
+        return match[1]
+          .replace(/\\n/g, "\n")
+          .replace(/\\r/g, "")
+          .replace(/\\t/g, "\t")
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, "\\")
+          .trim();
+      }
+    }
+  }
+
+  return cleaned;
 }
 
 async function loadPastThreadsSamples(
@@ -262,7 +299,6 @@ export async function generateThreadsPostWithGemini(
       generationConfig: {
         temperature: tone === "serious" || tone === "concise" ? 0.5 : 0.7,
         maxOutputTokens: 2048,
-        responseMimeType: "application/json",
         thinkingConfig: {
           thinkingLevel: thinkingLevel.toUpperCase(),
         },
@@ -298,16 +334,7 @@ export async function generateThreadsPostWithGemini(
     throw new Error("Gemini API 回傳空白內容，請重試。");
   }
 
-  let content = rawText;
-  try {
-    const cleaned = rawText.replace(/^```json\s*/i, "").replace(/\s*```$/i, "").trim();
-    const parsed = JSON.parse(cleaned) as { content?: string };
-    if (parsed.content) {
-      content = parsed.content.trim();
-    }
-  } catch {
-    content = rawText;
-  }
+  let content = extractGeminiPostText(rawText);
 
   content = content.replace(/^【[^】]{1,16}】\s*/, "").trim();
   if (content.length > maxBodyLength + 30) {

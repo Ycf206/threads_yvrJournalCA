@@ -35,6 +35,7 @@ import { getAmazonCreatorsAccessToken } from "./services/amazon";
 import {
   computeAlignedNextFetchIso,
   crawlSingleSource,
+  fetchDestinationVancouverOfficialWebsite,
   getVancouverDateString,
   getVancouverRetentionCutoffIso,
   getVancouverTomorrowStartUtcIso,
@@ -740,28 +741,57 @@ app.post("/api/feed/:id/generate", async (c) => {
 
   try {
     const includeSourceUrl = body.includeSourceUrl ?? Boolean(item.affiliate_url);
-    const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
-      item,
-      channel,
-      tone: body.tone,
-      includeSourceUrl,
-      customInstruction: body.customInstruction,
-    });
+
+    let parsedMeta: Record<string, unknown> = {};
+    let officialWebsite: string | null = null;
+    try {
+      parsedMeta = JSON.parse(item.metadata_json || "{}") as Record<string, unknown>;
+      if (
+        typeof parsedMeta.officialWebsite === "string" &&
+        /^https?:\/\//i.test(parsedMeta.officialWebsite) &&
+        !/^https?:\/\/(?:www\.)?(?:destinationvancouver|604now)\.com\/?$/i.test(
+          parsedMeta.officialWebsite.trim()
+        )
+      ) {
+        officialWebsite = parsedMeta.officialWebsite.trim();
+      }
+    } catch {
+      parsedMeta = {};
+    }
+
+    const needsDvLookup =
+      !officialWebsite &&
+      /^https?:\/\/(?:www\.)?destinationvancouver\.com\/events\/listings\//i.test(item.url);
+
+    const [generated, dvLookup] = await Promise.all([
+      generateThreadsPostWithGemini(c.env.DB, c.env, {
+        item,
+        channel,
+        tone: body.tone,
+        includeSourceUrl,
+        customInstruction: body.customInstruction,
+      }),
+      needsDvLookup
+        ? fetchDestinationVancouverOfficialWebsite(item.url)
+        : Promise.resolve({ officialWebsite: null, bookingLink: null }),
+    ]);
+
+    if (dvLookup.officialWebsite) {
+      officialWebsite = dvLookup.officialWebsite;
+      const updatedMeta = {
+        ...parsedMeta,
+        officialWebsite: dvLookup.officialWebsite,
+        ...(dvLookup.bookingLink ? { bookingLink: dvLookup.bookingLink } : {}),
+      };
+      await c.env.DB.prepare(`UPDATE feed_items SET metadata_json = ? WHERE id = ?`)
+        .bind(JSON.stringify(updatedMeta), item.id)
+        .run();
+    }
 
     if (channel?.id && channel.id !== item.channel_id) {
       await c.env.DB.prepare(`UPDATE feed_items SET channel_id = ? WHERE id = ?`)
         .bind(channel.id, item.id)
         .run();
-    }
-
-    let officialWebsite: string | null = null;
-    try {
-      const meta = JSON.parse(item.metadata_json || "{}") as { officialWebsite?: string };
-      if (typeof meta.officialWebsite === "string" && /^https?:\/\//i.test(meta.officialWebsite)) {
-        officialWebsite = meta.officialWebsite.trim();
-      }
-    } catch {
-      // Ignore malformed metadata JSON
     }
 
     const draft: PostComposeDraft = {

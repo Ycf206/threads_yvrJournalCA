@@ -45,6 +45,7 @@ export type CustomParserType =
   | "translink_banner"
   | "eventbrite_jsonld"
   | "destination_vancouver"
+  | "six04now_events"
   | "flipp_flyers"
   | "tnt_eflyer";
 

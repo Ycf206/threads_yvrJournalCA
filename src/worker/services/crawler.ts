@@ -260,10 +260,39 @@ function parseDateSafe(raw: string): string | null {
 }
 
 function resolveUrl(href: string, baseUrl: string): string | null {
+  const trimmed = decodeHtmlEntities(href.trim());
+  if (!trimmed) return null;
   try {
-    const resolved = new URL(decodeHtmlEntities(href.trim()), baseUrl);
+    const resolved = new URL(trimmed, baseUrl);
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
     return resolved.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalizes an external official website URL (e.g. "https://merrybright.ca/" or "merrybright.ca")
+ * without ever accidentally resolving empty or relative strings onto an aggregator domain.
+ */
+function normalizeExternalWebsiteUrl(raw: string): string | null {
+  let trimmed = decodeHtmlEntities(raw.trim());
+  if (!trimmed) return null;
+  if (trimmed.startsWith("//")) {
+    trimmed = `https:${trimmed}`;
+  } else if (!/^https?:\/\//i.test(trimmed)) {
+    if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[/?#].*)?$/i.test(trimmed)) {
+      trimmed = `https://${trimmed}`;
+    } else {
+      return null;
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname.includes(".")) {
+      return null;
+    }
+    return parsed.toString();
   } catch {
     return null;
   }
@@ -683,10 +712,10 @@ export function parseDestinationVancouverEvents(
     const rawWebsite = String(row.website ?? "").trim();
     const rawBooking = String(row.bookingLink ?? "").trim();
     const officialWebsite =
-      resolveUrl(rawWebsite, "https://www.destinationvancouver.com/") ??
-      resolveUrl(rawBooking, "https://www.destinationvancouver.com/") ??
+      normalizeExternalWebsiteUrl(rawWebsite) ??
+      normalizeExternalWebsiteUrl(rawBooking) ??
       null;
-    const bookingLink = resolveUrl(rawBooking, "https://www.destinationvancouver.com/");
+    const bookingLink = normalizeExternalWebsiteUrl(rawBooking);
 
     const summaryParts: string[] = [];
     if (dateRange) summaryParts.push(`活動日期：${dateRange}`);
@@ -722,6 +751,158 @@ export function parseDestinationVancouverEvents(
         venue,
         officialWebsite,
         bookingLink,
+      },
+    });
+  }
+
+  return candidates;
+}
+
+/**
+ * On-demand single-event lookup from Destination Vancouver Sanity API so already-stored
+ * events immediately resolve their official website (e.g. https://merrybright.ca/)
+ * even before the next scheduled crawl.
+ */
+export async function fetchDestinationVancouverOfficialWebsite(
+  eventUrl: string
+): Promise<{ officialWebsite: string | null; bookingLink: string | null }> {
+  const match = eventUrl.match(
+    /^https?:\/\/(?:www\.)?destinationvancouver\.com\/events\/listings\/([^/?#]+)/i
+  );
+  if (!match?.[1]) {
+    return { officialWebsite: null, bookingLink: null };
+  }
+
+  let slug = match[1];
+  try {
+    slug = decodeURIComponent(slug);
+  } catch {
+    // Keep raw slug if already unencoded
+  }
+  const safeSlug = slug.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  const groq = `*[_type == "event" && slug.current == "${safeSlug}"][0]{ website, bookingLink }`;
+  const apiUrl = `${DESTINATION_VANCOUVER_SANITY_API}?query=${encodeURIComponent(groq)}`;
+
+  try {
+    const resp = await fetch(apiUrl, {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(4_500),
+    });
+    if (!resp.ok) return { officialWebsite: null, bookingLink: null };
+    const data = (await resp.json()) as {
+      result?: { website?: string; bookingLink?: string } | null;
+    };
+    const rawWebsite = String(data.result?.website ?? "").trim();
+    const rawBooking = String(data.result?.bookingLink ?? "").trim();
+    const officialWebsite =
+      normalizeExternalWebsiteUrl(rawWebsite) ??
+      normalizeExternalWebsiteUrl(rawBooking) ??
+      null;
+    const bookingLink = normalizeExternalWebsiteUrl(rawBooking);
+    return { officialWebsite, bookingLink };
+  } catch {
+    return { officialWebsite: null, bookingLink: null };
+  }
+}
+
+const SIX04NOW_EVENTS_API = "https://604now.com/wp-json/tribe/events/v1/events";
+
+export function build604NowEventsApiUrl(maxItems = 20, now: Date = new Date()): string {
+  const limit = Math.max(1, Math.min(30, Math.floor(maxItems)));
+  const todayStr = getVancouverDateString(now);
+  return `${SIX04NOW_EVENTS_API}?per_page=${limit}&start_date=${encodeURIComponent(`${todayStr} 00:00:00`)}`;
+}
+
+export function parse604NowEventsJson(
+  jsonText: string,
+  maxItems = 20,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+
+  const events =
+    parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).events)
+      ? ((parsed as Record<string, unknown>).events as Array<Record<string, unknown>>)
+      : [];
+
+  const nowIso = now.toISOString();
+  const seenUrls = new Set<string>();
+  const candidates: CrawledItemCandidate[] = [];
+
+  for (const ev of events) {
+    if (candidates.length >= maxItems) break;
+    if (!ev || typeof ev !== "object") continue;
+
+    const title = stripHtmlTags(String(ev.title ?? "")).trim();
+    const url = resolveUrl(String(ev.url ?? ""), "https://604now.com/");
+    if (!title || !url || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+
+    const id = String(ev.id ?? "").trim();
+    // Tribe Events API returns start_date / end_date in site-local Vancouver time ("YYYY-MM-DD HH:mm:ss")
+    const startDate = formatVancouverEventDate(String(ev.start_date ?? "").slice(0, 10));
+    const endDate = formatVancouverEventDate(String(ev.end_date ?? "").slice(0, 10)) || startDate;
+    const dateRange =
+      startDate && endDate && endDate !== startDate
+        ? `${startDate} 至 ${endDate}`
+        : startDate || endDate;
+
+    const rawVenue =
+      ev.venue && !Array.isArray(ev.venue) && typeof ev.venue === "object"
+        ? (ev.venue as Record<string, unknown>)
+        : null;
+    const venueName = stripHtmlTags(String(rawVenue?.venue ?? "")).trim();
+    const venueAddress = stripHtmlTags(String(rawVenue?.address ?? "")).trim();
+    const venueCity = stripHtmlTags(String(rawVenue?.city ?? "")).trim();
+    const addressLine = [venueAddress, venueCity].filter(Boolean).join(", ");
+
+    const rawImage =
+      ev.image && !Array.isArray(ev.image) && typeof ev.image === "object"
+        ? (ev.image as Record<string, unknown>)
+        : null;
+    const imageUrl = resolveUrl(String(rawImage?.url ?? ""), "https://604now.com/");
+
+    const officialWebsite = normalizeExternalWebsiteUrl(String(ev.website ?? ""));
+    const desc = stripHtmlTags(String(ev.excerpt || ev.description || "")).trim();
+
+    const summaryParts: string[] = [];
+    if (dateRange) summaryParts.push(`活動日期：${dateRange}`);
+    if (venueName) {
+      summaryParts.push(
+        addressLine && !venueName.toLowerCase().includes(addressLine.toLowerCase())
+          ? `地點：${venueName}（${addressLine}）`
+          : `地點：${venueName}`
+      );
+    } else if (addressLine) {
+      summaryParts.push(`地點：${addressLine}`);
+    }
+    if (desc) summaryParts.push(desc);
+
+    candidates.push({
+      externalId: id ? `604now-event:${id}` : null,
+      title: title.slice(0, 260),
+      summary: summaryParts.join("\n").slice(0, 600),
+      url,
+      affiliateUrl: null,
+      imageUrl,
+      author: "604 Now",
+      priceText: dateRange ? `📅 ${dateRange}` : null,
+      publishedAt: nowIso,
+      isEvent: true,
+      eventStartDate: startDate || null,
+      eventEndDate: endDate || null,
+      metadata: {
+        parser: "six04now_events",
+        isUpcomingEvent: true,
+        startDate,
+        endDate,
+        venue: venueName,
+        officialWebsite,
       },
     });
   }
@@ -1052,14 +1233,19 @@ async function fetchUrlCandidates(
   const parser = config.parser;
   const maxItems = Math.max(1, Math.min(30, Number(config.maxItems ?? 20)));
   const fetchTargetUrl =
-    parser === "destination_vancouver" ? buildDestinationVancouverSanityUrl(maxItems) : url;
+    parser === "destination_vancouver"
+      ? buildDestinationVancouverSanityUrl(maxItems)
+      : parser === "six04now_events"
+        ? build604NowEventsApiUrl(maxItems)
+        : url;
   const isJsonParser =
     parser === "translink_alerts" ||
     parser === "translink_banner" ||
     parser === "destination_vancouver" ||
+    parser === "six04now_events" ||
     parser === "flipp_flyers" ||
     parser === "tnt_eflyer";
-  const isLargeHtmlParser = parser === "eventbrite_jsonld";
+  const isLargeResponseParser = parser === "eventbrite_jsonld" || parser === "six04now_events";
 
   const response = await fetch(fetchTargetUrl, {
     headers: {
@@ -1084,7 +1270,7 @@ async function fetchUrlCandidates(
     throw new Error(`HTTP ${response.status} ${response.statusText || ""}`.trim());
   }
 
-  const maxBytes = isLargeHtmlParser ? LARGE_HTML_MAX_RESPONSE_BYTES : DEFAULT_MAX_RESPONSE_BYTES;
+  const maxBytes = isLargeResponseParser ? LARGE_HTML_MAX_RESPONSE_BYTES : DEFAULT_MAX_RESPONSE_BYTES;
   const bodyText = await readBoundedText(response, maxBytes);
 
   if (parser === "translink_alerts") {
@@ -1098,6 +1284,9 @@ async function fetchUrlCandidates(
   }
   if (parser === "destination_vancouver") {
     return parseDestinationVancouverEvents(bodyText, maxItems);
+  }
+  if (parser === "six04now_events") {
+    return parse604NowEventsJson(bodyText, maxItems);
   }
   if (parser === "flipp_flyers") {
     return parseFlippFlyersJson(bodyText, maxItems);
@@ -1340,8 +1529,8 @@ export async function crawlSingleSource(
       (p) => !existingHashes.has(p.dedupeHash) && !existingTitleFps.has(p.titleFingerprint)
     );
 
-    // Backfill newly enriched officialWebsite metadata on already-stored Destination Vancouver events
-    if (config.parser === "destination_vancouver") {
+    // Backfill newly enriched officialWebsite metadata on already-stored event items
+    if (config.parser === "destination_vancouver" || config.parser === "six04now_events") {
       const toEnrich = prepared.filter(
         (p) =>
           (existingHashes.has(p.dedupeHash) || existingTitleFps.has(p.titleFingerprint)) &&
@@ -1354,7 +1543,7 @@ export async function crawlSingleSource(
            SET metadata_json = ?
            WHERE source_id = ?
              AND (dedupe_hash = ? OR title_fingerprint = ?)
-             AND COALESCE(json_extract(metadata_json, '$.officialWebsite'), '') = ''`
+             AND COALESCE(json_extract(metadata_json, '$.officialWebsite'), '') IN ('', 'https://www.destinationvancouver.com/', 'https://604now.com/')`
         );
         await db.batch(
           toEnrich.map((entry) =>
