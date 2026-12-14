@@ -799,7 +799,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       channel_id: channel?.id ?? null,
       tone: generated.tone,
       content: generated.content,
-      media_type: item.image_url ? "IMAGE" : "TEXT",
+      media_type: "TEXT",
       image_url: item.image_url ?? null,
       topic_tag: DEFAULT_TOPIC_TAG,
       source_url: item.affiliate_url || officialWebsite || item.url,
