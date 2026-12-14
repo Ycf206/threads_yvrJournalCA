@@ -193,6 +193,8 @@ export const api = {
   getPosts: (params: {
     channelId?: string;
     search?: string;
+    from?: string;
+    to?: string;
     sort?: "newest" | "oldest" | "views" | "likes" | "engagement";
     limit?: number;
     offset?: number;
@@ -200,6 +202,8 @@ export const api = {
     const qs = new URLSearchParams();
     if (params.channelId) qs.set("channelId", params.channelId);
     if (params.search) qs.set("search", params.search);
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
     if (params.sort) qs.set("sort", params.sort);
     if (params.limit) qs.set("limit", String(params.limit));
     if (params.offset !== undefined) qs.set("offset", String(params.offset));

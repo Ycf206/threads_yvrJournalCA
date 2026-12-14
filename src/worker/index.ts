@@ -37,6 +37,7 @@ import {
   crawlSingleSource,
   fetchDestinationVancouverOfficialWebsite,
   getVancouverDateString,
+  getVancouverDayStartUtcIso,
   getVancouverRetentionCutoffIso,
   getVancouverTomorrowStartUtcIso,
   pruneExpiredFeedItems,
@@ -990,6 +991,8 @@ app.post("/api/sources/crawl-all", async (c) => {
 app.get("/api/posts", async (c) => {
   const channelId = c.req.query("channelId")?.trim();
   const search = c.req.query("search")?.trim();
+  const from = c.req.query("from")?.trim();
+  const to = c.req.query("to")?.trim();
   const sort = c.req.query("sort")?.trim() || "newest";
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
@@ -1002,6 +1005,17 @@ app.get("/api/posts", async (c) => {
   } else if (channelId) {
     where.push("p.channel_id = ?");
     params.push(channelId);
+  }
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (from && dateRe.test(from)) {
+    where.push("COALESCE(p.published_at, p.created_at) >= ?");
+    params.push(getVancouverDayStartUtcIso(from));
+  }
+  if (to && dateRe.test(to)) {
+    const [y, m, d] = to.split("-").map(Number);
+    const nextDay = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0)).toISOString().slice(0, 10);
+    where.push("COALESCE(p.published_at, p.created_at) < ?");
+    params.push(getVancouverDayStartUtcIso(nextDay));
   }
   if (search) {
     where.push("(p.content LIKE ? OR COALESCE(p.topic_tag, '') LIKE ?)");

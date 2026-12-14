@@ -153,8 +153,6 @@ export function SourcesTab({
     };
   }, [sources, search, sortBy]);
 
-  const totalEnabledCount = sources.filter((s) => Boolean(s.enabled)).length;
-
   async function handleToggleMaster() {
     setTogglingMaster(true);
     try {
@@ -248,11 +246,16 @@ export function SourcesTab({
     }
   }
 
-  function renderSourceList(list: DataSource[], emptyText: string) {
+  function renderSourceList(list: DataSource[], emptyText: string, showMobileTitle = false) {
     return (
       <>
         {/* Mobile Cards (< md) */}
         <div className="space-y-2.5 md:hidden">
+          {showMobileTitle && (
+            <div className="px-1 text-xs font-semibold text-slate-600">
+              資料來源 ({list.length})
+            </div>
+          )}
           {list.map((src) => {
             const isBusy = updatingId === src.id || crawlingId === src.id;
             return (
@@ -363,7 +366,7 @@ export function SourcesTab({
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-500">
                 <tr>
-                  <th className="px-4 py-2.5 rounded-tl-2xl">資料來源</th>
+                  <th className="px-4 py-2.5 rounded-tl-2xl">資料來源 ({list.length})</th>
                   <th className="px-4 py-2.5">類別</th>
                   <th className="px-4 py-2.5">更新頻率</th>
                   <th className="px-4 py-2.5">狀態</th>
@@ -500,49 +503,8 @@ export function SourcesTab({
 
   return (
     <div className="space-y-4">
-      {/* Header Toolbar: Status + Search + Sort + Icon Buttons */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span
-              className={`h-2.5 w-2.5 rounded-full ${
-                crawlerEnabled ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
-              }`}
-            />
-            <h2 className="text-sm font-semibold text-slate-900">
-              資料來源 ({totalEnabledCount}/{sources.length} 啟用)
-            </h2>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={togglingMaster}
-              onClick={() => void handleToggleMaster()}
-              title={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
-              aria-label={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition ${
-                crawlerEnabled
-                  ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                  : "border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
-              }`}
-            >
-              {crawlerEnabled ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-            </button>
-
-            <button
-              type="button"
-              disabled={crawlingAll}
-              onClick={() => void handleCrawlAll()}
-              title="手動更新全部啟用來源"
-              aria-label="手動更新全部啟用來源"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
-            </button>
-          </div>
-        </div>
-
+      {/* Compact Single-Row Toolbar: Search + Sort + Master Pause/Play & Crawl All Buttons */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -570,11 +532,37 @@ export function SourcesTab({
               <option value="status">異常優先</option>
             </select>
           </div>
+
+          <button
+            type="button"
+            disabled={togglingMaster}
+            onClick={() => void handleToggleMaster()}
+            title={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
+            aria-label={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition ${
+              crawlerEnabled
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
+            }`}
+          >
+            {crawlerEnabled ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+          </button>
+
+          <button
+            type="button"
+            disabled={crawlingAll}
+            onClick={() => void handleCrawlAll()}
+            title="手動更新全部啟用來源"
+            aria-label="手動更新全部啟用來源"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+          </button>
         </div>
       </div>
 
       {/* Active Sources */}
-      {renderSourceList(activeSources, "找不到符合條件的啟用資料來源")}
+      {renderSourceList(activeSources, "找不到符合條件的啟用資料來源", true)}
 
       {/* Bottom Collapsible Paused Sources Section (hidden by default) */}
       <div className="rounded-2xl border border-slate-200 bg-white shadow-xs">

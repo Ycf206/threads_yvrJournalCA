@@ -8,8 +8,6 @@ import {
   Rss,
   ScrollText,
   Settings,
-  ShieldCheck,
-  AlertTriangle,
   Loader2,
 } from "lucide-react";
 import type { Channel, DataSource, PostComposeDraft, SystemStatus } from "../shared/types";
@@ -231,53 +229,8 @@ export function App() {
               </a>
             </div>
 
-            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-              {status && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("settings")}
-                    title="Cloudflare 免費額度檢查"
-                    className={`hidden md:inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                      status.quota.status === "safe"
-                        ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                        : status.quota.status === "warning"
-                          ? "border-amber-200 bg-amber-50 text-amber-800"
-                          : "border-rose-200 bg-rose-50 text-rose-800"
-                    }`}
-                  >
-                    {status.quota.status === "safe" ? (
-                      <ShieldCheck className="h-3.5 w-3.5" />
-                    ) : (
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                    )}
-                    {status.quota.status === "safe"
-                      ? "免費額度安全"
-                      : status.quota.status === "warning"
-                        ? "額度注意"
-                        : "額度警戒"}
-                  </button>
-
-                  <span
-                    className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[11px] font-medium ${
-                      status.crawlerEnabled
-                        ? "bg-emerald-50 text-emerald-700"
-                        : "bg-amber-50 text-amber-700"
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        status.crawlerEnabled ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
-                      }`}
-                    />
-                    <span className="hidden sm:inline">
-                      {status.crawlerEnabled ? "自動更新中" : "已暫停"}
-                    </span>
-                  </span>
-                </>
-              )}
-
-              {authProtected && (
+            {authProtected && (
+              <div className="flex items-center shrink-0">
                 <button
                   type="button"
                   onClick={handleLogout}
@@ -287,8 +240,8 @@ export function App() {
                 >
                   <LogOut className="h-4 w-4" />
                 </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
           <nav

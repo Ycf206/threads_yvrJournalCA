@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowUpDown,
+  Calendar,
   ChevronLeft,
   ChevronRight,
   ExternalLink,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   Repeat2,
   Search,
+  X,
 } from "lucide-react";
 import {
   THREADS_SYNC_LIMIT_OPTIONS,
@@ -48,6 +50,8 @@ export function PostsTab({
   // Filters, sorting & pagination
   const [search, setSearch] = useState("");
   const [channelId, setChannelId] = useState("");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
   const [sortBy, setSortBy] = useState<PostSortKey>("newest");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -64,6 +68,8 @@ export function PostsTab({
       const res = await api.getPosts({
         channelId: channelId || undefined,
         search: search.trim() || undefined,
+        from: fromDate || undefined,
+        to: toDate || undefined,
         sort: sortBy,
         limit: pageSize,
         offset: (page - 1) * pageSize,
@@ -84,7 +90,7 @@ export function PostsTab({
         setLoading(false);
       }
     }
-  }, [channelId, search, sortBy, page, pageSize, notify]);
+  }, [channelId, search, fromDate, toDate, sortBy, page, pageSize, notify]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -189,6 +195,51 @@ export function PostsTab({
             <option value="__none__">未分類</option>
           </select>
 
+          {/* Date Range Filter */}
+          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs">
+            <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            <input
+              type="date"
+              aria-label="起始日期"
+              title="起始日期"
+              value={fromDate}
+              max={toDate || undefined}
+              onChange={(e) => {
+                setFromDate(e.target.value);
+                setPage(1);
+              }}
+              className="bg-transparent text-[11px] text-slate-700 focus:outline-none"
+            />
+            <span className="text-slate-400">–</span>
+            <input
+              type="date"
+              aria-label="結束日期"
+              title="結束日期"
+              value={toDate}
+              min={fromDate || undefined}
+              onChange={(e) => {
+                setToDate(e.target.value);
+                setPage(1);
+              }}
+              className="bg-transparent text-[11px] text-slate-700 focus:outline-none"
+            />
+            {(fromDate || toDate) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFromDate("");
+                  setToDate("");
+                  setPage(1);
+                }}
+                title="清除日期篩選"
+                aria-label="清除日期篩選"
+                className="inline-flex h-4 w-4 items-center justify-center rounded text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+
           {/* Sort */}
           <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
             <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
@@ -267,11 +318,11 @@ export function PostsTab({
       ) : posts.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center space-y-3">
           <p className="text-sm font-medium text-slate-700">
-            {search || channelId
+            {search || channelId || fromDate || toDate
               ? "找不到符合篩選條件的帖文"
               : "尚未載入帳號過往帖文，請點擊同步匯入"}
           </p>
-          {!search && !channelId && (
+          {!search && !channelId && !fromDate && !toDate && (
             <button
               type="button"
               disabled={syncing}
