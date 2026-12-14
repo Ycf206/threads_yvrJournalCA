@@ -7,7 +7,7 @@ INSERT OR IGNORE INTO data_sources (
   type,
   url,
   fallback_url,
-  default_channel_id,
+  channel_id,
   frequency_minutes,
   enabled,
   category,
