@@ -49,7 +49,12 @@ import {
   isSafeManagedUploadKey,
   normalizeR2PublicBaseUrl,
 } from "../services/media";
-import { detectChannelIdFromText } from "../services/threads";
+import {
+  buildSafeInsightsDateBounds,
+  detectChannelIdFromText,
+  isTransientThreadsError,
+  pruneInsightsCache,
+} from "../services/threads";
 import type { Channel } from "../../shared/types";
 
 describe("Free-tier quota estimator", () => {
@@ -399,6 +404,70 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     ] as Channel[];
     expect(detectChannelIdFromText("【時事台】BC 省最新公佈...", channels)).toBe("ch_news");
     expect(detectChannelIdFromText("沒有分台前綴的帖文", channels)).toBeNull();
+  });
+
+  it("identifies transient Meta Threads errors, clamps 90-day insights bounds, and prunes cache", () => {
+    expect(
+      isTransientThreadsError(
+        500,
+        '{"error":{"message":"An unexpected error has occurred","type":"OAuthException","is_transient":true,"code":2}}'
+      )
+    ).toBe(true);
+    expect(isTransientThreadsError(429, '{"error":{"code":4}}')).toBe(true);
+    expect(isTransientThreadsError(400, '{"error":{"message":"Invalid param","code":100}}')).toBe(
+      false
+    );
+
+    // Date bounds clamp ranges > 90 days to protect Meta Insights API
+    const bounds = buildSafeInsightsDateBounds(
+      "2026-01-01",
+      "2026-12-13",
+      Date.parse("2026-12-14T00:00:00Z")
+    );
+    expect(bounds.safeTo).toBe("2026-12-13");
+    expect(bounds.safeFrom).toBe("2026-09-15");
+    expect(bounds.untilSec - bounds.sinceSec).toBeGreaterThanOrEqual(3600);
+
+    // Cache pruning keeps the most recently fetched ranges only
+    const pruned = pruneInsightsCache(
+      {
+        "2026-11-01:2026-11-30": {
+          fromDate: "2026-11-01",
+          toDate: "2026-11-30",
+          views: 100,
+          likes: 5,
+          replies: 1,
+          reposts: 0,
+          quotes: 0,
+          dailyViews: {},
+          fetchedAt: "2026-12-10T00:00:00.000Z",
+        },
+        "2026-12-01:2026-12-13": {
+          fromDate: "2026-12-01",
+          toDate: "2026-12-13",
+          views: 250,
+          likes: 12,
+          replies: 2,
+          reposts: 1,
+          quotes: 0,
+          dailyViews: {},
+          fetchedAt: "2026-12-13T00:00:00.000Z",
+        },
+        "2026-12-07:2026-12-13": {
+          fromDate: "2026-12-07",
+          toDate: "2026-12-13",
+          views: 150,
+          likes: 8,
+          replies: 1,
+          reposts: 0,
+          quotes: 0,
+          dailyViews: {},
+          fetchedAt: "2026-12-13T12:00:00.000Z",
+        },
+      },
+      2
+    );
+    expect(Object.keys(pruned)).toEqual(["2026-12-07:2026-12-13", "2026-12-01:2026-12-13"]);
   });
 
   it("builds Gemini system prompt prioritizing past-post formatting with writing rules list", () => {

@@ -7,6 +7,7 @@ import {
   Clock,
   Globe,
   Loader2,
+  Plus,
   RefreshCw,
   Search,
   Sparkles,
@@ -30,7 +31,7 @@ interface FeedTabProps {
   sources: DataSource[];
   defaultTone: PostTone;
   refreshSignal: number;
-  onOpenPostComposer: (draft: PostComposeDraft) => void;
+  onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -133,30 +134,6 @@ export function FeedTab({
     }
   }
 
-  async function handleChangeChannel(item: FeedItem, nextChannelId: string) {
-    try {
-      await api.updateFeedItem(item.id, { channel_id: nextChannelId || null });
-      const ch = channels.find((c) => c.id === nextChannelId);
-      const patchList = (list: FeedItem[]) =>
-        list.map((it) =>
-          it.id === item.id
-            ? {
-                ...it,
-                channel_id: nextChannelId || null,
-                channel_name: ch?.name ?? null,
-                channel_icon: ch?.icon ?? null,
-                channel_color: ch?.color ?? null,
-              }
-            : it
-        );
-      setItems(patchList);
-      setFutureItems(patchList);
-      setOngoingEvents(patchList);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "更新分台失敗");
-    }
-  }
-
   async function handleDeleteItem(item: FeedItem, bucket: "main" | "future" | "ongoing") {
     setDeletingId(item.id);
     try {
@@ -200,10 +177,10 @@ export function FeedTab({
     return (
       <article
         key={item.id}
-        className="flex flex-col gap-3 p-3.5 transition hover:bg-slate-50/70 sm:flex-row sm:items-start"
+        className="flex items-start gap-2.5 px-3 py-2 transition hover:bg-slate-50/70"
       >
         {item.image_url && (
-          <div className="h-36 w-full shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-slate-100 sm:h-20 sm:w-28">
+          <div className="h-14 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 sm:h-15 sm:w-24">
             <img
               src={item.image_url}
               alt=""
@@ -216,13 +193,13 @@ export function FeedTab({
           </div>
         )}
 
-        <div className="min-w-0 flex-1 space-y-1">
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1 text-[11px]">
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium leading-none text-slate-700">
               {item.source_name ?? "未知來源"}
             </span>
             {cleanedBadge && (
-              <span className="rounded-md bg-orange-50 px-2 py-0.5 font-medium text-orange-700">
+              <span className="rounded bg-orange-50 px-1.5 py-0.5 font-medium leading-none text-orange-700">
                 {cleanedBadge}
               </span>
             )}
@@ -232,79 +209,69 @@ export function FeedTab({
                 target="_blank"
                 rel="noreferrer"
                 title={`開啟活動官方網站：${officialWebsite}`}
-                className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 hover:bg-indigo-100 transition"
+                className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700 transition hover:bg-indigo-100"
               >
                 <Globe className="h-3 w-3" />
                 官網
               </a>
             )}
             <span
-              className="ml-auto font-mono text-[11px] text-slate-400"
+              className="ml-auto font-mono text-[10px] text-slate-400"
               title={timeTooltip}
             >
               {formatVancouverTime(displayTime)}
             </span>
           </div>
 
-          <h3 className="text-sm font-semibold leading-snug text-slate-900">
-            <a
-              href={item.affiliate_url || item.url}
-              target="_blank"
-              rel="noreferrer"
-              className="hover:text-indigo-700 hover:underline break-words"
-            >
-              {item.title}
-            </a>
-          </h3>
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <h3 className="text-[13px] sm:text-sm font-semibold leading-snug text-slate-900">
+                <a
+                  href={item.affiliate_url || item.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:text-indigo-700 hover:underline break-words"
+                >
+                  {item.title}
+                </a>
+              </h3>
 
-          {item.summary && (
-            <p className="line-clamp-2 text-xs leading-relaxed text-slate-600">{item.summary}</p>
-          )}
-
-          <div className="flex items-center gap-2 pt-1">
-            <select
-              aria-label="指定分台"
-              value={item.channel_id ?? ""}
-              onChange={(e) => void handleChangeChannel(item, e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 hover:border-slate-300 focus:outline-none"
-            >
-              <option value="">分台</option>
-              {channels.map((ch) => (
-                <option key={ch.id} value={ch.id}>
-                  {ch.name}
-                </option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              disabled={isGenerating}
-              onClick={() => void handleGenerate(item)}
-              title="生成帖文"
-              aria-label="生成帖文"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
-            >
-              {isGenerating ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5" />
+              {item.summary && (
+                <p className="line-clamp-1 text-xs leading-snug text-slate-500">{item.summary}</p>
               )}
-            </button>
+            </div>
 
-            <button
-              type="button"
-              disabled={isDeleting}
-              onClick={() => void handleDeleteItem(item, bucket)}
-              title="刪除"
-              aria-label="刪除資訊"
-              className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-            >
-              {isDeleting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" />
-              )}
-            </button>
+            <div className="flex shrink-0 items-center gap-1 pt-0.5">
+              <button
+                type="button"
+                disabled={isGenerating}
+                onClick={() => void handleGenerate(item)}
+                title="生成帖文"
+                aria-label="生成帖文"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+              >
+                {isGenerating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => void handleDeleteItem(item, bucket)}
+                title="刪除"
+                aria-label="刪除資訊"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+              >
+                {isDeleting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </article>
@@ -339,9 +306,19 @@ export function FeedTab({
             onClick={handleCrawlNow}
             title="立即手動抓取"
             aria-label="立即手動抓取"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenPostComposer(null)}
+            title="手動撰寫新帖文"
+            aria-label="手動撰寫新帖文"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
           </button>
         </div>
 
@@ -388,9 +365,19 @@ export function FeedTab({
             onClick={handleCrawlNow}
             title="立即手動抓取"
             aria-label="立即手動抓取"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenPostComposer(null)}
+            title="手動撰寫新帖文"
+            aria-label="手動撰寫新帖文"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
           </button>
         </div>
       </div>

@@ -32,8 +32,6 @@ export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string
 
 export const PAST_POSTS_LIMIT_OPTIONS: readonly number[] = [10, 20, 30, 50, 100];
 
-export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [20, 30, 50, 100];
-
 export const DEFAULT_WRITING_RULES: readonly string[] = [
   "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",
 ];
@@ -387,6 +385,8 @@ export interface AnalyticsSummary {
     to: string;
     days: number;
     liveFetched: boolean;
+    fromCache: boolean;
+    backoffUntil?: string | null;
   };
   account: {
     followersCount: number;
@@ -398,28 +398,6 @@ export interface AnalyticsSummary {
     engagementRate: number;
     syncedAt: string | null;
   };
-  totals: {
-    publishedPosts: number;
-    views: number;
-    likes: number;
-    replies: number;
-    reposts: number;
-    quotes: number;
-    shares: number;
-    engagementRate: number;
-  };
-  byChannel: Array<{
-    channel_id: string | null;
-    channel_name: string;
-    channel_icon: string;
-    channel_color: string;
-    post_count: number;
-    views: number;
-    likes: number;
-    replies: number;
-    reposts: number;
-    quotes: number;
-  }>;
   snapshots: Array<{
     snapshot_date: string;
     followers_count: number;

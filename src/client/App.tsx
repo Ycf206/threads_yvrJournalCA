@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
-  FileText,
+  BarChart3,
   Lock,
   LogOut,
   Newspaper,
@@ -17,11 +17,11 @@ import { PostEditorModal } from "./components/PostEditorModal";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { FeedTab } from "./tabs/FeedTab";
 import { SourcesTab } from "./tabs/SourcesTab";
-import { PostsTab } from "./tabs/PostsTab";
+import { AnalyticsTab } from "./tabs/AnalyticsTab";
 import { SettingsTab } from "./tabs/SettingsTab";
 import { LogsTab } from "./tabs/LogsTab";
 
-type TabId = "feed" | "sources" | "posts" | "settings" | "logs";
+type TabId = "feed" | "sources" | "analytics" | "settings" | "logs";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("feed");
@@ -196,7 +196,7 @@ export function App() {
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
     { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
-    { id: "posts", label: "帖文管理", icon: <FileText className="h-4 w-4" /> },
+    { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
     { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
   ];
@@ -345,14 +345,8 @@ export function App() {
               />
             )}
 
-            {activeTab === "posts" && status && (
-              <PostsTab
-                channels={channels}
-                defaultSyncLimit={status.threadsSyncLimit}
-                onOpenComposer={() => openPostComposer(null)}
-                refreshSignal={refreshSignal}
-                notify={notify}
-              />
+            {activeTab === "analytics" && status && (
+              <AnalyticsTab notify={notify} />
             )}
 
             {activeTab === "settings" && status && (

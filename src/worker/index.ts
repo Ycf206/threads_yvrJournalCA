@@ -57,7 +57,6 @@ import {
 } from "./services/media";
 import { fetchLinkPreview, isSafePublicPreviewUrl } from "./services/linkPreview";
 import {
-  deletePostFromThreads,
   exchangeShortLivedThreadsToken,
   fetchThreadsAccountInsightsRange,
   getThreadsProfile,
@@ -985,57 +984,6 @@ app.post("/api/sources/crawl-all", async (c) => {
 });
 
 // ========================
-// Tab 3: Published Threads Posts & Analytics (/api/posts, /api/analytics)
-// ========================
-
-app.get("/api/posts", async (c) => {
-  const channelId = c.req.query("channelId")?.trim();
-  const search = c.req.query("search")?.trim();
-  const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
-  const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
-
-  const where: string[] = ["p.status = 'published'"];
-  const params: unknown[] = [];
-
-  if (channelId) {
-    where.push("p.channel_id = ?");
-    params.push(channelId);
-  }
-  if (search) {
-    where.push("(p.content LIKE ? OR COALESCE(p.topic_tag, '') LIKE ?)");
-    params.push(`%${search}%`, `%${search}%`);
-  }
-
-  const whereSql = where.join(" AND ");
-
-  const [countRow, rows] = await Promise.all([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p WHERE ${whereSql}`)
-      .bind(...params)
-      .first<{ total: number }>(),
-    c.env.DB.prepare(
-      `SELECT p.*,
-              ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
-              f.title AS feed_title
-       FROM posts p
-       LEFT JOIN channels ch ON ch.id = p.channel_id
-       LEFT JOIN feed_items f ON f.id = p.feed_item_id
-       WHERE ${whereSql}
-       ORDER BY COALESCE(p.published_at, p.created_at) DESC
-       LIMIT ? OFFSET ?`
-    )
-      .bind(...params, limit, offset)
-      .all<Post>(),
-  ]);
-
-  return c.json({
-    posts: rows.results,
-    total: countRow?.total ?? 0,
-    limit,
-    offset,
-  });
-});
-
-// ========================
 // Open Graph Link Preview (/api/link-preview)
 // ========================
 
@@ -1257,44 +1205,9 @@ app.post("/api/posts/publish", async (c) => {
   }
 });
 
-app.delete("/api/posts/:id", async (c) => {
-  const id = c.req.param("id");
-  const deleteFromThreads = c.req.query("deleteFromThreads") === "true";
-
-  const post = await c.env.DB.prepare(`SELECT * FROM posts WHERE id = ?`)
-    .bind(id)
-    .first<Post>();
-
-  if (!post) return c.json({ error: "找不到該帖文" }, 404);
-
-  let deletedRemote = false;
-  if (deleteFromThreads && post.threads_post_id) {
-    try {
-      await deletePostFromThreads(c.env.DB, c.env, post.threads_post_id);
-      deletedRemote = true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      await writeLog(c.env.DB, "error", "threads", `從 Threads 遠端刪除帖文失敗：${msg}`, {
-        postId: id,
-        threadsPostId: post.threads_post_id,
-      });
-      return c.json({ error: msg }, 400);
-    }
-  }
-
-  await c.env.DB.prepare(`DELETE FROM posts WHERE id = ?`).bind(id).run();
-  await writeLog(
-    c.env.DB,
-    "info",
-    "threads",
-    deletedRemote
-      ? `已從系統與 Threads 帳號同步刪除帖文 (${post.threads_post_id})`
-      : `已從系統移除帖文記錄`,
-    { postId: id, deletedRemote }
-  );
-
-  return c.json({ ok: true, deletedRemote });
-});
+// ========================
+// Tab 3: Account Analytics (/api/analytics)
+// ========================
 
 app.get("/api/analytics", async (c) => {
   const todayStr = getVancouverDateString();
@@ -1308,47 +1221,9 @@ app.get("/api/analytics", async (c) => {
   const toDate = dateRe.test(rawTo) ? rawTo : todayStr;
   const safeFrom = fromDate <= toDate ? fromDate : toDate;
   const safeTo = toDate >= fromDate ? toDate : fromDate;
-  const liveRequested = c.req.query("live") !== "0";
+  const forceRefresh = c.req.query("force") === "1";
 
-  const [totalsRow, byChannelRes, snapshotsRes, liveRange] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT
-        COUNT(*) AS publishedPosts,
-        COALESCE(SUM(views), 0) AS views,
-        COALESCE(SUM(likes), 0) AS likes,
-        COALESCE(SUM(replies), 0) AS replies,
-        COALESCE(SUM(reposts), 0) AS reposts,
-        COALESCE(SUM(quotes), 0) AS quotes,
-        COALESCE(SUM(shares), 0) AS shares
-       FROM posts
-       WHERE status = 'published'`
-    ).first<{
-      publishedPosts: number;
-      views: number;
-      likes: number;
-      replies: number;
-      reposts: number;
-      quotes: number;
-      shares: number;
-    }>(),
-    c.env.DB.prepare(
-      `SELECT
-        p.channel_id,
-        COALESCE(ch.name, '未分類') AS channel_name,
-        COALESCE(ch.icon, '📌') AS channel_icon,
-        COALESCE(ch.color, '#64748b') AS channel_color,
-        COUNT(*) AS post_count,
-        COALESCE(SUM(p.views), 0) AS views,
-        COALESCE(SUM(p.likes), 0) AS likes,
-        COALESCE(SUM(p.replies), 0) AS replies,
-        COALESCE(SUM(p.reposts), 0) AS reposts,
-        COALESCE(SUM(p.quotes), 0) AS quotes
-       FROM posts p
-       LEFT JOIN channels ch ON ch.id = p.channel_id
-       WHERE p.status = 'published'
-       GROUP BY p.channel_id
-       ORDER BY views DESC, post_count DESC`
-    ).all<AnalyticsSummary["byChannel"][number]>(),
+  const [snapshotsRes, insightsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at
        FROM account_insights_snapshots
@@ -1357,21 +1232,12 @@ app.get("/api/analytics", async (c) => {
     )
       .bind(safeFrom, safeTo)
       .all<AnalyticsSummary["snapshots"][number] & { synced_at: string }>(),
-    liveRequested
-      ? fetchThreadsAccountInsightsRange(c.env.DB, c.env, safeFrom, safeTo).catch(() => null)
-      : Promise.resolve(null),
+    fetchThreadsAccountInsightsRange(c.env.DB, c.env, safeFrom, safeTo, {
+      force: forceRefresh,
+    }).catch(() => null),
   ]);
 
-  const postViews = Number(totalsRow?.views ?? 0);
-  const postEngagements =
-    Number(totalsRow?.likes ?? 0) +
-    Number(totalsRow?.replies ?? 0) +
-    Number(totalsRow?.reposts ?? 0) +
-    Number(totalsRow?.quotes ?? 0);
-  const postEngagementRate =
-    postViews > 0 ? Number(((postEngagements / postViews) * 100).toFixed(2)) : 0;
-
-  // Merge stored daily snapshots with live daily views returned by Meta for [safeFrom, safeTo]
+  // Merge stored daily snapshots with daily views from cache/Meta for [safeFrom, safeTo]
   const snapByDate = new Map<string, AnalyticsSummary["snapshots"][number]>();
   for (const row of snapshotsRes.results) {
     snapByDate.set(row.snapshot_date, {
@@ -1384,8 +1250,8 @@ app.get("/api/analytics", async (c) => {
       quotes: Number(row.quotes) || 0,
     });
   }
-  if (liveRange?.ok) {
-    for (const [d, v] of liveRange.dailyViews.entries()) {
+  if (insightsRes?.ok) {
+    for (const [d, v] of insightsRes.dailyViews.entries()) {
       if (d < safeFrom || d > safeTo) continue;
       const existing = snapByDate.get(d);
       if (existing) {
@@ -1393,7 +1259,7 @@ app.get("/api/analytics", async (c) => {
       } else {
         snapByDate.set(d, {
           snapshot_date: d,
-          followers_count: d === todayStr ? liveRange.followersCount : 0,
+          followers_count: d === todayStr ? insightsRes.followersCount : 0,
           views: v,
           likes: 0,
           replies: 0,
@@ -1409,24 +1275,23 @@ app.get("/api/analytics", async (c) => {
   );
   const latestSnapRow = snapshotsRes.results[snapshotsRes.results.length - 1];
 
-  // Range-level KPI totals come directly from live Meta range query when available, otherwise sum daily snapshots
-  const acctFollowers = liveRange?.ok
-    ? liveRange.followersCount
+  const acctFollowers = insightsRes?.followersCount
+    ? insightsRes.followersCount
     : Number(latestSnapRow?.followers_count ?? 0);
-  const acctViews = liveRange?.ok
-    ? liveRange.views
+  const acctViews = insightsRes?.ok
+    ? insightsRes.views
     : mergedSnapshots.reduce((s, r) => s + r.views, 0);
-  const acctLikes = liveRange?.ok
-    ? liveRange.likes
+  const acctLikes = insightsRes?.ok
+    ? insightsRes.likes
     : mergedSnapshots.reduce((s, r) => s + r.likes, 0);
-  const acctReplies = liveRange?.ok
-    ? liveRange.replies
+  const acctReplies = insightsRes?.ok
+    ? insightsRes.replies
     : mergedSnapshots.reduce((s, r) => s + r.replies, 0);
-  const acctReposts = liveRange?.ok
-    ? liveRange.reposts
+  const acctReposts = insightsRes?.ok
+    ? insightsRes.reposts
     : mergedSnapshots.reduce((s, r) => s + r.reposts, 0);
-  const acctQuotes = liveRange?.ok
-    ? liveRange.quotes
+  const acctQuotes = insightsRes?.ok
+    ? insightsRes.quotes
     : mergedSnapshots.reduce((s, r) => s + r.quotes, 0);
   const acctEngagementRate =
     acctViews > 0
@@ -1443,7 +1308,9 @@ app.get("/api/analytics", async (c) => {
       from: safeFrom,
       to: safeTo,
       days: daysCount,
-      liveFetched: Boolean(liveRange?.ok),
+      liveFetched: Boolean(insightsRes?.ok && !insightsRes.fromCache),
+      fromCache: Boolean(insightsRes?.fromCache),
+      backoffUntil: insightsRes?.backoffUntil ?? null,
     },
     account: {
       followersCount: acctFollowers,
@@ -1453,35 +1320,28 @@ app.get("/api/analytics", async (c) => {
       reposts: acctReposts,
       quotes: acctQuotes,
       engagementRate: acctEngagementRate,
-      syncedAt: latestSnapRow?.synced_at ?? (liveRange?.ok ? new Date().toISOString() : null),
+      syncedAt: insightsRes?.fetchedAt ?? latestSnapRow?.synced_at ?? null,
     },
-    totals: {
-      publishedPosts: Number(totalsRow?.publishedPosts ?? 0),
-      views: postViews,
-      likes: Number(totalsRow?.likes ?? 0),
-      replies: Number(totalsRow?.replies ?? 0),
-      reposts: Number(totalsRow?.reposts ?? 0),
-      quotes: Number(totalsRow?.quotes ?? 0),
-      shares: Number(totalsRow?.shares ?? 0),
-      engagementRate: postEngagementRate,
-    },
-    byChannel: byChannelRes.results,
     snapshots: mergedSnapshots,
-    errors: liveRange?.errors?.length ? liveRange.errors : undefined,
+    errors: insightsRes?.errors?.length ? insightsRes.errors : undefined,
   };
 
   return c.json(summary);
 });
 
 app.post("/api/analytics/sync", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { limit?: number };
-  let syncLimit: number | undefined;
-  if (typeof body.limit === "number" && Number.isFinite(body.limit)) {
-    syncLimit = Math.max(10, Math.min(100, Math.floor(body.limit)));
-    await upsertSetting(c.env.DB, "threads_sync_limit", String(syncLimit));
-  }
+  const body = (await c.req.json().catch(() => ({}))) as { from?: string; to?: string };
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const fromDate = body.from && dateRe.test(body.from.trim()) ? body.from.trim() : undefined;
+  const toDate = body.to && dateRe.test(body.to.trim()) ? body.to.trim() : undefined;
+
   try {
-    const res = await syncThreadsAnalytics(c.env.DB, c.env, syncLimit);
+    const res = await syncThreadsAnalytics(c.env.DB, c.env, {
+      force: true,
+      includePostsImport: false,
+      fromDate,
+      toDate,
+    });
     return c.json({ ok: true, ...res });
   } catch (err) {
     return c.json(
@@ -1733,11 +1593,11 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     }
   }
 
-  // 4. Sync Threads account posts & insights if token is configured
+  // 4. Sync Threads account insights & daily Gemini style samples (only 3 API calls/day!)
   const tokenInfo = await getEffectiveThreadsToken(env.DB, env);
   if (tokenInfo.token) {
     try {
-      await syncThreadsAnalytics(env.DB, env);
+      await syncThreadsAnalytics(env.DB, env, { force: true, includePostsImport: true });
     } catch (err) {
       await writeLog(
         env.DB,

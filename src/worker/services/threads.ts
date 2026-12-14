@@ -12,6 +12,180 @@ import { getVancouverDateString, getVancouverDayStartUtcIso } from "./crawler";
 const THREADS_API_ROOT = "https://graph.threads.net";
 const THREADS_API_BASE = `${THREADS_API_ROOT}/v1.0`;
 const THREADS_INSIGHTS_MIN_SINCE = 1712991600; // Meta minimum allowed timestamp (2024-04-13)
+const THREADS_INSIGHTS_CACHE_KEY = "threads_insights_cache_json";
+const THREADS_CACHED_USER_ID_KEY = "threads_user_id";
+
+const FOLLOWERS_CACHE_TTL_MS = 60 * 60 * 1000; // 60 min cache for followers_count
+const RANGE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min cache per (fromDate, toDate) range
+const POSTS_IMPORT_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000; // At most once every 12h for Gemini style samples
+const MANUAL_SYNC_COOLDOWN_MS = 60 * 1000; // 60s cooldown between manual Sync clicks
+const TRANSIENT_BACKOFF_MS = 5 * 60 * 1000; // 5m circuit breaker when Meta returns HTTP 500/429
+const MAX_CACHED_RANGES = 8;
+const MAX_INSIGHTS_RANGE_DAYS = 90;
+
+export interface CachedRangeInsights {
+  fromDate: string;
+  toDate: string;
+  views: number;
+  likes: number;
+  replies: number;
+  reposts: number;
+  quotes: number;
+  dailyViews: Record<string, number>;
+  fetchedAt: string;
+}
+
+export interface ThreadsInsightsCache {
+  followers?: { count: number; fetchedAt: string };
+  ranges: Record<string, CachedRangeInsights>;
+  backoffUntil?: string | null;
+  lastSyncAt?: string | null;
+  lastPostsImportAt?: string | null;
+}
+
+export function isTransientThreadsError(status: number, bodyText: string): boolean {
+  if (status === 429 || status >= 500) return true;
+  if (/"is_transient"\s*:\s*true/i.test(bodyText)) return true;
+  if (/"code"\s*:\s*(?:2|4|17|32|613)\b/.test(bodyText)) return true;
+  return false;
+}
+
+export function pruneInsightsCache(
+  ranges: Record<string, CachedRangeInsights>,
+  maxEntries = MAX_CACHED_RANGES
+): Record<string, CachedRangeInsights> {
+  const entries = Object.entries(ranges).sort((a, b) =>
+    (b[1].fetchedAt || "").localeCompare(a[1].fetchedAt || "")
+  );
+  return Object.fromEntries(entries.slice(0, Math.max(1, maxEntries)));
+}
+
+export function buildSafeInsightsDateBounds(
+  fromDate: string,
+  toDate: string,
+  nowMs: number = Date.now()
+): { safeFrom: string; safeTo: string; sinceSec: number; untilSec: number } {
+  const safeTo = toDate >= fromDate ? toDate : fromDate;
+  const [ty, tm, td] = safeTo.split("-").map(Number);
+  const earliestAllowed = new Date(Date.UTC(ty, tm - 1, td - (MAX_INSIGHTS_RANGE_DAYS - 1), 12, 0, 0))
+    .toISOString()
+    .slice(0, 10);
+  const rawFrom = fromDate <= toDate ? fromDate : toDate;
+  const safeFrom = rawFrom < earliestAllowed ? earliestAllowed : rawFrom;
+
+  const nowSec = Math.floor(nowMs / 1000);
+  const fromUtcMs = Date.parse(getVancouverDayStartUtcIso(safeFrom));
+  const nextDayStr = new Date(Date.UTC(ty, tm - 1, td + 1, 12, 0, 0)).toISOString().slice(0, 10);
+  const toUtcEndMs = Date.parse(getVancouverDayStartUtcIso(nextDayStr));
+
+  const sinceSec = Math.max(THREADS_INSIGHTS_MIN_SINCE, Math.floor(fromUtcMs / 1000));
+  const untilSec = Math.min(nowSec, Math.max(sinceSec + 3600, Math.floor(toUtcEndMs / 1000)));
+  return { safeFrom, safeTo, sinceSec, untilSec };
+}
+
+async function fetchThreadsApiWithRetry(
+  url: string,
+  timeoutMs = 10_000
+): Promise<{
+  ok: boolean;
+  status: number;
+  bodyText: string;
+  json: unknown;
+  isTransient: boolean;
+}> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const resp = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+      const bodyText = await resp.text();
+      if (resp.ok) {
+        let json: unknown = null;
+        try {
+          json = JSON.parse(bodyText);
+        } catch {
+          json = null;
+        }
+        return { ok: true, status: resp.status, bodyText, json, isTransient: false };
+      }
+
+      const transient = isTransientThreadsError(resp.status, bodyText);
+      if (transient && attempt === 0) {
+        const retryAfterSec = Number(resp.headers.get("retry-after"));
+        const delayMs =
+          Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(4_000, Math.max(1_200, retryAfterSec * 1000))
+            : 1_500;
+        await sleep(delayMs);
+        continue;
+      }
+
+      return { ok: false, status: resp.status, bodyText, json: null, isTransient: transient };
+    } catch (err) {
+      if (attempt === 0) {
+        await sleep(1_200);
+        continue;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      return { ok: false, status: 0, bodyText: msg, json: null, isTransient: true };
+    }
+  }
+
+  return { ok: false, status: 500, bodyText: "Unknown retry error", json: null, isTransient: true };
+}
+
+async function loadInsightsCache(db: D1Database): Promise<ThreadsInsightsCache> {
+  const row = await db
+    .prepare(`SELECT value FROM system_settings WHERE key = ?`)
+    .bind(THREADS_INSIGHTS_CACHE_KEY)
+    .first<{ value: string }>();
+
+  if (!row?.value) {
+    return { ranges: {} };
+  }
+  try {
+    const parsed = JSON.parse(row.value) as Partial<ThreadsInsightsCache>;
+    return {
+      followers: parsed.followers,
+      ranges: parsed.ranges && typeof parsed.ranges === "object" ? parsed.ranges : {},
+      backoffUntil: parsed.backoffUntil ?? null,
+      lastSyncAt: parsed.lastSyncAt ?? null,
+      lastPostsImportAt: parsed.lastPostsImportAt ?? null,
+    };
+  } catch {
+    return { ranges: {} };
+  }
+}
+
+async function saveInsightsCache(db: D1Database, cache: ThreadsInsightsCache): Promise<void> {
+  const trimmed: ThreadsInsightsCache = {
+    ...cache,
+    ranges: pruneInsightsCache(cache.ranges),
+  };
+  await upsertSetting(db, THREADS_INSIGHTS_CACHE_KEY, JSON.stringify(trimmed));
+}
+
+async function resolveThreadsUserId(
+  db: D1Database,
+  env: WorkerEnv,
+  accessToken: string
+): Promise<string> {
+  const envUserId = env.THREADS_USER_ID?.trim();
+  if (envUserId) return envUserId;
+
+  const cachedRow = await db
+    .prepare(`SELECT value FROM system_settings WHERE key = ?`)
+    .bind(THREADS_CACHED_USER_ID_KEY)
+    .first<{ value: string }>();
+  if (cachedRow?.value?.trim()) {
+    return cachedRow.value.trim();
+  }
+
+  const profile = await getThreadsProfile(accessToken);
+  await upsertSetting(db, THREADS_CACHED_USER_ID_KEY, profile.id);
+  if (profile.username) {
+    await upsertSetting(db, "threads_username", profile.username);
+  }
+  return profile.id;
+}
 
 export interface ThreadsProfile {
   id: string;
@@ -317,14 +491,7 @@ export async function publishPostToThreads(
     throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法發佈至 Threads。");
   }
 
-  let userId = env.THREADS_USER_ID?.trim();
-  if (!userId) {
-    const profile = await getThreadsProfile(tokenInfo.token);
-    userId = profile.id;
-    if (profile.username) {
-      await upsertSetting(db, "threads_username", profile.username);
-    }
-  }
+  const userId = await resolveThreadsUserId(db, env, tokenInfo.token);
 
   const safeText = params.text.trim().slice(0, 500);
   if (!safeText) {
@@ -474,28 +641,6 @@ export async function publishPostToThreads(
   };
 }
 
-export async function deletePostFromThreads(
-  db: D1Database,
-  env: WorkerEnv,
-  threadsPostId: string
-): Promise<void> {
-  const tokenInfo = await getEffectiveThreadsToken(db, env);
-  if (!tokenInfo.token) {
-    throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法從 Threads 刪除帖文。");
-  }
-
-  const url = `${THREADS_API_BASE}/${encodeURIComponent(threadsPostId)}?access_token=${encodeURIComponent(tokenInfo.token)}`;
-  const resp = await fetch(url, {
-    method: "DELETE",
-    signal: AbortSignal.timeout(12_000),
-  });
-
-  if (!resp.ok) {
-    const errText = (await resp.text()).slice(0, 300);
-    throw new Error(`Threads 刪除帖文失敗 (HTTP ${resp.status}): ${errText}`);
-  }
-}
-
 interface InsightMetric {
   name: string;
   values?: Array<{ value: number; end_time?: string }>;
@@ -515,8 +660,8 @@ function extractMetricValue(metrics: InsightMetric[], name: string): number {
 /**
  * Extracts per-day breakdown from a Threads time-series metric (`views.values[]`).
  */
-function extractDailySeries(metrics: InsightMetric[], name: string): Map<string, number> {
-  const out = new Map<string, number>();
+function extractDailySeries(metrics: InsightMetric[], name: string): Record<string, number> {
+  const out: Record<string, number> = {};
   const found = metrics.find((m) => m.name === name);
   if (!found || !Array.isArray(found.values)) return out;
   for (const pt of found.values) {
@@ -525,22 +670,81 @@ function extractDailySeries(metrics: InsightMetric[], name: string): Map<string,
     if (Number.isNaN(date.getTime())) continue;
     // Meta's end_time marks the end of the day bucket; subtract 12h so date bucket lands on the right calendar day
     const bucketDate = getVancouverDateString(new Date(date.getTime() - 12 * 60 * 60 * 1000));
-    out.set(bucketDate, Number(pt.value) || 0);
+    out[bucketDate] = Number(pt.value) || 0;
   }
   return out;
 }
 
+async function persistDailySnapshotsFromInsights(
+  db: D1Database,
+  followersCount: number,
+  dailyViews: Record<string, number>,
+  nowIso: string
+): Promise<void> {
+  const todayDate = getVancouverDateString(new Date(nowIso));
+  const stmts: D1PreparedStatement[] = [];
+
+  const upsertDayViewsStmt = db.prepare(
+    `INSERT INTO account_insights_snapshots
+      (id, snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at)
+     VALUES (?, ?, 0, ?, 0, 0, 0, 0, ?)
+     ON CONFLICT(snapshot_date) DO UPDATE SET
+       views = excluded.views,
+       synced_at = excluded.synced_at`
+  );
+
+  for (const [dateStr, dayViews] of Object.entries(dailyViews)) {
+    if (dateStr === todayDate) continue;
+    stmts.push(upsertDayViewsStmt.bind(`snap_${dateStr}`, dateStr, dayViews, nowIso));
+  }
+
+  const todayViews = dailyViews[todayDate] ?? 0;
+  stmts.push(
+    db
+      .prepare(
+        `INSERT INTO account_insights_snapshots
+          (id, snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at)
+         VALUES (?, ?, ?, ?, 0, 0, 0, 0, ?)
+         ON CONFLICT(snapshot_date) DO UPDATE SET
+           followers_count = CASE WHEN excluded.followers_count > 0 THEN excluded.followers_count ELSE account_insights_snapshots.followers_count END,
+           views = CASE WHEN excluded.views > 0 THEN excluded.views ELSE account_insights_snapshots.views END,
+           synced_at = excluded.synced_at`
+      )
+      .bind(`snap_${todayDate}`, todayDate, followersCount, todayViews, nowIso)
+  );
+
+  if (stmts.length > 0) {
+    await db.batch(stmts);
+  }
+}
+
+function formatBackoffClock(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return new Intl.DateTimeFormat("zh-Hant-CA", {
+    timeZone: "America/Vancouver",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(d);
+}
+
 /**
- * Fetches live account-level Threads insights for a custom [fromDate, toDate] range (YYYY-MM-DD in Vancouver).
- * Uses only 2 subrequests: followers_count (no date params) + engagement metrics over [since, until].
+ * Fetches account-level Threads insights for [fromDate, toDate] with D1 caching (30 min per range,
+ * 60 min for followers_count), sequential spacing, single retry on HTTP 500/429, and a 5-min
+ * circuit breaker to avoid triggering Meta Threads API rate limits or transient 500 bursts.
  */
 export async function fetchThreadsAccountInsightsRange(
   db: D1Database,
   env: WorkerEnv,
   fromDate: string,
-  toDate: string
+  toDate: string,
+  options?: { force?: boolean }
 ): Promise<{
   ok: boolean;
+  fromCache: boolean;
+  fetchedAt: string | null;
+  backoffUntil: string | null;
   followersCount: number;
   views: number;
   likes: number;
@@ -554,6 +758,9 @@ export async function fetchThreadsAccountInsightsRange(
   if (!tokenInfo.token) {
     return {
       ok: false,
+      fromCache: false,
+      fetchedAt: null,
+      backoffUntil: null,
       followersCount: 0,
       views: 0,
       likes: 0,
@@ -565,367 +772,391 @@ export async function fetchThreadsAccountInsightsRange(
     };
   }
 
-  let userId = env.THREADS_USER_ID?.trim();
-  if (!userId) {
-    const profile = await getThreadsProfile(tokenInfo.token);
-    userId = profile.id;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const force = Boolean(options?.force);
+  const { safeFrom, safeTo, sinceSec, untilSec } = buildSafeInsightsDateBounds(
+    fromDate,
+    toDate,
+    nowMs
+  );
+  const rangeKey = `${safeFrom}:${safeTo}`;
+
+  const cache = await loadInsightsCache(db);
+  const cachedRange = cache.ranges[rangeKey];
+  const cachedFollowers = cache.followers;
+
+  const isRangeFresh =
+    Boolean(cachedRange?.fetchedAt) &&
+    nowMs - Date.parse(cachedRange!.fetchedAt) < RANGE_CACHE_TTL_MS;
+  const isFollowersFresh =
+    Boolean(cachedFollowers?.fetchedAt) &&
+    nowMs - Date.parse(cachedFollowers!.fetchedAt) < FOLLOWERS_CACHE_TTL_MS;
+
+  // 1. Fresh D1 cache hit -> 0 Threads API calls!
+  if (!force && isRangeFresh && cachedRange) {
+    return {
+      ok: true,
+      fromCache: true,
+      fetchedAt: cachedRange.fetchedAt,
+      backoffUntil: cache.backoffUntil ?? null,
+      followersCount: cachedFollowers?.count ?? 0,
+      views: cachedRange.views,
+      likes: cachedRange.likes,
+      replies: cachedRange.replies,
+      reposts: cachedRange.reposts,
+      quotes: cachedRange.quotes,
+      dailyViews: new Map(Object.entries(cachedRange.dailyViews)),
+      errors: [],
+    };
   }
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  const fromUtcMs = Date.parse(getVancouverDayStartUtcIso(fromDate));
-  const [ty, tm, td] = toDate.split("-").map(Number);
-  const nextDayStr = new Date(Date.UTC(ty, tm - 1, td + 1, 12, 0, 0)).toISOString().slice(0, 10);
-  const toUtcEndMs = Date.parse(getVancouverDayStartUtcIso(nextDayStr));
+  // 2. Active circuit-breaker backoff -> 0 Threads API calls, serve stale cache if available!
+  if (!force && cache.backoffUntil && Date.parse(cache.backoffUntil) > nowMs) {
+    const untilClock = formatBackoffClock(cache.backoffUntil);
+    const notice = `Meta Threads API 暫時忙碌，系統保護暫停請求至 ${untilClock || "稍後"}（目前顯示快取數據）`;
+    if (cachedRange) {
+      return {
+        ok: true,
+        fromCache: true,
+        fetchedAt: cachedRange.fetchedAt,
+        backoffUntil: cache.backoffUntil,
+        followersCount: cachedFollowers?.count ?? 0,
+        views: cachedRange.views,
+        likes: cachedRange.likes,
+        replies: cachedRange.replies,
+        reposts: cachedRange.reposts,
+        quotes: cachedRange.quotes,
+        dailyViews: new Map(Object.entries(cachedRange.dailyViews)),
+        errors: [notice],
+      };
+    }
+    return {
+      ok: false,
+      fromCache: true,
+      fetchedAt: null,
+      backoffUntil: cache.backoffUntil,
+      followersCount: cachedFollowers?.count ?? 0,
+      views: 0,
+      likes: 0,
+      replies: 0,
+      reposts: 0,
+      quotes: 0,
+      dailyViews: new Map(),
+      errors: [notice],
+    };
+  }
 
-  const sinceSec = Math.max(THREADS_INSIGHTS_MIN_SINCE, Math.floor(fromUtcMs / 1000));
-  const untilSec = Math.min(nowSec, Math.max(sinceSec + 60, Math.floor(toUtcEndMs / 1000)));
-
+  const userId = await resolveThreadsUserId(db, env, tokenInfo.token);
   const errors: string[] = [];
-  let followersCount = 0;
-  let views = 0;
-  let likes = 0;
-  let replies = 0;
-  let reposts = 0;
-  let quotes = 0;
-  let dailyViews = new Map<string, number>();
-  let anySuccess = false;
+  let followersCount = cachedFollowers?.count ?? 0;
+  let followersUpdated = false;
+  let transientHit = false;
 
-  const [followersResp, engRespInitial] = await Promise.all([
-    fetch(
-      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=followers_count&access_token=${encodeURIComponent(tokenInfo.token)}`,
-      { signal: AbortSignal.timeout(10_000) }
-    ),
-    fetch(
-      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&since=${sinceSec}&until=${untilSec}&access_token=${encodeURIComponent(tokenInfo.token)}`,
-      { signal: AbortSignal.timeout(10_000) }
-    ),
-  ]);
+  // 3. Followers count: reuse 60-min cache unless expired or forced (saves 1 call on date switching!)
+  if (force || !isFollowersFresh) {
+    const fRes = await fetchThreadsApiWithRetry(
+      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=followers_count&access_token=${encodeURIComponent(tokenInfo.token)}`
+    );
+    if (fRes.ok && fRes.json && typeof fRes.json === "object") {
+      const fMetrics = ((fRes.json as { data?: InsightMetric[] }).data ?? []);
+      followersCount = extractMetricValue(fMetrics, "followers_count");
+      cache.followers = { count: followersCount, fetchedAt: nowIso };
+      followersUpdated = true;
+    } else if (fRes.isTransient) {
+      transientHit = true;
+      errors.push(`Meta Threads 伺服器暫時忙碌（追蹤人數 HTTP ${fRes.status || "timeout"}），已先使用快取數據`);
+    } else {
+      errors.push(`追蹤人數查詢失敗 (HTTP ${fRes.status}): ${fRes.bodyText.slice(0, 140)}`);
+    }
 
-  if (followersResp.ok) {
-    const fJson = (await followersResp.json()) as { data?: InsightMetric[] };
-    followersCount = extractMetricValue(fJson.data ?? [], "followers_count");
-    anySuccess = true;
-  } else {
-    errors.push(`追蹤人數查詢失敗 (HTTP ${followersResp.status}): ${(await followersResp.text()).slice(0, 180)}`);
+    // Gentle spacing between Meta API calls to avoid burst throttling
+    await sleep(350);
   }
 
-  let engResp = engRespInitial;
-  if (!engResp.ok && engResp.status === 400) {
-    engResp = await fetch(
-      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`,
-      { signal: AbortSignal.timeout(10_000) }
+  // 4. Engagement metrics for [safeFrom, safeTo] (1 single call; retry once inside helper on transient 500/429)
+  let engRes = await fetchThreadsApiWithRetry(
+    `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&since=${sinceSec}&until=${untilSec}&access_token=${encodeURIComponent(tokenInfo.token)}`
+  );
+
+  // Only retry without date params if Meta rejected the date params with HTTP 400 (not on 500/429)
+  if (!engRes.ok && engRes.status === 400 && !engRes.isTransient) {
+    await sleep(300);
+    engRes = await fetchThreadsApiWithRetry(
+      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`
     );
   }
 
-  if (engResp.ok) {
-    const engJson = (await engResp.json()) as { data?: InsightMetric[] };
-    const metrics = engJson.data ?? [];
-    views = extractMetricValue(metrics, "views");
-    likes = extractMetricValue(metrics, "likes");
-    replies = extractMetricValue(metrics, "replies");
-    reposts = extractMetricValue(metrics, "reposts");
-    quotes = extractMetricValue(metrics, "quotes");
-    dailyViews = extractDailySeries(metrics, "views");
-    anySuccess = true;
+  if (engRes.ok && engRes.json && typeof engRes.json === "object") {
+    const metrics = ((engRes.json as { data?: InsightMetric[] }).data ?? []);
+    const views = extractMetricValue(metrics, "views");
+    const likes = extractMetricValue(metrics, "likes");
+    const replies = extractMetricValue(metrics, "replies");
+    const reposts = extractMetricValue(metrics, "reposts");
+    const quotes = extractMetricValue(metrics, "quotes");
+    const dailyViewsObj = extractDailySeries(metrics, "views");
+
+    cache.ranges[rangeKey] = {
+      fromDate: safeFrom,
+      toDate: safeTo,
+      views,
+      likes,
+      replies,
+      reposts,
+      quotes,
+      dailyViews: dailyViewsObj,
+      fetchedAt: nowIso,
+    };
+    if (!transientHit) {
+      cache.backoffUntil = null;
+    }
+
+    await Promise.all([
+      saveInsightsCache(db, cache),
+      persistDailySnapshotsFromInsights(db, followersCount, dailyViewsObj, nowIso),
+    ]);
+
+    return {
+      ok: true,
+      fromCache: false,
+      fetchedAt: nowIso,
+      backoffUntil: cache.backoffUntil ?? null,
+      followersCount,
+      views,
+      likes,
+      replies,
+      reposts,
+      quotes,
+      dailyViews: new Map(Object.entries(dailyViewsObj)),
+      errors,
+    };
+  }
+
+  if (engRes.isTransient) {
+    transientHit = true;
+    errors.push(
+      `Meta Threads 伺服器暫時忙碌（區間數據 HTTP ${engRes.status || "timeout"}），已先顯示快取數據，系統將暫停請求 5 分鐘`
+    );
   } else {
-    errors.push(`區間數據查詢失敗 (HTTP ${engResp.status}): ${(await engResp.text()).slice(0, 180)}`);
+    errors.push(`區間數據查詢失敗 (HTTP ${engRes.status}): ${engRes.bodyText.slice(0, 140)}`);
+  }
+
+  if (transientHit) {
+    cache.backoffUntil = new Date(nowMs + TRANSIENT_BACKOFF_MS).toISOString();
+    await saveInsightsCache(db, cache);
+  } else if (followersUpdated) {
+    await saveInsightsCache(db, cache);
+  }
+
+  // Graceful fallback to stale cached range if we have one
+  if (cachedRange) {
+    return {
+      ok: true,
+      fromCache: true,
+      fetchedAt: cachedRange.fetchedAt,
+      backoffUntil: cache.backoffUntil ?? null,
+      followersCount,
+      views: cachedRange.views,
+      likes: cachedRange.likes,
+      replies: cachedRange.replies,
+      reposts: cachedRange.reposts,
+      quotes: cachedRange.quotes,
+      dailyViews: new Map(Object.entries(cachedRange.dailyViews)),
+      errors,
+    };
   }
 
   return {
-    ok: anySuccess,
+    ok: followersUpdated,
+    fromCache: false,
+    fetchedAt: followersUpdated ? nowIso : null,
+    backoffUntil: cache.backoffUntil ?? null,
     followersCount,
-    views,
-    likes,
-    replies,
-    reposts,
-    quotes,
-    dailyViews,
+    views: 0,
+    likes: 0,
+    replies: 0,
+    reposts: 0,
+    quotes: 0,
+    dailyViews: new Map(),
     errors,
   };
 }
 
 /**
- * Full Threads account sync:
- * 1. Imports up to `syncLimit` (20-100) published posts from the Threads account (`/{userId}/threads`)
- * 2. Stores TRUE single-day metrics into `account_insights_snapshots`:
- *    - Daily `views` history for the past 30 days from Meta's daily time-series
- *    - Today's actual single-day `likes`, `replies`, `reposts`, `quotes` (queried with today's 1-day window, NOT 30-day sum!)
- *    - Today's current `followers_count`
- * 3. Fetches per-post insights for up to 35 posts (prioritizing unsynced posts first, staying under 50 subrequests)
+ * Lightweight Threads account sync (reduces Meta API traffic by ~95%):
+ * - Manual sync: enforces 60s cooldown and makes ONLY 2 account-level Insights calls
+ *   (followers_count + engagement range), updating D1 range cache + daily snapshots.
+ * - Daily Cron (or when < 10 style samples exist and > 12h since last import): makes at most
+ *   1 additional `/{userId}/threads` call to refresh Gemini's writing-style samples.
+ * - ZERO per-post `/{postId}/insights` loop calls!
  */
 export async function syncThreadsAnalytics(
   db: D1Database,
   env: WorkerEnv,
-  customLimit?: number
+  options?: {
+    force?: boolean;
+    includePostsImport?: boolean;
+    fromDate?: string;
+    toDate?: string;
+  }
 ): Promise<{
   importedPosts: number;
-  syncedPosts: number;
   accountSynced: boolean;
+  cooldown?: boolean;
+  cooldownRemainingSeconds?: number;
   errors: string[];
 }> {
   const tokenInfo = await getEffectiveThreadsToken(db, env);
   if (!tokenInfo.token) {
-    throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法同步 Threads 帳號與數據。");
+    throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法同步 Threads 帳號數據。");
+  }
+
+  const nowMs = Date.now();
+  const now = new Date(nowMs);
+  const nowIso = now.toISOString();
+  const todayDate = getVancouverDateString(now);
+  const [y, m, d] = todayDate.split("-").map(Number);
+  const defaultFrom = new Date(Date.UTC(y, m - 1, d - 29, 12, 0, 0)).toISOString().slice(0, 10);
+
+  const fromDate = options?.fromDate || defaultFrom;
+  const toDate = options?.toDate || todayDate;
+  const cache = await loadInsightsCache(db);
+
+  // Protect Meta API from rapid manual Sync clicks (60s cooldown)
+  if (!options?.includePostsImport && cache.lastSyncAt) {
+    const elapsedMs = nowMs - Date.parse(cache.lastSyncAt);
+    if (Number.isFinite(elapsedMs) && elapsedMs < MANUAL_SYNC_COOLDOWN_MS) {
+      const remaining = Math.max(1, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - elapsedMs) / 1000));
+      return {
+        importedPosts: 0,
+        accountSynced: false,
+        cooldown: true,
+        cooldownRemainingSeconds: remaining,
+        errors: [],
+      };
+    }
   }
 
   const settings = await getAllSettings(db, env);
-  const syncLimit = Math.max(
-    10,
-    Math.min(100, Math.floor(customLimit ?? settings.threads_sync_limit ?? 50))
-  );
-
+  const syncLimit = Math.max(10, Math.min(100, Math.floor(settings.threads_sync_limit ?? 50)));
   const errors: string[] = [];
-  let accountSynced = false;
   let importedPosts = 0;
-  let userId = env.THREADS_USER_ID?.trim();
 
-  if (!userId) {
-    const profile = await getThreadsProfile(tokenInfo.token);
-    userId = profile.id;
-    if (profile.username) {
-      await upsertSetting(db, "threads_username", profile.username);
+  const userId = await resolveThreadsUserId(db, env, tokenInfo.token);
+
+  // 1. Sync account insights for [fromDate, toDate] (2 spaced calls max; populates D1 cache + snapshots)
+  const rangeRes = await fetchThreadsAccountInsightsRange(db, env, fromDate, toDate, {
+    force: true,
+  });
+  const accountSynced = rangeRes.ok && !rangeRes.fromCache;
+  if (rangeRes.errors.length > 0) {
+    errors.push(...rangeRes.errors);
+  }
+
+  // 2. Refresh past post text for Gemini style reference at most once every 12h (1 single call)
+  const lastImportMs = cache.lastPostsImportAt ? Date.parse(cache.lastPostsImportAt) : 0;
+  const importIntervalElapsed =
+    !Number.isFinite(lastImportMs) || nowMs - lastImportMs >= POSTS_IMPORT_MIN_INTERVAL_MS;
+
+  let shouldImportPosts = Boolean(options?.includePostsImport && importIntervalElapsed);
+  if (!shouldImportPosts && importIntervalElapsed) {
+    const countRow = await db
+      .prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`)
+      .first<{ cnt: number }>();
+    if ((countRow?.cnt ?? 0) < 10) {
+      shouldImportPosts = true;
     }
   }
 
-  const now = new Date();
-  const nowIso = now.toISOString();
-  const todayDate = getVancouverDateString(now);
+  if (shouldImportPosts) {
+    try {
+      await sleep(350);
+      const [remotePosts, channelsRes] = await Promise.all([
+        fetchUserThreadsPosts(tokenInfo.token, userId, syncLimit),
+        db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
+      ]);
+      const channels = channelsRes.results;
 
-  // 1. Import/update published posts from the user's Threads account (1 subrequest)
-  try {
-    const [remotePosts, channelsRes] = await Promise.all([
-      fetchUserThreadsPosts(tokenInfo.token, userId, syncLimit),
-      db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
-    ]);
-    const channels = channelsRes.results;
-
-    const upsertPostStmt = db.prepare(
-      `INSERT INTO posts (
-        id, feed_item_id, channel_id, style_id, content, media_type, image_url,
-        topic_tag, source_url, status, threads_post_id, threads_permalink,
-        published_at, created_at, updated_at
-      ) VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'published', ?, ?, ?, ?, ?)
-      ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
-        content = CASE WHEN excluded.content != '' THEN excluded.content ELSE posts.content END,
-        media_type = excluded.media_type,
-        image_url = COALESCE(excluded.image_url, posts.image_url),
-        topic_tag = COALESCE(excluded.topic_tag, posts.topic_tag),
-        threads_permalink = COALESCE(excluded.threads_permalink, posts.threads_permalink),
-        published_at = COALESCE(excluded.published_at, posts.published_at),
-        channel_id = COALESCE(posts.channel_id, excluded.channel_id),
-        status = 'published',
-        updated_at = excluded.updated_at`
-    );
-
-    const postStatements: D1PreparedStatement[] = [];
-    for (const rp of remotePosts) {
-      if (!rp.id) continue;
-      const text = (rp.text ?? "").trim();
-      const mediaUrl = rp.media_url || rp.thumbnail_url || null;
-      const normalizedMediaType: "TEXT" | "IMAGE" = mediaUrl ? "IMAGE" : "TEXT";
-      const detectedChannelId = text ? detectChannelIdFromText(text, channels) : null;
-      const publishedAt = rp.timestamp ? new Date(rp.timestamp).toISOString() : nowIso;
-
-      postStatements.push(
-        upsertPostStmt.bind(
-          `th_${rp.id}`,
-          detectedChannelId,
-          text || "(媒體帖文)",
-          normalizedMediaType,
-          mediaUrl,
-          rp.topic_tag?.trim() || null,
-          rp.id,
-          rp.permalink || null,
-          publishedAt,
-          publishedAt,
-          nowIso
-        )
+      const upsertPostStmt = db.prepare(
+        `INSERT INTO posts (
+          id, feed_item_id, channel_id, style_id, content, media_type, image_url,
+          topic_tag, source_url, status, threads_post_id, threads_permalink,
+          published_at, created_at, updated_at
+        ) VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'published', ?, ?, ?, ?, ?)
+        ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
+          content = CASE WHEN excluded.content != '' THEN excluded.content ELSE posts.content END,
+          media_type = excluded.media_type,
+          image_url = COALESCE(excluded.image_url, posts.image_url),
+          topic_tag = COALESCE(excluded.topic_tag, posts.topic_tag),
+          threads_permalink = COALESCE(excluded.threads_permalink, posts.threads_permalink),
+          published_at = COALESCE(excluded.published_at, posts.published_at),
+          channel_id = COALESCE(posts.channel_id, excluded.channel_id),
+          status = 'published',
+          updated_at = excluded.updated_at`
       );
-    }
 
-    if (postStatements.length > 0) {
-      await db.batch(postStatements);
-      importedPosts = postStatements.length;
-    }
-  } catch (err) {
-    errors.push(`讀取帳號過往帖文失敗：${err instanceof Error ? err.message : String(err)}`);
-  }
+      const postStatements: D1PreparedStatement[] = [];
+      for (const rp of remotePosts) {
+        if (!rp.id) continue;
+        const text = (rp.text ?? "").trim();
+        const mediaUrl = rp.media_url || rp.thumbnail_url || null;
+        const normalizedMediaType: "TEXT" | "IMAGE" = mediaUrl ? "IMAGE" : "TEXT";
+        const detectedChannelId = text ? detectChannelIdFromText(text, channels) : null;
+        const publishedAt = rp.timestamp ? new Date(rp.timestamp).toISOString() : nowIso;
 
-  // 2. Sync TRUE daily snapshots (3 subrequests total: followers + 30d daily views + today's 1-day engagement)
-  try {
-    const [y, m, d] = todayDate.split("-").map(Number);
-    const thirtyDaysAgoStr = new Date(Date.UTC(y, m - 1, d - 29, 12, 0, 0))
-      .toISOString()
-      .slice(0, 10);
-
-    const range30 = await fetchThreadsAccountInsightsRange(db, env, thirtyDaysAgoStr, todayDate);
-    if (range30.errors.length > 0) {
-      errors.push(...range30.errors);
-    }
-
-    // Fetch TODAY's single-day engagement metrics (so today's snapshot does NOT store the 30-day sum!)
-    const todayStartSec = Math.max(
-      THREADS_INSIGHTS_MIN_SINCE,
-      Math.floor(Date.parse(getVancouverDayStartUtcIso(todayDate)) / 1000)
-    );
-    const nowSec = Math.max(todayStartSec + 60, Math.floor(now.getTime() / 1000));
-    const todayResp = await fetch(
-      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&since=${todayStartSec}&until=${nowSec}&access_token=${encodeURIComponent(tokenInfo.token)}`,
-      { signal: AbortSignal.timeout(10_000) }
-    );
-
-    let todayViews = range30.dailyViews.get(todayDate) ?? 0;
-    let todayLikes = 0;
-    let todayReplies = 0;
-    let todayReposts = 0;
-    let todayQuotes = 0;
-
-    if (todayResp.ok) {
-      const tJson = (await todayResp.json()) as { data?: InsightMetric[] };
-      const tMetrics = tJson.data ?? [];
-      todayViews = extractMetricValue(tMetrics, "views") || todayViews;
-      todayLikes = extractMetricValue(tMetrics, "likes");
-      todayReplies = extractMetricValue(tMetrics, "replies");
-      todayReposts = extractMetricValue(tMetrics, "reposts");
-      todayQuotes = extractMetricValue(tMetrics, "quotes");
-      accountSynced = true;
-    }
-
-    const snapStmts: D1PreparedStatement[] = [];
-
-    // Persist historical per-day views from Meta's 30-day daily series (without overwriting prior days' likes/followers)
-    const upsertHistoricalViewsStmt = db.prepare(
-      `INSERT INTO account_insights_snapshots
-        (id, snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at)
-       VALUES (?, ?, 0, ?, 0, 0, 0, 0, ?)
-       ON CONFLICT(snapshot_date) DO UPDATE SET
-         views = excluded.views,
-         synced_at = excluded.synced_at`
-    );
-
-    for (const [dateStr, dayViews] of range30.dailyViews.entries()) {
-      if (dateStr === todayDate) continue;
-      snapStmts.push(
-        upsertHistoricalViewsStmt.bind(`snap_${dateStr}`, dateStr, dayViews, nowIso)
-      );
-    }
-
-    // Persist TODAY's complete single-day snapshot
-    if (range30.ok || accountSynced) {
-      snapStmts.push(
-        db
-          .prepare(
-            `INSERT INTO account_insights_snapshots
-              (id, snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(snapshot_date) DO UPDATE SET
-               followers_count = excluded.followers_count,
-               views = excluded.views,
-               likes = excluded.likes,
-               replies = excluded.replies,
-               reposts = excluded.reposts,
-               quotes = excluded.quotes,
-               synced_at = excluded.synced_at`
-          )
-          .bind(
-            `snap_${todayDate}`,
-            todayDate,
-            range30.followersCount,
-            todayViews,
-            todayLikes,
-            todayReplies,
-            todayReposts,
-            todayQuotes,
+        postStatements.push(
+          upsertPostStmt.bind(
+            `th_${rp.id}`,
+            detectedChannelId,
+            text || "(媒體帖文)",
+            normalizedMediaType,
+            mediaUrl,
+            rp.topic_tag?.trim() || null,
+            rp.id,
+            rp.permalink || null,
+            publishedAt,
+            publishedAt,
             nowIso
           )
-      );
-      accountSynced = true;
-    }
-
-    if (snapStmts.length > 0) {
-      await db.batch(snapStmts);
-    }
-  } catch (err) {
-    errors.push(`帳號數據例外：${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  // 3. Media-level insights for up to 35 posts (prioritize unsynced posts first so 50-100 posts fill progressively)
-  const { results: publishedPosts } = await db
-    .prepare(
-      `SELECT id, threads_post_id FROM posts
-       WHERE status = 'published' AND threads_post_id IS NOT NULL
-       ORDER BY CASE WHEN metrics_synced_at IS NULL THEN 0 ELSE 1 END, published_at DESC
-       LIMIT 35`
-    )
-    .all<{ id: string; threads_post_id: string }>();
-
-  const updates: D1PreparedStatement[] = [];
-  const updateStmt = db.prepare(
-    `UPDATE posts
-     SET views = ?, likes = ?, replies = ?, reposts = ?, quotes = ?, shares = ?, metrics_synced_at = ?
-     WHERE id = ?`
-  );
-
-  for (const post of publishedPosts) {
-    try {
-      const fullMetricsUrl = `${THREADS_API_BASE}/${encodeURIComponent(post.threads_post_id)}/insights?metric=views,likes,replies,reposts,quotes,shares&access_token=${encodeURIComponent(tokenInfo.token)}`;
-      let resp = await fetch(fullMetricsUrl, { signal: AbortSignal.timeout(8_000) });
-
-      if (!resp.ok && resp.status === 400) {
-        const coreMetricsUrl = `${THREADS_API_BASE}/${encodeURIComponent(post.threads_post_id)}/insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`;
-        resp = await fetch(coreMetricsUrl, { signal: AbortSignal.timeout(8_000) });
+        );
       }
 
-      if (!resp.ok) {
-        const err = (await resp.text()).slice(0, 150);
-        errors.push(`帖文 ${post.threads_post_id}: HTTP ${resp.status} ${err}`);
-        continue;
+      if (postStatements.length > 0) {
+        await db.batch(postStatements);
+        importedPosts = postStatements.length;
       }
 
-      const json = (await resp.json()) as { data?: InsightMetric[] };
-      const metrics = json.data ?? [];
-      updates.push(
-        updateStmt.bind(
-          extractMetricValue(metrics, "views"),
-          extractMetricValue(metrics, "likes"),
-          extractMetricValue(metrics, "replies"),
-          extractMetricValue(metrics, "reposts"),
-          extractMetricValue(metrics, "quotes"),
-          extractMetricValue(metrics, "shares"),
-          nowIso,
-          post.id
-        )
-      );
+      const freshCache = await loadInsightsCache(db);
+      freshCache.lastPostsImportAt = nowIso;
+      freshCache.lastSyncAt = nowIso;
+      await saveInsightsCache(db, freshCache);
     } catch (err) {
-      errors.push(
-        `帖文 ${post.threads_post_id}: ${err instanceof Error ? err.message : String(err)}`
-      );
+      errors.push(`更新 Gemini 參考樣本失敗：${err instanceof Error ? err.message : String(err)}`);
     }
-  }
-
-  if (updates.length > 0) {
-    await db.batch(updates);
+  } else {
+    const freshCache = await loadInsightsCache(db);
+    freshCache.lastSyncAt = nowIso;
+    await saveInsightsCache(db, freshCache);
   }
 
   await writeLog(
     db,
     errors.length > 0 ? "warn" : "success",
     "threads",
-    `已同步 Threads（上限 ${syncLimit} 篇）：匯入 ${importedPosts} 篇帖文、更新 ${updates.length} 篇數據${accountSynced ? "及每日帳號分析" : ""}`,
+    `已同步 Threads 帳號數據（${fromDate} 至 ${toDate}）${importedPosts > 0 ? `，並更新 ${importedPosts} 篇 Gemini 風格樣本` : ""}`,
     {
-      syncLimit,
+      fromDate,
+      toDate,
       importedPosts,
-      syncedPosts: updates.length,
       accountSynced,
       errorsCount: errors.length,
-      errors: errors.slice(0, 5),
+      errors: errors.slice(0, 3),
       username: settings.threads_username,
     }
   );
 
   return {
     importedPosts,
-    syncedPosts: updates.length,
     accountSynced,
     errors,
   };

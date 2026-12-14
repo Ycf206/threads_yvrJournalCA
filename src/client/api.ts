@@ -189,17 +189,7 @@ export const api = {
       }>;
     }>("/api/sources/crawl-all", { method: "POST" }),
 
-  // Posts & Analytics (Tab 3 — Published Threads Account Posts)
-  getPosts: (params: { channelId?: string; search?: string; limit?: number; offset?: number }) => {
-    const qs = new URLSearchParams();
-    if (params.channelId) qs.set("channelId", params.channelId);
-    if (params.search) qs.set("search", params.search);
-    if (params.limit) qs.set("limit", String(params.limit));
-    if (params.offset !== undefined) qs.set("offset", String(params.offset));
-    return request<{ posts: Post[]; total: number; limit: number; offset: number }>(
-      `/api/posts?${qs.toString()}`
-    );
-  },
+  // Publishing & Account Analytics (Tab 3 — Account Analytics Only)
   publishDirectPost: (payload: {
     content: string;
     channel_id: string | null;
@@ -257,29 +247,25 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  deletePost: (id: string, deleteFromThreads = false) =>
-    request<{ ok: boolean; deletedRemote: boolean }>(
-      `/api/posts/${encodeURIComponent(id)}?deleteFromThreads=${deleteFromThreads}`,
-      { method: "DELETE" }
-    ),
-  getAnalytics: (params?: { from?: string; to?: string; live?: boolean }) => {
+  getAnalytics: (params?: { from?: string; to?: string; force?: boolean }) => {
     const qs = new URLSearchParams();
     if (params?.from) qs.set("from", params.from);
     if (params?.to) qs.set("to", params.to);
-    if (params?.live === false) qs.set("live", "0");
+    if (params?.force) qs.set("force", "1");
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<AnalyticsSummary>(`/api/analytics${suffix}`);
   },
-  syncAnalytics: (limit?: number) =>
+  syncAnalytics: (params?: { from?: string; to?: string }) =>
     request<{
       ok: boolean;
       importedPosts: number;
-      syncedPosts: number;
       accountSynced: boolean;
+      cooldown?: boolean;
+      cooldownRemainingSeconds?: number;
       errors: string[];
     }>("/api/analytics/sync", {
       method: "POST",
-      body: JSON.stringify(limit ? { limit } : {}),
+      body: JSON.stringify(params ?? {}),
     }),
 
   // Channels (Tab 4)
