@@ -48,7 +48,6 @@ export function PostsTab({
   // Filters, sorting & pagination
   const [search, setSearch] = useState("");
   const [channelId, setChannelId] = useState("");
-  const [mediaType, setMediaType] = useState<"" | "TEXT" | "IMAGE">("");
   const [sortBy, setSortBy] = useState<PostSortKey>("newest");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -64,7 +63,6 @@ export function PostsTab({
     try {
       const res = await api.getPosts({
         channelId: channelId || undefined,
-        mediaType: mediaType || undefined,
         search: search.trim() || undefined,
         sort: sortBy,
         limit: pageSize,
@@ -86,7 +84,7 @@ export function PostsTab({
         setLoading(false);
       }
     }
-  }, [channelId, mediaType, search, sortBy, page, pageSize, notify]);
+  }, [channelId, search, sortBy, page, pageSize, notify]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -191,21 +189,6 @@ export function PostsTab({
             <option value="__none__">未分類</option>
           </select>
 
-          {/* Media Type Filter */}
-          <select
-            aria-label="篩選類型"
-            value={mediaType}
-            onChange={(e) => {
-              setMediaType(e.target.value as "" | "TEXT" | "IMAGE");
-              setPage(1);
-            }}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-          >
-            <option value="">全部類型</option>
-            <option value="TEXT">純文字</option>
-            <option value="IMAGE">附圖片</option>
-          </select>
-
           {/* Sort */}
           <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
             <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
@@ -284,11 +267,11 @@ export function PostsTab({
       ) : posts.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center space-y-3">
           <p className="text-sm font-medium text-slate-700">
-            {search || channelId || mediaType
+            {search || channelId
               ? "找不到符合篩選條件的帖文"
               : "尚未載入帳號過往帖文，請點擊同步匯入"}
           </p>
-          {!search && !channelId && !mediaType && (
+          {!search && !channelId && (
             <button
               type="button"
               disabled={syncing}

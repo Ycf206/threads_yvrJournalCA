@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Loader2,
   RefreshCw,
   RotateCcw,
@@ -14,14 +13,6 @@ import {
 import type { LogCategory, LogLevel, SystemLog } from "../../shared/types";
 import { api } from "../api";
 import { formatVancouverTime, LOG_CATEGORY_LABELS, LOG_LEVEL_META } from "../utils";
-
-const RETENTION_OPTIONS = [1, 3, 7];
-
-function normalizeLogRetention(days: number): number {
-  if (days <= 1) return 1;
-  if (days <= 3) return 3;
-  return 7;
-}
 
 const LEVEL_FILTER_PILLS: Array<{
   value: "" | LogLevel;
@@ -36,12 +27,10 @@ const LEVEL_FILTER_PILLS: Array<{
 ];
 
 interface LogsTabProps {
-  retentionDays: number;
-  onRetentionUpdated: () => Promise<void>;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabProps) {
+export function LogsTab({ notify }: LogsTabProps) {
   const [logs, setLogs] = useState<SystemLog[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -55,15 +44,7 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
   const [offset, setOffset] = useState(0);
   const limit = 50;
 
-  const [selectedRetention, setSelectedRetention] = useState(() =>
-    normalizeLogRetention(retentionDays)
-  );
-  const [savingRetention, setSavingRetention] = useState(false);
   const [pruning, setPruning] = useState(false);
-
-  useEffect(() => {
-    setSelectedRetention(normalizeLogRetention(retentionDays));
-  }, [retentionDays]);
 
   const loadLogs = useCallback(async () => {
     setLoading(true);
@@ -92,20 +73,6 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
     }, 150);
     return () => clearTimeout(timer);
   }, [loadLogs]);
-
-  async function handleSaveRetention(nextDays: number) {
-    setSelectedRetention(nextDays);
-    setSavingRetention(true);
-    try {
-      await api.updateSettings({ logRetentionDays: nextDays });
-      notify("success", `日誌保存時限已設為 ${nextDays} 天`);
-      await onRetentionUpdated();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "更新保存時限失敗");
-    } finally {
-      setSavingRetention(false);
-    }
-  }
 
   async function handleClearAll() {
     if (!confirm("確定要清空所有系統日誌？")) return;
@@ -156,23 +123,6 @@ export function LogsTab({ retentionDays, onRetentionUpdated, notify }: LogsTabPr
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs">
-              <Clock className="h-3.5 w-3.5 text-slate-500" />
-              <select
-                aria-label="日誌保存天數"
-                disabled={savingRetention}
-                value={selectedRetention}
-                onChange={(e) => void handleSaveRetention(Number(e.target.value))}
-                className="bg-transparent text-xs font-medium text-slate-800 focus:outline-none"
-              >
-                {RETENTION_OPTIONS.map((days) => (
-                  <option key={days} value={days}>
-                    保留 {days} 天
-                  </option>
-                ))}
-              </select>
-            </div>
-
             <button
               type="button"
               disabled={pruning}

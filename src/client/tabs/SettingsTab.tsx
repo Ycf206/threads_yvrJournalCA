@@ -32,12 +32,10 @@ import {
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
 
-const LOG_RETENTION_OPTIONS = [1, 3, 7];
+const LOG_RETENTION_OPTIONS = [1, 3];
 
 function normalizeLogRetention(days: number): number {
-  if (days <= 1) return 1;
-  if (days <= 3) return 3;
-  return 7;
+  return days <= 1 ? 1 : 3;
 }
 
 interface SettingsTabProps {

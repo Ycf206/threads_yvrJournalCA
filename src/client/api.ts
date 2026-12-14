@@ -192,7 +192,6 @@ export const api = {
   // Posts History & Account Analytics (Tab 3 & Tab 4)
   getPosts: (params: {
     channelId?: string;
-    mediaType?: "TEXT" | "IMAGE";
     search?: string;
     sort?: "newest" | "oldest" | "views" | "likes" | "engagement";
     limit?: number;
@@ -200,7 +199,6 @@ export const api = {
   }) => {
     const qs = new URLSearchParams();
     if (params.channelId) qs.set("channelId", params.channelId);
-    if (params.mediaType) qs.set("mediaType", params.mediaType);
     if (params.search) qs.set("search", params.search);
     if (params.sort) qs.set("sort", params.sort);
     if (params.limit) qs.set("limit", String(params.limit));

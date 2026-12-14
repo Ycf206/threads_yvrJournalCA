@@ -91,9 +91,12 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
   const rawFeedDays = Number(raw.get("feed_retention_days") ?? "1") || 1;
   const feedRetentionDays = rawFeedDays >= 3 ? 3 : 1;
 
+  const rawLogDays = Number(raw.get("log_retention_days") ?? "3") || 3;
+  const logRetentionDays = rawLogDays <= 1 ? 1 : 3;
+
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
-    log_retention_days: Math.max(1, Math.min(365, Number(raw.get("log_retention_days") ?? "14") || 14)),
+    log_retention_days: logRetentionDays,
     feed_retention_days: feedRetentionDays,
     threads_sync_limit: Math.max(10, Math.min(100, Number(raw.get("threads_sync_limit") ?? "50") || 50)),
     gemini_model: raw.get("gemini_model") || env.GEMINI_DEFAULT_MODEL || "gemini-4-hydrogen",

@@ -372,11 +372,7 @@ export function App() {
             )}
 
             {activeTab === "logs" && status && (
-              <LogsTab
-                retentionDays={status.logRetentionDays}
-                onRetentionUpdated={loadBootstrap}
-                notify={notify}
-              />
+              <LogsTab notify={notify} />
             )}
           </>
         )}

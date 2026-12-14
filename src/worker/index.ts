@@ -342,7 +342,7 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.logRetentionDays === "number") {
     const raw = Math.floor(body.logRetentionDays);
-    const days = raw <= 1 ? 1 : raw <= 3 ? 3 : 7;
+    const days = raw <= 1 ? 1 : 3;
     updates.push(["log_retention_days", String(days)]);
   }
   if (typeof body.feedRetentionDays === "number") {
@@ -989,7 +989,6 @@ app.post("/api/sources/crawl-all", async (c) => {
 
 app.get("/api/posts", async (c) => {
   const channelId = c.req.query("channelId")?.trim();
-  const mediaType = c.req.query("mediaType")?.trim().toUpperCase();
   const search = c.req.query("search")?.trim();
   const sort = c.req.query("sort")?.trim() || "newest";
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
@@ -1003,10 +1002,6 @@ app.get("/api/posts", async (c) => {
   } else if (channelId) {
     where.push("p.channel_id = ?");
     params.push(channelId);
-  }
-  if (mediaType === "TEXT" || mediaType === "IMAGE") {
-    where.push("p.media_type = ?");
-    params.push(mediaType);
   }
   if (search) {
     where.push("(p.content LIKE ? OR COALESCE(p.topic_tag, '') LIKE ?)");
