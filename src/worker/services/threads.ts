@@ -15,11 +15,11 @@ const THREADS_INSIGHTS_MIN_SINCE = 1712991600; // Meta minimum allowed timestamp
 const THREADS_INSIGHTS_CACHE_KEY = "threads_insights_cache_json";
 const THREADS_CACHED_USER_ID_KEY = "threads_user_id";
 
-const FOLLOWERS_CACHE_TTL_MS = 60 * 60 * 1000; // 60 min cache for followers_count
-const RANGE_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min cache per (fromDate, toDate) range
-const POSTS_IMPORT_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000; // At most once every 12h for Gemini style samples
-const MANUAL_SYNC_COOLDOWN_MS = 60 * 1000; // 60s cooldown between manual Sync clicks
-const TRANSIENT_BACKOFF_MS = 5 * 60 * 1000; // 5m circuit breaker when Meta returns HTTP 500/429
+const FOLLOWERS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min short-term cache for followers_count
+const RANGE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min short-term cache per (fromDate, toDate) range
+const MANUAL_SYNC_COOLDOWN_MS = 10 * 1000; // 10s anti-double-click guard only
+const TRANSIENT_BACKOFF_MS = 30 * 1000; // 30s brief outage shield (bypassed on manual sync)
+const PER_POST_INSIGHTS_LIMIT = 25; // Stays comfortably under Workers 50-subrequest limit
 const MAX_CACHED_RANGES = 8;
 const MAX_INSIGHTS_RANGE_DAYS = 90;
 
@@ -935,7 +935,7 @@ export async function fetchThreadsAccountInsightsRange(
   if (engRes.isTransient) {
     transientHit = true;
     errors.push(
-      `Meta Threads 伺服器暫時忙碌（區間數據 HTTP ${engRes.status || "timeout"}），已先顯示快取數據，系統將暫停請求 5 分鐘`
+      `Meta Threads 系統暫時異常（區間數據 HTTP ${engRes.status || "timeout"}），已先顯示快取數據，請稍後點擊同步重試`
     );
   } else {
     errors.push(`區間數據查詢失敗 (HTTP ${engRes.status}): ${engRes.bodyText.slice(0, 140)}`);
@@ -983,24 +983,25 @@ export async function fetchThreadsAccountInsightsRange(
 }
 
 /**
- * Lightweight Threads account sync (reduces Meta API traffic by ~95%):
- * - Manual sync: enforces 60s cooldown and makes ONLY 2 account-level Insights calls
- *   (followers_count + engagement range), updating D1 range cache + daily snapshots.
- * - Daily Cron (or when < 10 style samples exist and > 12h since last import): makes at most
- *   1 additional `/{userId}/threads` call to refresh Gemini's writing-style samples.
- * - ZERO per-post `/{postId}/insights` loop calls!
+ * Balanced Threads account & posts sync:
+ * - Short 10s anti-double-click guard on manual clicks (bypassed by daily Cron).
+ * - Always refreshes account insights for [fromDate, toDate] (2 calls) and persists D1 cache + snapshots.
+ * - Always imports up to `syncLimit` (20-100) published posts from Threads (1 call).
+ * - Updates per-post insights (`views,likes,replies,reposts,quotes`) for up to 25 posts in gentle
+ *   batches of 5 (prioritizing unsynced & stalest posts) so both the Posts tab and Channel Breakdown stay fresh.
  */
 export async function syncThreadsAnalytics(
   db: D1Database,
   env: WorkerEnv,
   options?: {
-    force?: boolean;
-    includePostsImport?: boolean;
+    limit?: number;
     fromDate?: string;
     toDate?: string;
+    skipCooldown?: boolean;
   }
 ): Promise<{
   importedPosts: number;
+  syncedPosts: number;
   accountSynced: boolean;
   cooldown?: boolean;
   cooldownRemainingSeconds?: number;
@@ -1008,7 +1009,7 @@ export async function syncThreadsAnalytics(
 }> {
   const tokenInfo = await getEffectiveThreadsToken(db, env);
   if (!tokenInfo.token) {
-    throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法同步 Threads 帳號數據。");
+    throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法同步 Threads 帳號與帖文數據。");
   }
 
   const nowMs = Date.now();
@@ -1022,13 +1023,14 @@ export async function syncThreadsAnalytics(
   const toDate = options?.toDate || todayDate;
   const cache = await loadInsightsCache(db);
 
-  // Protect Meta API from rapid manual Sync clicks (60s cooldown)
-  if (!options?.includePostsImport && cache.lastSyncAt) {
+  // Brief 10s anti-double-click guard on manual triggers
+  if (!options?.skipCooldown && cache.lastSyncAt) {
     const elapsedMs = nowMs - Date.parse(cache.lastSyncAt);
     if (Number.isFinite(elapsedMs) && elapsedMs < MANUAL_SYNC_COOLDOWN_MS) {
       const remaining = Math.max(1, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - elapsedMs) / 1000));
       return {
         importedPosts: 0,
+        syncedPosts: 0,
         accountSynced: false,
         cooldown: true,
         cooldownRemainingSeconds: remaining,
@@ -1038,13 +1040,16 @@ export async function syncThreadsAnalytics(
   }
 
   const settings = await getAllSettings(db, env);
-  const syncLimit = Math.max(10, Math.min(100, Math.floor(settings.threads_sync_limit ?? 50)));
+  const syncLimit = Math.max(
+    10,
+    Math.min(100, Math.floor(options?.limit ?? settings.threads_sync_limit ?? 50))
+  );
   const errors: string[] = [];
   let importedPosts = 0;
 
   const userId = await resolveThreadsUserId(db, env, tokenInfo.token);
 
-  // 1. Sync account insights for [fromDate, toDate] (2 spaced calls max; populates D1 cache + snapshots)
+  // 1. Sync account insights for [fromDate, toDate] (2 calls; forces fresh data & updates D1 cache + snapshots)
   const rangeRes = await fetchThreadsAccountInsightsRange(db, env, fromDate, toDate, {
     force: true,
   });
@@ -1053,101 +1058,151 @@ export async function syncThreadsAnalytics(
     errors.push(...rangeRes.errors);
   }
 
-  // 2. Refresh past post text for Gemini style reference at most once every 12h (1 single call)
-  const lastImportMs = cache.lastPostsImportAt ? Date.parse(cache.lastPostsImportAt) : 0;
-  const importIntervalElapsed =
-    !Number.isFinite(lastImportMs) || nowMs - lastImportMs >= POSTS_IMPORT_MIN_INTERVAL_MS;
+  // 2. Import/update published posts from the user's Threads account (1 call)
+  try {
+    await sleep(200);
+    const [remotePosts, channelsRes] = await Promise.all([
+      fetchUserThreadsPosts(tokenInfo.token, userId, syncLimit),
+      db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
+    ]);
+    const channels = channelsRes.results;
 
-  let shouldImportPosts = Boolean(options?.includePostsImport && importIntervalElapsed);
-  if (!shouldImportPosts && importIntervalElapsed) {
-    const countRow = await db
-      .prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`)
-      .first<{ cnt: number }>();
-    if ((countRow?.cnt ?? 0) < 10) {
-      shouldImportPosts = true;
+    const upsertPostStmt = db.prepare(
+      `INSERT INTO posts (
+        id, feed_item_id, channel_id, style_id, content, media_type, image_url,
+        topic_tag, source_url, status, threads_post_id, threads_permalink,
+        published_at, created_at, updated_at
+      ) VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'published', ?, ?, ?, ?, ?)
+      ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
+        content = CASE WHEN excluded.content != '' THEN excluded.content ELSE posts.content END,
+        media_type = excluded.media_type,
+        image_url = COALESCE(excluded.image_url, posts.image_url),
+        topic_tag = COALESCE(excluded.topic_tag, posts.topic_tag),
+        threads_permalink = COALESCE(excluded.threads_permalink, posts.threads_permalink),
+        published_at = COALESCE(excluded.published_at, posts.published_at),
+        channel_id = COALESCE(posts.channel_id, excluded.channel_id),
+        status = 'published',
+        updated_at = excluded.updated_at`
+    );
+
+    const postStatements: D1PreparedStatement[] = [];
+    for (const rp of remotePosts) {
+      if (!rp.id) continue;
+      const text = (rp.text ?? "").trim();
+      const mediaUrl = rp.media_url || rp.thumbnail_url || null;
+      const normalizedMediaType: "TEXT" | "IMAGE" = mediaUrl ? "IMAGE" : "TEXT";
+      const detectedChannelId = text ? detectChannelIdFromText(text, channels) : null;
+      const publishedAt = rp.timestamp ? new Date(rp.timestamp).toISOString() : nowIso;
+
+      postStatements.push(
+        upsertPostStmt.bind(
+          `th_${rp.id}`,
+          detectedChannelId,
+          text || "(媒體帖文)",
+          normalizedMediaType,
+          mediaUrl,
+          rp.topic_tag?.trim() || null,
+          rp.id,
+          rp.permalink || null,
+          publishedAt,
+          publishedAt,
+          nowIso
+        )
+      );
     }
+
+    if (postStatements.length > 0) {
+      await db.batch(postStatements);
+      importedPosts = postStatements.length;
+    }
+  } catch (err) {
+    errors.push(`讀取帳號過往帖文失敗：${err instanceof Error ? err.message : String(err)}`);
   }
 
-  if (shouldImportPosts) {
-    try {
-      await sleep(350);
-      const [remotePosts, channelsRes] = await Promise.all([
-        fetchUserThreadsPosts(tokenInfo.token, userId, syncLimit),
-        db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
-      ]);
-      const channels = channelsRes.results;
+  // 3. Refresh per-post insights for up to 25 posts (unsynced first, then stalest metrics_synced_at)
+  // Uses core 5 metrics directly (views,likes,replies,reposts,quotes) in gentle batches of 5.
+  const { results: targetPosts } = await db
+    .prepare(
+      `SELECT id, threads_post_id FROM posts
+       WHERE status = 'published' AND threads_post_id IS NOT NULL
+       ORDER BY
+         CASE WHEN metrics_synced_at IS NULL THEN 0 ELSE 1 END,
+         metrics_synced_at ASC,
+         published_at DESC
+       LIMIT ?`
+    )
+    .bind(PER_POST_INSIGHTS_LIMIT)
+    .all<{ id: string; threads_post_id: string }>();
 
-      const upsertPostStmt = db.prepare(
-        `INSERT INTO posts (
-          id, feed_item_id, channel_id, style_id, content, media_type, image_url,
-          topic_tag, source_url, status, threads_post_id, threads_permalink,
-          published_at, created_at, updated_at
-        ) VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'published', ?, ?, ?, ?, ?)
-        ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
-          content = CASE WHEN excluded.content != '' THEN excluded.content ELSE posts.content END,
-          media_type = excluded.media_type,
-          image_url = COALESCE(excluded.image_url, posts.image_url),
-          topic_tag = COALESCE(excluded.topic_tag, posts.topic_tag),
-          threads_permalink = COALESCE(excluded.threads_permalink, posts.threads_permalink),
-          published_at = COALESCE(excluded.published_at, posts.published_at),
-          channel_id = COALESCE(posts.channel_id, excluded.channel_id),
-          status = 'published',
-          updated_at = excluded.updated_at`
-      );
+  const updates: D1PreparedStatement[] = [];
+  const updateStmt = db.prepare(
+    `UPDATE posts
+     SET views = ?, likes = ?, replies = ?, reposts = ?, quotes = ?, metrics_synced_at = ?
+     WHERE id = ?`
+  );
 
-      const postStatements: D1PreparedStatement[] = [];
-      for (const rp of remotePosts) {
-        if (!rp.id) continue;
-        const text = (rp.text ?? "").trim();
-        const mediaUrl = rp.media_url || rp.thumbnail_url || null;
-        const normalizedMediaType: "TEXT" | "IMAGE" = mediaUrl ? "IMAGE" : "TEXT";
-        const detectedChannelId = text ? detectChannelIdFromText(text, channels) : null;
-        const publishedAt = rp.timestamp ? new Date(rp.timestamp).toISOString() : nowIso;
+  const batchSize = 5;
+  let transientPostErrors = 0;
+  for (let i = 0; i < targetPosts.length; i += batchSize) {
+    const slice = targetPosts.slice(i, i + batchSize);
+    const results = await Promise.all(
+      slice.map(async (post) => {
+        const metricsUrl = `${THREADS_API_BASE}/${encodeURIComponent(post.threads_post_id)}/insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token!)}`;
+        const res = await fetchThreadsApiWithRetry(metricsUrl, 8_000);
+        return { post, res };
+      })
+    );
 
-        postStatements.push(
-          upsertPostStmt.bind(
-            `th_${rp.id}`,
-            detectedChannelId,
-            text || "(媒體帖文)",
-            normalizedMediaType,
-            mediaUrl,
-            rp.topic_tag?.trim() || null,
-            rp.id,
-            rp.permalink || null,
-            publishedAt,
-            publishedAt,
-            nowIso
+    for (const { post, res } of results) {
+      if (res.ok && res.json && typeof res.json === "object") {
+        const metrics = ((res.json as { data?: InsightMetric[] }).data ?? []);
+        updates.push(
+          updateStmt.bind(
+            extractMetricValue(metrics, "views"),
+            extractMetricValue(metrics, "likes"),
+            extractMetricValue(metrics, "replies"),
+            extractMetricValue(metrics, "reposts"),
+            extractMetricValue(metrics, "quotes"),
+            nowIso,
+            post.id
           )
         );
+      } else if (res.isTransient) {
+        transientPostErrors++;
+      } else {
+        errors.push(`帖文 ${post.threads_post_id}: HTTP ${res.status} ${res.bodyText.slice(0, 100)}`);
       }
-
-      if (postStatements.length > 0) {
-        await db.batch(postStatements);
-        importedPosts = postStatements.length;
-      }
-
-      const freshCache = await loadInsightsCache(db);
-      freshCache.lastPostsImportAt = nowIso;
-      freshCache.lastSyncAt = nowIso;
-      await saveInsightsCache(db, freshCache);
-    } catch (err) {
-      errors.push(`更新 Gemini 參考樣本失敗：${err instanceof Error ? err.message : String(err)}`);
     }
-  } else {
-    const freshCache = await loadInsightsCache(db);
-    freshCache.lastSyncAt = nowIso;
-    await saveInsightsCache(db, freshCache);
+
+    if (i + batchSize < targetPosts.length) {
+      await sleep(150);
+    }
   }
+
+  if (transientPostErrors > 0) {
+    errors.push(`有 ${transientPostErrors} 篇帖文因 Meta 暫時異常未能更新，將於下次同步自動補齊`);
+  }
+
+  if (updates.length > 0) {
+    await db.batch(updates);
+  }
+
+  const freshCache = await loadInsightsCache(db);
+  freshCache.lastPostsImportAt = nowIso;
+  freshCache.lastSyncAt = nowIso;
+  await saveInsightsCache(db, freshCache);
 
   await writeLog(
     db,
     errors.length > 0 ? "warn" : "success",
     "threads",
-    `已同步 Threads 帳號數據（${fromDate} 至 ${toDate}）${importedPosts > 0 ? `，並更新 ${importedPosts} 篇 Gemini 風格樣本` : ""}`,
+    `已同步 Threads（上限 ${syncLimit} 篇）：匯入 ${importedPosts} 篇帖文、更新 ${updates.length} 篇數據${accountSynced ? "及帳號分析" : ""}`,
     {
+      syncLimit,
       fromDate,
       toDate,
       importedPosts,
+      syncedPosts: updates.length,
       accountSynced,
       errorsCount: errors.length,
       errors: errors.slice(0, 3),
@@ -1157,6 +1212,7 @@ export async function syncThreadsAnalytics(
 
   return {
     importedPosts,
+    syncedPosts: updates.length,
     accountSynced,
     errors,
   };

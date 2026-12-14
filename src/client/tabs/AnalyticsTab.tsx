@@ -76,15 +76,15 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
       if (res.cooldown) {
         notify(
           "info",
-          `請於 ${res.cooldownRemainingSeconds ?? 60} 秒後再手動同步（避免觸發 Threads API 限流）`
+          `剛剛已同步，請於 ${res.cooldownRemainingSeconds ?? 10} 秒後再試`
         );
         return;
       }
       if (res.errors.length > 0) {
         setSyncWarnings(res.errors);
-        notify("info", "已嘗試同步帳號數據，但 Threads API 回傳提醒");
+        notify("info", `同步完成（更新 ${res.syncedPosts} 篇帖文數據），但有 API 提醒`);
       } else {
-        notify("success", "已同步最新 Threads 帳號數據");
+        notify("success", `已同步最新帳號數據與 ${res.syncedPosts} 篇帖文統計`);
       }
       // Reads directly from the freshly populated D1 cache (0 extra Threads API calls)
       await loadAnalytics();
@@ -97,6 +97,11 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
 
   const acct = analytics?.account;
   const snapshots = analytics?.snapshots ?? [];
+  const byChannel = analytics?.byChannel ?? [];
+  const maxChannelViews = Math.max(
+    1,
+    ...byChannel.map((c) => c.views || c.post_count)
+  );
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -177,8 +182,8 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
               type="button"
               disabled={syncing}
               onClick={() => void handleSyncAnalytics()}
-              title="手動同步最新帳號數據（每 60 秒可更新一次）"
-              aria-label="同步 Threads 帳號數據"
+              title="手動同步最新帳號與帖文數據"
+              aria-label="同步 Threads 數據"
               className="ml-auto sm:ml-0 inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
@@ -245,32 +250,71 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
           </div>
         </div>
 
-        {/* Full-Width Daily Views Line Chart (折線圖) */}
-        <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold text-slate-700">每日瀏覽量趨勢（折線圖）</h3>
-            {snapshots.length > 0 && (
-              <span className="font-mono text-[11px] text-slate-500">
-                日均{" "}
-                {Math.round(
-                  snapshots.reduce((sum, s) => sum + s.views, 0) / snapshots.length
-                ).toLocaleString()}{" "}
-                次
-              </span>
+        {/* Channel Breakdown (Left, 4 cols) + Daily Views Line Chart (Right, 8 cols) */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          {/* Channel Breakdown (Left) */}
+          <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 lg:col-span-4">
+            <h3 className="text-xs font-semibold text-slate-700">各分台表現</h3>
+            {byChannel.length === 0 ? (
+              <p className="mt-3 text-xs text-slate-400">尚未有已分類帖文數據</p>
+            ) : (
+              <div className="mt-2.5 space-y-2.5">
+                {byChannel.map((row) => {
+                  const metric = row.views > 0 ? row.views : row.post_count;
+                  const widthPct = Math.max(6, Math.round((metric / maxChannelViews) * 100));
+                  return (
+                    <div key={row.channel_id ?? "none"} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="truncate font-medium text-slate-800">
+                          {row.channel_name}
+                          <span className="ml-1 text-[11px] text-slate-400">
+                            ({row.post_count})
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-slate-600">
+                          👁 {row.views.toLocaleString()} · ❤️ {row.likes}
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{ width: `${widthPct}%`, backgroundColor: row.channel_color }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
 
-          {snapshots.length === 0 ? (
-            <div className="flex h-44 items-center justify-center text-xs text-slate-400">
-              點擊右上角同步按鈕以載入每日瀏覽量趨勢
+          {/* Daily Views Line Chart (Right) */}
+          <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 lg:col-span-8 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-700">每日瀏覽量趨勢（折線圖）</h3>
+              {snapshots.length > 0 && (
+                <span className="font-mono text-[11px] text-slate-500">
+                  日均{" "}
+                  {Math.round(
+                    snapshots.reduce((sum, s) => sum + s.views, 0) / snapshots.length
+                  ).toLocaleString()}{" "}
+                  次
+                </span>
+              )}
             </div>
-          ) : (
-            <ViewsLineChart
-              snapshots={snapshots}
-              hoveredIdx={hoveredIdx}
-              onHoverIdx={setHoveredIdx}
-            />
-          )}
+
+            {snapshots.length === 0 ? (
+              <div className="flex h-44 items-center justify-center text-xs text-slate-400">
+                點擊右上角同步按鈕以載入每日瀏覽量趨勢
+              </div>
+            ) : (
+              <ViewsLineChart
+                snapshots={snapshots}
+                hoveredIdx={hoveredIdx}
+                onHoverIdx={setHoveredIdx}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>

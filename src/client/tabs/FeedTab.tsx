@@ -72,6 +72,7 @@ export function FeedTab({
 
   const loadFeed = useCallback(async () => {
     setLoading(true);
+    let clampingPage = false;
     try {
       const res = await api.getFeed({
         sourceId: sourceId || undefined,
@@ -80,6 +81,15 @@ export function FeedTab({
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
+      const maxValidPage = Math.max(1, Math.ceil(res.total / pageSize));
+      if (res.items.length === 0 && res.total > 0 && page > maxValidPage) {
+        clampingPage = true;
+        setTotal(res.total);
+        setFutureItems(res.futureItems ?? []);
+        setOngoingEvents(res.ongoingEvents ?? []);
+        setPage(maxValidPage);
+        return;
+      }
       setItems(res.items);
       setFutureItems(res.futureItems ?? []);
       setOngoingEvents(res.ongoingEvents ?? []);
@@ -87,7 +97,9 @@ export function FeedTab({
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "載入資訊失敗");
     } finally {
-      setLoading(false);
+      if (!clampingPage) {
+        setLoading(false);
+      }
     }
   }, [sourceId, search, page, pageSize, notify]);
 
@@ -139,8 +151,18 @@ export function FeedTab({
     try {
       await api.deleteFeedItem(item.id);
       if (bucket === "main") {
-        setItems((prev) => prev.filter((it) => it.id !== item.id));
-        setTotal((t) => Math.max(0, t - 1));
+        const nextTotal = Math.max(0, total - 1);
+        const nextTotalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
+        const remaining = items.filter((it) => it.id !== item.id);
+        setItems(remaining);
+        setTotal(nextTotal);
+        if (page > nextTotalPages) {
+          setLoading(true);
+          setPage(nextTotalPages);
+        } else if (remaining.length === 0 && nextTotal > 0) {
+          setLoading(true);
+          void loadFeed();
+        }
       } else if (bucket === "future") {
         setFutureItems((prev) => prev.filter((it) => it.id !== item.id));
       } else {

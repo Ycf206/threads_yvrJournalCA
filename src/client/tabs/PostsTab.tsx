@@ -1,0 +1,463 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Eye,
+  Heart,
+  Loader2,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Repeat2,
+  Search,
+} from "lucide-react";
+import {
+  THREADS_SYNC_LIMIT_OPTIONS,
+  type Channel,
+  type Post,
+} from "../../shared/types";
+import { api } from "../api";
+import { formatVancouverTime } from "../utils";
+
+const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
+
+type PostSortKey = "newest" | "oldest" | "views" | "likes" | "engagement";
+
+interface PostsTabProps {
+  channels: Channel[];
+  defaultSyncLimit: number;
+  refreshSignal: number;
+  onOpenComposer: () => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}
+
+export function PostsTab({
+  channels,
+  defaultSyncLimit,
+  refreshSignal,
+  onOpenComposer,
+  notify,
+}: PostsTabProps) {
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+
+  // Filters, sorting & pagination
+  const [search, setSearch] = useState("");
+  const [channelId, setChannelId] = useState("");
+  const [mediaType, setMediaType] = useState<"" | "TEXT" | "IMAGE">("");
+  const [sortBy, setSortBy] = useState<PostSortKey>("newest");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [syncLimit, setSyncLimit] = useState<number>(defaultSyncLimit || 50);
+
+  useEffect(() => {
+    if (defaultSyncLimit) setSyncLimit(defaultSyncLimit);
+  }, [defaultSyncLimit]);
+
+  const loadPosts = useCallback(async () => {
+    setLoading(true);
+    let clampingPage = false;
+    try {
+      const res = await api.getPosts({
+        channelId: channelId || undefined,
+        mediaType: mediaType || undefined,
+        search: search.trim() || undefined,
+        sort: sortBy,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
+      });
+      const maxValidPage = Math.max(1, Math.ceil(res.total / pageSize));
+      if (res.posts.length === 0 && res.total > 0 && page > maxValidPage) {
+        clampingPage = true;
+        setTotal(res.total);
+        setPage(maxValidPage);
+        return;
+      }
+      setPosts(res.posts);
+      setTotal(res.total);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "載入帳號帖文失敗");
+    } finally {
+      if (!clampingPage) {
+        setLoading(false);
+      }
+    }
+  }, [channelId, mediaType, search, sortBy, page, pageSize, notify]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void loadPosts();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [loadPosts, refreshSignal]);
+
+  async function handleSync(overrideLimit?: number) {
+    const targetLimit = overrideLimit ?? syncLimit;
+    setSyncing(true);
+    try {
+      const res = await api.syncAnalytics({ limit: targetLimit });
+      if (res.cooldown) {
+        notify(
+          "info",
+          `剛剛已同步，請於 ${res.cooldownRemainingSeconds ?? 10} 秒後再試`
+        );
+        return;
+      }
+      if (res.errors.length > 0) {
+        notify(
+          "info",
+          `同步完成（匯入 ${res.importedPosts} 篇、更新 ${res.syncedPosts} 篇數據），有 ${res.errors.length} 項提醒`
+        );
+      } else {
+        notify(
+          "success",
+          `已同步 Threads（上限 ${targetLimit} 篇）：匯入 ${res.importedPosts} 篇、更新 ${res.syncedPosts} 篇數據`
+        );
+      }
+      setPage(1);
+      await loadPosts();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "同步 Threads 帖文失敗");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const pageNumbers = getVisiblePageNumbers(page, totalPages);
+
+  return (
+    <div className="space-y-4">
+      {/* Search, Filter, Sort & Sync Toolbar */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
+        <div className="flex items-center gap-2 lg:flex-1">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="搜尋過往帖文內容或主題標籤..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSync()}
+            title="同步 Threads 過往帖文與最新數據"
+            aria-label="同步過往帖文"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenComposer}
+            title="手動撰寫新帖文"
+            aria-label="手動撰寫新帖文"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {/* Channel Filter */}
+          <select
+            aria-label="篩選分台"
+            value={channelId}
+            onChange={(e) => {
+              setChannelId(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+          >
+            <option value="">全部分台</option>
+            {channels.map((ch) => (
+              <option key={ch.id} value={ch.id}>
+                {ch.name}
+              </option>
+            ))}
+            <option value="__none__">未分類</option>
+          </select>
+
+          {/* Media Type Filter */}
+          <select
+            aria-label="篩選類型"
+            value={mediaType}
+            onChange={(e) => {
+              setMediaType(e.target.value as "" | "TEXT" | "IMAGE");
+              setPage(1);
+            }}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+          >
+            <option value="">全部類型</option>
+            <option value="TEXT">純文字</option>
+            <option value="IMAGE">附圖片</option>
+          </select>
+
+          {/* Sort */}
+          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            <select
+              aria-label="排序方式"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as PostSortKey);
+                setPage(1);
+              }}
+              className="bg-transparent text-xs text-slate-700 focus:outline-none"
+            >
+              <option value="newest">最新發佈</option>
+              <option value="oldest">最舊發佈</option>
+              <option value="views">瀏覽量高至低</option>
+              <option value="likes">讚好高至低</option>
+              <option value="engagement">互動最高</option>
+            </select>
+          </div>
+
+          {/* Sync Count Selector */}
+          <div
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs"
+            title="每次同步從 Threads 取得的過往帖文篇數"
+          >
+            <span className="text-[11px] text-slate-500">同步</span>
+            <select
+              aria-label="同步篇數"
+              disabled={syncing}
+              value={syncLimit}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setSyncLimit(next);
+                void handleSync(next);
+              }}
+              className="bg-transparent font-medium text-slate-800 focus:outline-none"
+            >
+              {THREADS_SYNC_LIMIT_OPTIONS.map((n) => (
+                <option key={n} value={n}>
+                  {n} 篇
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Desktop Action Icon Buttons */}
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSync()}
+            title="同步 Threads 過往帖文與最新數據"
+            aria-label="同步過往帖文"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenComposer}
+            title="手動撰寫新帖文"
+            aria-label="手動撰寫新帖文"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      {/* Posts List */}
+      {loading ? (
+        <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-14 text-xs text-slate-500">
+          <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
+          載入帖文中...
+        </div>
+      ) : posts.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center space-y-3">
+          <p className="text-sm font-medium text-slate-700">
+            {search || channelId || mediaType
+              ? "找不到符合篩選條件的帖文"
+              : "尚未載入帳號過往帖文，請點擊同步匯入"}
+          </p>
+          {!search && !channelId && !mediaType && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSync()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+              立即同步 Threads 帖文
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+          <div className="divide-y divide-slate-100">
+            {posts.map((post) => (
+              <article
+                key={post.id}
+                className="p-3.5 transition hover:bg-slate-50/60 space-y-2"
+              >
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  {post.channel_name && (
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[11px] font-medium text-white"
+                      style={{ backgroundColor: post.channel_color || "#6366f1" }}
+                    >
+                      {post.channel_name}
+                    </span>
+                  )}
+                  {post.topic_tag && (
+                    <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] text-indigo-700">
+                      {post.topic_tag}
+                    </span>
+                  )}
+                  <span className="ml-auto font-mono text-[11px] text-slate-400">
+                    {formatVancouverTime(post.published_at || post.created_at)}
+                  </span>
+                </div>
+
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                  <p className="flex-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
+                    {post.content}
+                  </p>
+                  {post.image_url && (
+                    <img
+                      src={post.image_url}
+                      alt=""
+                      loading="lazy"
+                      className="h-36 w-full sm:h-20 sm:w-20 shrink-0 rounded-lg border border-slate-200 object-cover"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.display = "none";
+                      }}
+                    />
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono">
+                    <span className="inline-flex items-center gap-1" title="瀏覽量">
+                      <Eye className="h-3.5 w-3.5 text-slate-400" /> {post.views.toLocaleString()}
+                    </span>
+                    <span className="inline-flex items-center gap-1" title="讚好">
+                      <Heart className="h-3.5 w-3.5 text-rose-400" /> {post.likes}
+                    </span>
+                    <span className="inline-flex items-center gap-1" title="回覆">
+                      <MessageCircle className="h-3.5 w-3.5 text-sky-500" /> {post.replies}
+                    </span>
+                    <span className="inline-flex items-center gap-1" title="轉發與引用">
+                      <Repeat2 className="h-3.5 w-3.5 text-violet-500" />{" "}
+                      {post.reposts + post.quotes}
+                    </span>
+                  </div>
+
+                  {post.threads_permalink && (
+                    <a
+                      href={post.threads_permalink}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="開啟 Threads 原帖"
+                      aria-label="開啟 Threads 原帖"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-indigo-600 hover:bg-indigo-50"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+
+          {/* Pagination & Page Size Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+            <div className="flex items-center gap-2">
+              <span>共 {total} 篇</span>
+              <select
+                aria-label="每頁顯示篇數"
+                value={pageSize}
+                onChange={(e) => {
+                  setPageSize(Number(e.target.value));
+                  setPage(1);
+                }}
+                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none"
+              >
+                {PAGE_SIZE_OPTIONS.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} 篇 / 頁
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {totalPages > 1 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  title="上一頁"
+                  aria-label="上一頁"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                {pageNumbers.map((num, idx) =>
+                  num === "..." ? (
+                    <span key={`e-${idx}`} className="px-1 text-slate-400">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => setPage(num)}
+                      className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium transition ${
+                        num === page
+                          ? "bg-slate-900 text-white"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {num}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  title="下一頁"
+                  aria-label="下一頁"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
+  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages: Array<number | "..."> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("...");
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (end < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}

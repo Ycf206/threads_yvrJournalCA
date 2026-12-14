@@ -189,7 +189,26 @@ export const api = {
       }>;
     }>("/api/sources/crawl-all", { method: "POST" }),
 
-  // Publishing & Account Analytics (Tab 3 — Account Analytics Only)
+  // Posts History & Account Analytics (Tab 3 & Tab 4)
+  getPosts: (params: {
+    channelId?: string;
+    mediaType?: "TEXT" | "IMAGE";
+    search?: string;
+    sort?: "newest" | "oldest" | "views" | "likes" | "engagement";
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.channelId) qs.set("channelId", params.channelId);
+    if (params.mediaType) qs.set("mediaType", params.mediaType);
+    if (params.search) qs.set("search", params.search);
+    if (params.sort) qs.set("sort", params.sort);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return request<{ posts: Post[]; total: number; limit: number; offset: number }>(
+      `/api/posts?${qs.toString()}`
+    );
+  },
   publishDirectPost: (payload: {
     content: string;
     channel_id: string | null;
@@ -255,10 +274,11 @@ export const api = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<AnalyticsSummary>(`/api/analytics${suffix}`);
   },
-  syncAnalytics: (params?: { from?: string; to?: string }) =>
+  syncAnalytics: (params?: { limit?: number; from?: string; to?: string }) =>
     request<{
       ok: boolean;
       importedPosts: number;
+      syncedPosts: number;
       accountSynced: boolean;
       cooldown?: boolean;
       cooldownRemainingSeconds?: number;

@@ -984,6 +984,84 @@ app.post("/api/sources/crawl-all", async (c) => {
 });
 
 // ========================
+// Tab 3: Published Threads Posts (/api/posts — read-only list with filter, search, sort & pagination)
+// ========================
+
+app.get("/api/posts", async (c) => {
+  const channelId = c.req.query("channelId")?.trim();
+  const mediaType = c.req.query("mediaType")?.trim().toUpperCase();
+  const search = c.req.query("search")?.trim();
+  const sort = c.req.query("sort")?.trim() || "newest";
+  const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
+  const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
+
+  const where: string[] = ["p.status = 'published'"];
+  const params: unknown[] = [];
+
+  if (channelId === "__none__") {
+    where.push("p.channel_id IS NULL");
+  } else if (channelId) {
+    where.push("p.channel_id = ?");
+    params.push(channelId);
+  }
+  if (mediaType === "TEXT" || mediaType === "IMAGE") {
+    where.push("p.media_type = ?");
+    params.push(mediaType);
+  }
+  if (search) {
+    where.push("(p.content LIKE ? OR COALESCE(p.topic_tag, '') LIKE ?)");
+    params.push(`%${search}%`, `%${search}%`);
+  }
+
+  let orderBySql = "COALESCE(p.published_at, p.created_at) DESC";
+  switch (sort) {
+    case "oldest":
+      orderBySql = "COALESCE(p.published_at, p.created_at) ASC";
+      break;
+    case "views":
+      orderBySql = "p.views DESC, COALESCE(p.published_at, p.created_at) DESC";
+      break;
+    case "likes":
+      orderBySql = "p.likes DESC, p.views DESC";
+      break;
+    case "engagement":
+      orderBySql = "(p.likes + p.replies + p.reposts + p.quotes) DESC, p.views DESC";
+      break;
+    default:
+      orderBySql = "COALESCE(p.published_at, p.created_at) DESC";
+      break;
+  }
+
+  const whereSql = where.join(" AND ");
+
+  const [countRow, rows] = await Promise.all([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p WHERE ${whereSql}`)
+      .bind(...params)
+      .first<{ total: number }>(),
+    c.env.DB.prepare(
+      `SELECT p.*,
+              ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
+              f.title AS feed_title
+       FROM posts p
+       LEFT JOIN channels ch ON ch.id = p.channel_id
+       LEFT JOIN feed_items f ON f.id = p.feed_item_id
+       WHERE ${whereSql}
+       ORDER BY ${orderBySql}
+       LIMIT ? OFFSET ?`
+    )
+      .bind(...params, limit, offset)
+      .all<Post>(),
+  ]);
+
+  return c.json({
+    posts: rows.results,
+    total: countRow?.total ?? 0,
+    limit,
+    offset,
+  });
+});
+
+// ========================
 // Open Graph Link Preview (/api/link-preview)
 // ========================
 
@@ -1206,7 +1284,7 @@ app.post("/api/posts/publish", async (c) => {
 });
 
 // ========================
-// Tab 3: Account Analytics (/api/analytics)
+// Tab 4: Account & Channel Analytics (/api/analytics)
 // ========================
 
 app.get("/api/analytics", async (c) => {
@@ -1223,7 +1301,25 @@ app.get("/api/analytics", async (c) => {
   const safeTo = toDate >= fromDate ? toDate : fromDate;
   const forceRefresh = c.req.query("force") === "1";
 
-  const [snapshotsRes, insightsRes] = await Promise.all([
+  const [byChannelRes, snapshotsRes, insightsRes] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT
+        p.channel_id,
+        COALESCE(ch.name, '未分類') AS channel_name,
+        COALESCE(ch.icon, '📌') AS channel_icon,
+        COALESCE(ch.color, '#64748b') AS channel_color,
+        COUNT(*) AS post_count,
+        COALESCE(SUM(p.views), 0) AS views,
+        COALESCE(SUM(p.likes), 0) AS likes,
+        COALESCE(SUM(p.replies), 0) AS replies,
+        COALESCE(SUM(p.reposts), 0) AS reposts,
+        COALESCE(SUM(p.quotes), 0) AS quotes
+       FROM posts p
+       LEFT JOIN channels ch ON ch.id = p.channel_id
+       WHERE p.status = 'published'
+       GROUP BY p.channel_id
+       ORDER BY views DESC, post_count DESC`
+    ).all<AnalyticsSummary["byChannel"][number]>(),
     c.env.DB.prepare(
       `SELECT snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at
        FROM account_insights_snapshots
@@ -1322,6 +1418,7 @@ app.get("/api/analytics", async (c) => {
       engagementRate: acctEngagementRate,
       syncedAt: insightsRes?.fetchedAt ?? latestSnapRow?.synced_at ?? null,
     },
+    byChannel: byChannelRes.results,
     snapshots: mergedSnapshots,
     errors: insightsRes?.errors?.length ? insightsRes.errors : undefined,
   };
@@ -1330,15 +1427,23 @@ app.get("/api/analytics", async (c) => {
 });
 
 app.post("/api/analytics/sync", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { from?: string; to?: string };
+  const body = (await c.req.json().catch(() => ({}))) as {
+    limit?: number;
+    from?: string;
+    to?: string;
+  };
+  let syncLimit: number | undefined;
+  if (typeof body.limit === "number" && Number.isFinite(body.limit)) {
+    syncLimit = Math.max(10, Math.min(100, Math.floor(body.limit)));
+    await upsertSetting(c.env.DB, "threads_sync_limit", String(syncLimit));
+  }
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
   const fromDate = body.from && dateRe.test(body.from.trim()) ? body.from.trim() : undefined;
   const toDate = body.to && dateRe.test(body.to.trim()) ? body.to.trim() : undefined;
 
   try {
     const res = await syncThreadsAnalytics(c.env.DB, c.env, {
-      force: true,
-      includePostsImport: false,
+      limit: syncLimit,
       fromDate,
       toDate,
     });
@@ -1593,11 +1698,11 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     }
   }
 
-  // 4. Sync Threads account insights & daily Gemini style samples (only 3 API calls/day!)
+  // 4. Sync Threads account insights, past posts, and per-post metrics daily
   const tokenInfo = await getEffectiveThreadsToken(env.DB, env);
   if (tokenInfo.token) {
     try {
-      await syncThreadsAnalytics(env.DB, env, { force: true, includePostsImport: true });
+      await syncThreadsAnalytics(env.DB, env, { skipCooldown: true });
     } catch (err) {
       await writeLog(
         env.DB,
