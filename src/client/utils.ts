@@ -65,6 +65,87 @@ export function buildPreviewContent(params: {
   return result;
 }
 
+const HTTP_URL_MATCH_REGEX =
+  /https?:\/\/[^\s<>"{}|\\^`[\]\u3000-\u9fff\uff00-\uffef]+/gi;
+
+function trimTrailingUrlPunctuation(raw: string): string {
+  let cleaned = raw.replace(/[.,!?;:'"\]]+$/, "");
+  while (cleaned.endsWith(")")) {
+    const opens = (cleaned.match(/\(/g) ?? []).length;
+    const closes = (cleaned.match(/\)/g) ?? []).length;
+    if (closes > opens) {
+      cleaned = cleaned.slice(0, -1);
+    } else {
+      break;
+    }
+  }
+  return cleaned;
+}
+
+/**
+ * Extracts the first valid HTTP(S) URL from text (matching backend linkPreview.ts).
+ */
+export function extractFirstHttpUrl(text: string): string | null {
+  const match = text.match(/https?:\/\/[^\s<>"{}|\\^`[\]\u3000-\u9fff\uff00-\uffef]+/i);
+  if (!match?.[0]) return null;
+  const cleaned = trimTrailingUrlPunctuation(match[0]);
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Splits post text into plain text segments and HTTP(S) URL segments for live preview highlighting.
+ */
+export function splitTextWithHttpUrls(
+  text: string
+): Array<{ text: string; isUrl: boolean }> {
+  const segments: Array<{ text: string; isUrl: boolean }> = [];
+  let lastIndex = 0;
+  HTTP_URL_MATCH_REGEX.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = HTTP_URL_MATCH_REGEX.exec(text)) !== null) {
+    const rawMatch = match[0];
+    const cleanUrl = trimTrailingUrlPunctuation(rawMatch);
+    const trailing = rawMatch.slice(cleanUrl.length);
+    const start = match.index;
+
+    if (start > lastIndex) {
+      segments.push({ text: text.slice(lastIndex, start), isUrl: false });
+    }
+
+    let validUrl = false;
+    try {
+      const parsed = new URL(cleanUrl);
+      validUrl = parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      validUrl = false;
+    }
+
+    if (validUrl) {
+      segments.push({ text: cleanUrl, isUrl: true });
+      if (trailing) {
+        segments.push({ text: trailing, isUrl: false });
+      }
+    } else {
+      segments.push({ text: rawMatch, isUrl: false });
+    }
+
+    lastIndex = start + rawMatch.length;
+  }
+
+  if (lastIndex < text.length) {
+    segments.push({ text: text.slice(lastIndex), isUrl: false });
+  }
+
+  return segments;
+}
+
 export const LOG_CATEGORY_LABELS: Record<LogCategory, string> = {
   crawler: "爬蟲",
   gemini: "Gemini",

@@ -593,6 +593,8 @@ export function buildDestinationVancouverSanityUrl(maxItems = 20): string {
     description,
     venue,
     "address": address.formattedAddress,
+    website,
+    bookingLink,
     isFree,
     categories,
     "imageUrl": media.image.asset->url
@@ -678,6 +680,13 @@ export function parseDestinationVancouverEvents(
     const address = stripHtmlTags(String(row.address ?? "")).trim();
     const desc = stripHtmlTags(String(row.description ?? "")).trim();
     const imageUrl = normalizeSanityImageUrl(String(row.imageUrl ?? ""));
+    const rawWebsite = String(row.website ?? "").trim();
+    const rawBooking = String(row.bookingLink ?? "").trim();
+    const officialWebsite =
+      resolveUrl(rawWebsite, "https://www.destinationvancouver.com/") ??
+      resolveUrl(rawBooking, "https://www.destinationvancouver.com/") ??
+      null;
+    const bookingLink = resolveUrl(rawBooking, "https://www.destinationvancouver.com/");
 
     const summaryParts: string[] = [];
     if (dateRange) summaryParts.push(`活動日期：${dateRange}`);
@@ -711,6 +720,8 @@ export function parseDestinationVancouverEvents(
         startDate,
         endDate,
         venue,
+        officialWebsite,
+        bookingLink,
       },
     });
   }
@@ -1328,6 +1339,35 @@ export async function crawlSingleSource(
     const toInsert = prepared.filter(
       (p) => !existingHashes.has(p.dedupeHash) && !existingTitleFps.has(p.titleFingerprint)
     );
+
+    // Backfill newly enriched officialWebsite metadata on already-stored Destination Vancouver events
+    if (config.parser === "destination_vancouver") {
+      const toEnrich = prepared.filter(
+        (p) =>
+          (existingHashes.has(p.dedupeHash) || existingTitleFps.has(p.titleFingerprint)) &&
+          typeof p.candidate.metadata.officialWebsite === "string" &&
+          p.candidate.metadata.officialWebsite.length > 0
+      );
+      if (toEnrich.length > 0) {
+        const enrichStmt = db.prepare(
+          `UPDATE feed_items
+           SET metadata_json = ?
+           WHERE source_id = ?
+             AND (dedupe_hash = ? OR title_fingerprint = ?)
+             AND COALESCE(json_extract(metadata_json, '$.officialWebsite'), '') = ''`
+        );
+        await db.batch(
+          toEnrich.map((entry) =>
+            enrichStmt.bind(
+              JSON.stringify(entry.candidate.metadata),
+              source.id,
+              entry.dedupeHash,
+              entry.titleFingerprint
+            )
+          )
+        );
+      }
+    }
 
     if (toInsert.length > 0) {
       const insertStmt = db.prepare(

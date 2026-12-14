@@ -1,10 +1,11 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
   ExternalLink,
+  Globe,
   Image as ImageIcon,
   Link2,
   Loader2,
@@ -20,11 +21,12 @@ import {
   POST_TONE_OPTIONS,
   PRESET_TOPIC_TAGS,
   type Channel,
+  type LinkPreviewData,
   type PostComposeDraft,
   type PostTone,
 } from "../../shared/types";
 import { api } from "../api";
-import { buildPreviewContent } from "../utils";
+import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
 
 const MAX_THREADS_BYTES = 8 * 1024 * 1024;
 const DIRECT_PASSTHROUGH_BYTES = 2.5 * 1024 * 1024;
@@ -150,7 +152,17 @@ export function PostEditorModal({
   const [regenerating, setRegenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
+  const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
+  const [linkPreviewState, setLinkPreviewState] = useState<{
+    requestedUrl: string;
+    data: LinkPreviewData;
+  } | null>(null);
+  const [loadingLinkPreview, setLoadingLinkPreview] = useState(false);
+  const [linkPreviewImgFailed, setLinkPreviewImgFailed] = useState(false);
+  const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
 
   const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
 
@@ -164,6 +176,94 @@ export function PostEditorModal({
 
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
+
+  const effectiveMediaType: "TEXT" | "IMAGE" =
+    mediaType === "IMAGE" && imageUrl.trim() ? "IMAGE" : "TEXT";
+  const firstUrlInText = extractFirstHttpUrl(finalPreviewText);
+  const detectedLinkUrl = effectiveMediaType === "TEXT" ? firstUrlInText : null;
+  const isLinkDismissed = Boolean(detectedLinkUrl && dismissedLinkUrls[detectedLinkUrl]);
+  const activeLinkAttachment =
+    effectiveMediaType === "TEXT" && detectedLinkUrl && !isLinkDismissed
+      ? detectedLinkUrl
+      : null;
+
+  const activeLinkPreview =
+    activeLinkAttachment && linkPreviewState?.requestedUrl === activeLinkAttachment
+      ? linkPreviewState.data
+      : null;
+
+  useEffect(() => {
+    if (!activeLinkAttachment) {
+      setLoadingLinkPreview(false);
+      return;
+    }
+
+    const cached = previewCacheRef.current.get(activeLinkAttachment);
+    if (cached) {
+      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: cached });
+      setLinkPreviewImgFailed(false);
+      setLinkPreviewFaviconFailed(false);
+      setLoadingLinkPreview(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingLinkPreview(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getLinkPreview(activeLinkAttachment);
+        if (cancelled) return;
+        previewCacheRef.current.set(activeLinkAttachment, res.preview);
+        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: res.preview });
+        setLinkPreviewImgFailed(false);
+        setLinkPreviewFaviconFailed(false);
+      } catch {
+        if (cancelled) return;
+        try {
+          const parsed = new URL(activeLinkAttachment);
+          const domain = parsed.hostname.replace(/^www\./i, "");
+          const fallback: LinkPreviewData = {
+            url: activeLinkAttachment,
+            domain,
+            title: domain,
+            description: null,
+            imageUrl: null,
+            siteName: domain,
+            faviconUrl: `${parsed.origin}/favicon.ico`,
+          };
+          setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: fallback });
+          setLinkPreviewImgFailed(false);
+          setLinkPreviewFaviconFailed(false);
+        } catch {
+          setLinkPreviewState(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingLinkPreview(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeLinkAttachment]);
+
+  function handleDismissLinkPreview() {
+    if (!detectedLinkUrl) return;
+    setDismissedLinkUrls((prev) => ({ ...prev, [detectedLinkUrl]: true }));
+  }
+
+  function handleRestoreLinkPreview() {
+    if (!detectedLinkUrl) return;
+    setDismissedLinkUrls((prev) => {
+      const next = { ...prev };
+      delete next[detectedLinkUrl];
+      return next;
+    });
+  }
 
   function cleanupTempUploadKey(key: string | null) {
     if (!key) return;
@@ -278,6 +378,7 @@ export function PostEditorModal({
         feed_item_id: draft?.feed_item_id ?? null,
         media_type: finalMediaType,
         image_url: finalMediaType === "IMAGE" ? imageUrl.trim() || null : null,
+        link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
         source_url: sourceUrl || null,
         include_source_url: includeSourceUrl,
@@ -644,8 +745,22 @@ export function PostEditorModal({
           {/* Right: Live Threads Preview */}
           <div className="lg:col-span-5">
             <div className="sticky top-0 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <div className="mb-3 flex items-center justify-between text-xs font-medium text-slate-500">
+              <div className="mb-3 flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
                 <span>Threads 即時預覽</span>
+                {activeLinkAttachment && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                    <Link2 className="h-3 w-3" /> 附連結卡片
+                  </span>
+                )}
+                {effectiveMediaType === "IMAGE" && firstUrlInText && (
+                  <button
+                    type="button"
+                    onClick={() => setMediaType("TEXT")}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
+                  >
+                    <Link2 className="h-3 w-3" /> 改用連結卡片
+                  </button>
+                )}
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -667,12 +782,136 @@ export function PostEditorModal({
                     </div>
 
                     <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
-                      {finalPreviewText || (
+                      {finalPreviewText ? (
+                        splitTextWithHttpUrls(finalPreviewText).map((seg, idx) =>
+                          seg.isUrl ? (
+                            <span key={idx} className="break-all text-sky-600">
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <span key={idx}>{seg.text}</span>
+                          )
+                        )
+                      ) : (
                         <span className="text-slate-400">帖文內容將即時顯示於此...</span>
                       )}
                     </p>
 
-                    {mediaType === "IMAGE" && imageUrl.trim() && (
+                    {effectiveMediaType === "TEXT" && activeLinkAttachment && (
+                      <div className="mt-3">
+                        {loadingLinkPreview || !activeLinkPreview ? (
+                          <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
+                            <button
+                              type="button"
+                              onClick={handleDismissLinkPreview}
+                              title="移除連結預覽卡片"
+                              aria-label="移除連結預覽卡片"
+                              className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                            <div className="h-36 w-full animate-pulse bg-slate-100" />
+                            <div className="space-y-1.5 border-t border-slate-100 px-3 py-2.5">
+                              <div className="h-3 w-28 animate-pulse rounded bg-slate-200" />
+                              <div className="h-3.5 w-4/5 animate-pulse rounded bg-slate-200" />
+                            </div>
+                          </div>
+                        ) : (
+                          (() => {
+                            const fallbackDomain = (() => {
+                              try {
+                                return new URL(activeLinkAttachment).hostname.replace(/^www\./i, "");
+                              } catch {
+                                return activeLinkAttachment;
+                              }
+                            })();
+                            const cardDomain = activeLinkPreview.domain || fallbackDomain;
+                            const cardTitle = activeLinkPreview.title || fallbackDomain;
+                            const cardImage =
+                              !linkPreviewImgFailed && activeLinkPreview.imageUrl
+                                ? activeLinkPreview.imageUrl
+                                : null;
+                            const cardFavicon =
+                              !linkPreviewFaviconFailed && activeLinkPreview.faviconUrl
+                                ? activeLinkPreview.faviconUrl
+                                : null;
+
+                            return (
+                              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+                                {cardImage && (
+                                  <div className="relative bg-slate-100">
+                                    <img
+                                      key={cardImage}
+                                      src={cardImage}
+                                      alt={cardTitle}
+                                      className="max-h-52 w-full object-cover"
+                                      onError={() => setLinkPreviewImgFailed(true)}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={handleDismissLinkPreview}
+                                      title="移除連結預覽卡片"
+                                      aria-label="移除連結預覽卡片"
+                                      className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white backdrop-blur-xs transition hover:bg-slate-900"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                                <div
+                                  className={`px-3 py-2.5 ${cardImage ? "border-t border-slate-100" : ""}`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
+                                      {cardFavicon ? (
+                                        <img
+                                          src={cardFavicon}
+                                          alt=""
+                                          className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
+                                          onError={() => setLinkPreviewFaviconFailed(true)}
+                                        />
+                                      ) : (
+                                        <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                      )}
+                                      <span className="truncate">{cardDomain}</span>
+                                    </div>
+                                    {!cardImage && (
+                                      <button
+                                        type="button"
+                                        onClick={handleDismissLinkPreview}
+                                        title="移除連結預覽卡片"
+                                        aria-label="移除連結預覽卡片"
+                                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                  <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-slate-900">
+                                    {cardTitle}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()
+                        )}
+                      </div>
+                    )}
+
+                    {effectiveMediaType === "TEXT" && isLinkDismissed && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={handleRestoreLinkPreview}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                        >
+                          <Link2 className="h-3 w-3" />
+                          恢復連結預覽卡片
+                        </button>
+                      </div>
+                    )}
+
+                    {effectiveMediaType === "IMAGE" && imageUrl.trim() && (
                       <div className="mt-3 space-y-1">
                         {imgLoadFailed ? (
                           <div className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs text-amber-800">

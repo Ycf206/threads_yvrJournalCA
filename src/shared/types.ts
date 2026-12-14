@@ -298,6 +298,16 @@ export interface PostComposeDraft {
   pastPostsUsed?: number;
 }
 
+export interface LinkPreviewData {
+  url: string;
+  domain: string;
+  title: string;
+  description: string | null;
+  imageUrl: string | null;
+  siteName: string;
+  faviconUrl: string | null;
+}
+
 export interface SystemLog {
   id: string;
   level: LogLevel;

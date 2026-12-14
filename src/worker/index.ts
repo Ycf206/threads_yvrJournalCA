@@ -54,6 +54,7 @@ import {
   pruneOrphanedR2Uploads,
   uploadTempThreadsImage,
 } from "./services/media";
+import { fetchLinkPreview, isSafePublicPreviewUrl } from "./services/linkPreview";
 import {
   deletePostFromThreads,
   exchangeShortLivedThreadsToken,
@@ -753,6 +754,16 @@ app.post("/api/feed/:id/generate", async (c) => {
         .run();
     }
 
+    let officialWebsite: string | null = null;
+    try {
+      const meta = JSON.parse(item.metadata_json || "{}") as { officialWebsite?: string };
+      if (typeof meta.officialWebsite === "string" && /^https?:\/\//i.test(meta.officialWebsite)) {
+        officialWebsite = meta.officialWebsite.trim();
+      }
+    } catch {
+      // Ignore malformed metadata JSON
+    }
+
     const draft: PostComposeDraft = {
       feed_item_id: item.id,
       feed_title: item.title,
@@ -762,7 +773,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       media_type: item.image_url ? "IMAGE" : "TEXT",
       image_url: item.image_url ?? null,
       topic_tag: DEFAULT_TOPIC_TAG,
-      source_url: item.affiliate_url || item.url,
+      source_url: item.affiliate_url || officialWebsite || item.url,
       include_source_url: includeSourceUrl,
       pastPostsUsed: generated.pastPostsUsed,
     };
@@ -995,6 +1006,28 @@ app.get("/api/posts", async (c) => {
 });
 
 // ========================
+// Open Graph Link Preview (/api/link-preview)
+// ========================
+
+app.get("/api/link-preview", async (c) => {
+  const rawUrl = c.req.query("url")?.trim() ?? "";
+  if (!rawUrl || !isSafePublicPreviewUrl(rawUrl)) {
+    return c.json({ error: "請提供有效的公開 HTTP(S) 網址" }, 400);
+  }
+
+  try {
+    const preview = await fetchLinkPreview(rawUrl);
+    c.header("Cache-Control", "private, max-age=300");
+    return c.json({ ok: true, preview });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : "無法載入網址預覽" },
+      400
+    );
+  }
+});
+
+// ========================
 // Temporary Media Upload to R2 (/api/media/*)
 // ========================
 
@@ -1050,6 +1083,7 @@ app.post("/api/posts/publish", async (c) => {
     feed_item_id?: string | null;
     media_type?: "TEXT" | "IMAGE";
     image_url?: string | null;
+    link_attachment?: string | null;
     topic_tag?: string | null;
     source_url?: string | null;
     include_source_url?: boolean;
@@ -1079,6 +1113,8 @@ app.post("/api/posts/publish", async (c) => {
 
   const imageUrl = body.image_url?.trim() || null;
   const mediaType: "TEXT" | "IMAGE" = body.media_type === "IMAGE" && imageUrl ? "IMAGE" : "TEXT";
+  const linkAttachment =
+    mediaType === "TEXT" && body.link_attachment?.trim() ? body.link_attachment.trim() : null;
   const topicTag = body.topic_tag?.trim() || DEFAULT_TOPIC_TAG;
   const managedR2Key =
     mediaType === "IMAGE"
@@ -1090,6 +1126,7 @@ app.post("/api/posts/publish", async (c) => {
       text: finalText,
       mediaType,
       imageUrl,
+      linkAttachment,
       topicTag,
     });
 

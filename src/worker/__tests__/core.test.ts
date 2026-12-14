@@ -36,6 +36,11 @@ import {
   resolveValidThinkingLevel,
 } from "../services/gemini";
 import {
+  extractFirstHttpUrl,
+  isSafePublicPreviewUrl,
+  parseLinkPreviewHtml,
+} from "../services/linkPreview";
+import {
   detectAllowedImageType,
   extractManagedR2KeyFromUrl,
   isSafeManagedUploadKey,
@@ -225,6 +230,8 @@ describe("RSS, HTML & Specialized API parsers", () => {
           description: "Millions of sparkling holiday lights across VanDusen Botanical Garden.",
           venue: "VanDusen Botanical Garden",
           address: "5251 Oak St, Vancouver, BC",
+          website: "https://merrybright.ca/",
+          bookingLink: "https://merrybright.ca/tickets/",
           isFree: true,
           imageUrl:
             "https://cdn.sanity.io/images/flus6j8v/production/sample-1920x1080.webp",
@@ -244,6 +251,8 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(dvItems[0].imageUrl).toContain("w=1600");
     expect(dvItems[0].summary).toContain("VanDusen Botanical Garden");
     expect(dvItems[0].summary).toContain("活動日期：");
+    expect(dvItems[0].metadata?.officialWebsite).toBe("https://merrybright.ca/");
+    expect(dvItems[0].metadata?.bookingLink).toBe("https://merrybright.ca/tickets/");
   });
 
   it("parses BrandEating Blogger Atom entries with full-res image instead of 72px thumbnail", () => {
@@ -601,7 +610,50 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const decoded = decodeURIComponent(apiUrl);
     expect(decoded).toContain('destination == "vancouver"');
     expect(decoded).toContain("endDate > now()");
+    expect(decoded).toContain("website");
+    expect(decoded).toContain("bookingLink");
     expect(decoded).toContain("[0...15]");
+  });
+
+  it("extracts URLs cleanly, enforces SSRF checks, and parses Open Graph preview metadata", () => {
+    expect(extractFirstHttpUrl("詳情請見（https://merrybright.ca/）。")).toBe(
+      "https://merrybright.ca/"
+    );
+    expect(extractFirstHttpUrl("查看 https://www.gingerbreadlane.ca/立即預約")).toBe(
+      "https://www.gingerbreadlane.ca/"
+    );
+    expect(
+      extractFirstHttpUrl("參考 (https://en.wikipedia.org/wiki/Vancouver_(BC)).")
+    ).toBe("https://en.wikipedia.org/wiki/Vancouver_(BC)");
+    expect(extractFirstHttpUrl("純文字帖文沒有任何連結")).toBeNull();
+
+    expect(isSafePublicPreviewUrl("https://merrybright.ca/")).toBe(true);
+    expect(isSafePublicPreviewUrl("http://localhost:8787/test")).toBe(false);
+    expect(isSafePublicPreviewUrl("http://127.0.0.1/admin")).toBe(false);
+    expect(isSafePublicPreviewUrl("http://192.168.1.10/")).toBe(false);
+    expect(isSafePublicPreviewUrl("http://169.254.169.254/latest/meta-data")).toBe(false);
+    expect(isSafePublicPreviewUrl("http://[::1]/")).toBe(false);
+    expect(isSafePublicPreviewUrl("file:///etc/passwd")).toBe(false);
+
+    const sampleHtml = `<!doctype html>
+      <html>
+        <head>
+          <title>Fallback Title</title>
+          <link rel="shortcut icon" href="/assets/icon.png" />
+          <meta name="twitter:title" content="Twitter Title" />
+          <meta content="Vancouver's 2026 Gingerbread Lane | Hyatt Regency" property="og:title" />
+          <meta name="twitter:image" content="https://cdn.example.com/small-twitter.jpg" />
+          <meta property="og:image" content="/images/hero-banner.jpg" />
+          <meta property="og:site_name" content="Gingerbread Lane" />
+        </head>
+        <body></body>
+      </html>`;
+    const preview = parseLinkPreviewHtml(sampleHtml, "https://www.gingerbreadlane.ca/");
+    expect(preview.domain).toBe("gingerbreadlane.ca");
+    expect(preview.title).toBe("Vancouver's 2026 Gingerbread Lane | Hyatt Regency");
+    expect(preview.imageUrl).toBe("https://www.gingerbreadlane.ca/images/hero-banner.jpg");
+    expect(preview.faviconUrl).toBe("https://www.gingerbreadlane.ca/assets/icon.png");
+    expect(preview.siteName).toBe("Gingerbread Lane");
   });
 
   it("aligns next_fetch_at onto exact 10-minute Cron boundaries to prevent missed ticks", () => {

@@ -303,6 +303,7 @@ export async function publishPostToThreads(
     text: string;
     mediaType: "TEXT" | "IMAGE";
     imageUrl?: string | null;
+    linkAttachment?: string | null;
     topicTag?: string | null;
   }
 ): Promise<{
@@ -339,6 +340,11 @@ export async function publishPostToThreads(
 
   if (useImage && params.imageUrl) {
     containerForm.set("image_url", params.imageUrl.trim());
+  } else if (!useImage && params.linkAttachment?.trim()) {
+    const cleanLink = params.linkAttachment.trim();
+    if (/^https?:\/\//i.test(cleanLink)) {
+      containerForm.set("link_attachment", cleanLink);
+    }
   }
 
   if (params.topicTag?.trim()) {

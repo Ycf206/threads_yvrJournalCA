@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Globe,
   Loader2,
   RefreshCw,
   Search,
@@ -186,6 +187,15 @@ export function FeedTab({
       item.is_event && item.price_text
         ? item.price_text.replace(/^免費(?:\s*·\s*)?/, "").trim() || null
         : item.price_text;
+    let officialWebsite: string | null = null;
+    try {
+      const meta = JSON.parse(item.metadata_json || "{}") as { officialWebsite?: string };
+      if (typeof meta.officialWebsite === "string" && /^https?:\/\//i.test(meta.officialWebsite)) {
+        officialWebsite = meta.officialWebsite.trim();
+      }
+    } catch {
+      // Ignore malformed metadata
+    }
 
     return (
       <article
@@ -215,6 +225,18 @@ export function FeedTab({
               <span className="rounded-md bg-orange-50 px-2 py-0.5 font-medium text-orange-700">
                 {cleanedBadge}
               </span>
+            )}
+            {officialWebsite && (
+              <a
+                href={officialWebsite}
+                target="_blank"
+                rel="noreferrer"
+                title={`開啟活動官方網站：${officialWebsite}`}
+                className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700 hover:bg-indigo-100 transition"
+              >
+                <Globe className="h-3 w-3" />
+                官網
+              </a>
             )}
             <span
               className="ml-auto font-mono text-[11px] text-slate-400"

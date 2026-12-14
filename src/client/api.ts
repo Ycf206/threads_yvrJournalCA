@@ -3,6 +3,7 @@ import type {
   Channel,
   DataSource,
   FeedItem,
+  LinkPreviewData,
   Post,
   PostComposeDraft,
   PostTone,
@@ -205,6 +206,7 @@ export const api = {
     feed_item_id: string | null;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
+    link_attachment?: string | null;
     topic_tag: string;
     source_url: string | null;
     include_source_url: boolean;
@@ -213,6 +215,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getLinkPreview: (url: string) =>
+    request<{ ok: boolean; preview: LinkPreviewData }>(
+      `/api/link-preview?url=${encodeURIComponent(url)}`
+    ),
   uploadImage: async (file: Blob, filename = "upload.jpg") => {
     const form = new FormData();
     form.append("file", file, filename);
