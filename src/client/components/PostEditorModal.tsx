@@ -560,16 +560,15 @@ export function PostEditorModal({
                     type="button"
                     disabled={regenerating || !/^https?:\/\//i.test(trimmedSourceUrl)}
                     onClick={() => void handleGenerateFromUrl()}
-                    title="讀取連結並以 Gemini 生成"
-                    aria-label="讀取連結並以 Gemini 生成"
-                    className="inline-flex h-9 sm:h-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    title={content.trim() ? "重新讀取連結並生成" : "讀取連結並以 Gemini 生成"}
+                    aria-label={content.trim() ? "重新讀取連結並生成" : "讀取連結並以 Gemini 生成"}
+                    className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
                   >
                     {regenerating ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
                     ) : (
-                      <Sparkles className="h-3.5 w-3.5" />
+                      <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                     )}
-                    <span>{content.trim() ? "重生成" : "生成"}</span>
                   </button>
                 </div>
 
