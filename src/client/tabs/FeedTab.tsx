@@ -24,7 +24,7 @@ import {
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
 
-const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
+const PAGE_SIZE_OPTIONS = [10, 20];
 
 interface FeedTabProps {
   channels: Channel[];
