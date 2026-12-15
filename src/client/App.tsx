@@ -248,7 +248,7 @@ export function App() {
           </div>
 
           <nav
-            className="-mb-px flex items-center justify-between sm:justify-start gap-0.5 sm:gap-1 overflow-x-auto"
+            className="-mb-px flex items-center justify-start gap-0.5 sm:gap-1 overflow-x-auto"
             aria-label="主導覽分頁"
           >
             {navItems.map((tab) => {
@@ -258,7 +258,7 @@ export function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`relative inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 sm:px-3.5 py-2.5 text-xs sm:text-sm font-medium transition ${
+                  className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 sm:px-3.5 py-2.5 text-xs sm:text-sm font-medium transition ${
                     active
                       ? "border-slate-900 text-slate-900"
                       : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
@@ -308,6 +308,7 @@ export function App() {
               <AmazonTab
                 channels={channels}
                 initialStyleReference={status.amazonStyleReference}
+                defaultEmoji={status.geminiDefaultEmoji}
                 username={status.threadsToken.username ?? "yvr_journal.ca"}
                 r2UploadsConfigured={status.secrets.r2UploadsConfigured}
                 onPublished={() => {
@@ -353,6 +354,7 @@ export function App() {
           draft={editorDraft}
           channels={channels}
           defaultTone={status.geminiDefaultTone}
+          defaultEmoji={status.geminiDefaultEmoji}
           username={status.threadsToken.username ?? "yvr_journal.ca"}
           r2UploadsConfigured={status.secrets.r2UploadsConfigured}
           onClose={() => setEditorOpen(false)}

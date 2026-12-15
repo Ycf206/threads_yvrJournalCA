@@ -21,9 +21,11 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
+  EMOJI_LEVEL_OPTIONS,
   POST_TONE_OPTIONS,
   PRESET_TOPIC_TAGS,
   type Channel,
+  type EmojiLevel,
   type LinkPreviewData,
   type PostComposeDraft,
   type PostTone,
@@ -40,6 +42,7 @@ interface PostEditorModalProps {
   draft: PostComposeDraft | null; // null = compose manual new Threads post
   channels: Channel[];
   defaultTone: PostTone;
+  defaultEmoji: EmojiLevel;
   username: string | null;
   r2UploadsConfigured: boolean;
   onClose: () => void;
@@ -51,6 +54,7 @@ export function PostEditorModal({
   draft,
   channels,
   defaultTone,
+  defaultEmoji,
   username,
   r2UploadsConfigured,
   onClose,
@@ -60,6 +64,7 @@ export function PostEditorModal({
   const [content, setContent] = useState(draft?.content ?? "");
   const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
   const [tone, setTone] = useState<PostTone>(draft?.tone ?? defaultTone);
+  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(draft?.emoji_level ?? defaultEmoji);
   const [topicTag, setTopicTag] = useState(draft?.topic_tag || DEFAULT_TOPIC_TAG);
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(draft?.media_type ?? "TEXT");
@@ -355,6 +360,7 @@ export function PostEditorModal({
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
         tone,
+        emojiLevel,
         includeSourceUrl,
         customInstruction: customInstruction.trim() || undefined,
       });
@@ -436,9 +442,9 @@ export function PostEditorModal({
         </div>
 
         {/* Body */}
-        <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-4 sm:p-5 lg:grid-cols-12">
+        <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-3.5 sm:p-5 lg:grid-cols-12">
           {/* Left: Editor */}
-          <div className="space-y-3.5 lg:col-span-7">
+          <div className="min-w-0 space-y-3.5 lg:col-span-7">
             {draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
@@ -456,13 +462,13 @@ export function PostEditorModal({
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
                 <select
                   value={channelId}
                   onChange={(e) => setChannelId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 >
                   <option value="">不指定分台</option>
                   {channels.map((ch) => (
@@ -477,11 +483,25 @@ export function PostEditorModal({
                 <select
                   value={tone}
                   onChange={(e) => setTone(e.target.value as PostTone)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 >
                   {POST_TONE_OPTIONS.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">Emoji</label>
+                <select
+                  value={emojiLevel}
+                  onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                >
+                  {EMOJI_LEVEL_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
                     </option>
                   ))}
                 </select>
@@ -723,19 +743,19 @@ export function PostEditorModal({
                     setDragActive(false);
                     void handleImageFilesSelected(e.dataTransfer.files);
                   }}
-                  className={`flex flex-col sm:flex-row items-center justify-between gap-2 rounded-xl border border-dashed px-3 py-2.5 transition ${
+                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
                     dragActive
                       ? "border-indigo-500 bg-indigo-50"
                       : "border-slate-300 bg-white"
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0 text-xs text-slate-600">
+                  <div className="flex w-full sm:w-auto min-w-0 items-center justify-center sm:justify-start gap-2 text-xs text-slate-600">
                     {uploadingImage ? (
                       <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
                     ) : (
                       <Upload className="h-4 w-4 shrink-0 text-slate-500" />
                     )}
-                    <span className="truncate">
+                    <span className="min-w-0 break-words sm:truncate">
                       {uploadingImage
                         ? `壓縮並上傳中（尚餘 ${uploadingCount} 張）...`
                         : r2UploadsConfigured
@@ -743,7 +763,7 @@ export function PostEditorModal({
                           : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex w-full sm:w-auto items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       disabled={
@@ -752,7 +772,7 @@ export function PostEditorModal({
                         images.length >= MAX_THREADS_CAROUSEL_IMAGES
                       }
                       onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                      className="inline-flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 sm:py-1.5 text-xs sm:text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
                     >
                       <Upload className="h-3.5 w-3.5" />
                       新增圖片
@@ -763,7 +783,7 @@ export function PostEditorModal({
                         onClick={handleClearAllImages}
                         title="清除全部圖片"
                         aria-label="清除全部圖片"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                        className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
@@ -870,9 +890,9 @@ export function PostEditorModal({
           </div>
 
           {/* Right: Live Threads Preview */}
-          <div className="lg:col-span-5">
-            <div className="sticky top-0 rounded-2xl border border-slate-200 bg-slate-50 p-4">
-              <div className="mb-3 flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+          <div className="min-w-0 lg:col-span-5">
+            <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
                 <span>Threads 即時預覽</span>
                 {activeLinkAttachment && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
@@ -901,16 +921,18 @@ export function PostEditorModal({
                     YVR
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-slate-900">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="shrink-0 text-xs font-semibold text-slate-900">
                         {username ? `@${username}` : "yvrjournalca"}
                       </span>
                       {topicTag.trim() && (
-                        <span className="truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                        <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
                           {topicTag.trim()}
                         </span>
                       )}
-                      <span className="ml-auto text-[11px] text-slate-400">剛剛</span>
+                      <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-slate-400">
+                        剛剛
+                      </span>
                     </div>
 
                     <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">

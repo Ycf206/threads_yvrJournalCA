@@ -32,7 +32,7 @@ export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string
 
 export const PAST_POSTS_LIMIT_OPTIONS: readonly number[] = [10, 20, 30, 50, 100];
 
-export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [20, 30, 50, 100];
+export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [20, 50, 100];
 
 export const DEFAULT_WRITING_RULES: readonly string[] = [
   "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",
@@ -101,6 +101,13 @@ export const EMOJI_LEVEL_LABELS: Record<EmojiLevel, string> = {
   moderate: "適度使用",
   high: "豐富活潑",
 };
+
+export const EMOJI_LEVEL_OPTIONS: ReadonlyArray<{ id: EmojiLevel; label: string }> = [
+  { id: "none", label: "不使用" },
+  { id: "light", label: "少量點綴" },
+  { id: "moderate", label: "適度使用" },
+  { id: "high", label: "豐富活潑" },
+];
 
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
 
@@ -283,6 +290,7 @@ export interface PostComposeDraft {
   feed_title: string | null;
   channel_id: string | null;
   tone: PostTone;
+  emoji_level?: EmojiLevel;
   content: string;
   media_type: "TEXT" | "IMAGE";
   image_url: string | null;

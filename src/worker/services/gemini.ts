@@ -19,6 +19,7 @@ export interface GeneratedPostResult {
   model: string;
   thinkingLevel: ThinkingLevel;
   tone: PostTone;
+  emojiLevel: EmojiLevel;
   pastPostsUsed: number;
 }
 
@@ -35,10 +36,10 @@ export function resolveValidThinkingLevel(
 }
 
 const EMOJI_INSTRUCTIONS: Record<EmojiLevel, string> = {
-  none: "不要使用任何 emoji。",
-  light: "只使用 1-2 個精準的 emoji（參考過往帖文的擺放習慣）。",
-  moderate: "適度使用 emoji，優先遵循過往帖文的 emoji 使用習慣與位置。",
-  high: "豐富使用 emoji，並延續過往帖文的視覺節奏。",
+  none: "嚴禁使用任何 emoji 或表情符號，僅使用純文字與標點符號（即使過往範例含有 emoji 亦須完全省略）。",
+  light: "僅少量點綴，全篇最多使用 1–2 個精準的 emoji。",
+  moderate: "適度使用 emoji，優先遵循參考風格的擺放習慣與視覺節奏。",
+  high: "豐富活潑地使用 emoji 標記重點段落與提升視覺節奏。",
 };
 
 /**
@@ -365,6 +366,7 @@ export async function generateThreadsPostWithGemini(
     model,
     thinkingLevel,
     tone,
+    emojiLevel,
     pastPostsUsed: pastPosts.length,
   };
 }
@@ -377,6 +379,7 @@ export function buildAmazonGeminiSystemInstruction(params: {
   styleReference: string;
   maxBodyLength: number;
   channel: Channel | null;
+  emojiLevel?: EmojiLevel;
   writingRules?: string[];
 }): string {
   const lines: string[] = [
@@ -387,7 +390,7 @@ export function buildAmazonGeminiSystemInstruction(params: {
   if (ref) {
     lines.push(
       "【首要任務 — 嚴格依照下方「帖文風格參考」撰寫】",
-      "請仔細模仿以下提供的風格參考（包含排版結構、換行分段、開頭格式、符號與表情符號運用、語氣與收尾方式），切勿套用其他不相關的範本：",
+      "請仔細模仿以下提供的風格參考（包含排版結構、換行分段、開頭格式、符號運用、語氣與收尾方式），切勿套用其他不相關的範本：",
       "",
       "=== 帖文風格參考 ===",
       ref,
@@ -400,10 +403,12 @@ export function buildAmazonGeminiSystemInstruction(params: {
     );
   }
 
+  const effectiveEmoji: EmojiLevel = params.emojiLevel ?? "moderate";
   lines.push(
     params.channel
       ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
       : "請勿於開頭自行加入【XX台】前綴。",
+    `【表情符號】：${EMOJI_INSTRUCTIONS[effectiveEmoji] ?? EMOJI_INSTRUCTIONS.moderate}`,
     `【字數上限】：正文絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元）。`,
     "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
   );
@@ -431,6 +436,7 @@ export async function generateAmazonPostWithGemini(
     productInfo: string;
     paidLink: string;
     channel: Channel | null;
+    emojiLevel?: EmojiLevel;
     customInstruction?: string;
   }
 ): Promise<GeneratedPostResult> {
@@ -441,6 +447,7 @@ export async function generateAmazonPostWithGemini(
   const settings = await getAllSettings(db, env);
   const model = settings.gemini_model || "gemini-4-hydrogen";
   const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
+  const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const cleanPaidLink = params.paidLink.trim();
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
@@ -455,6 +462,7 @@ export async function generateAmazonPostWithGemini(
     styleReference: params.styleReference,
     maxBodyLength,
     channel: params.channel,
+    emojiLevel,
     writingRules: settings.gemini_writing_rules,
   });
 
@@ -548,6 +556,7 @@ export async function generateAmazonPostWithGemini(
     model,
     thinkingLevel,
     tone: "energetic",
+    emojiLevel,
     pastPostsUsed: 0,
   };
 }

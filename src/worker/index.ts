@@ -64,6 +64,7 @@ import {
   publishPostToThreads,
   refreshThreadsAccessToken,
   syncThreadsAnalytics,
+  syncThreadsPostMetricsBatch,
 } from "./services/threads";
 import type { WorkerEnv } from "./types";
 
@@ -679,6 +680,7 @@ app.post("/api/feed/:id/generate", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     channelId?: string | null;
     tone?: PostTone;
+    emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
   };
@@ -732,6 +734,7 @@ app.post("/api/feed/:id/generate", async (c) => {
         item,
         channel,
         tone: body.tone,
+        emojiLevel: body.emojiLevel,
         includeSourceUrl,
         customInstruction: body.customInstruction,
       }),
@@ -763,6 +766,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       feed_title: item.title,
       channel_id: channel?.id ?? null,
       tone: generated.tone,
+      emoji_level: generated.emojiLevel,
       content: generated.content,
       media_type: "TEXT",
       image_url: item.image_url ?? null,
@@ -1114,6 +1118,7 @@ app.post("/api/amazon/generate", async (c) => {
     productInfo?: string;
     paidLink?: string;
     channelId?: string | null;
+    emojiLevel?: EmojiLevel;
     customInstruction?: string;
   };
 
@@ -1140,6 +1145,7 @@ app.post("/api/amazon/generate", async (c) => {
       productInfo,
       paidLink,
       channel,
+      emojiLevel: body.emojiLevel,
       customInstruction: body.customInstruction,
     });
     return c.json({
@@ -1486,6 +1492,26 @@ app.post("/api/analytics/sync", async (c) => {
       limit: syncLimit,
       fromDate,
       toDate,
+    });
+    return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+// Follow-up per-post insights batch sync (keeps every Worker request safely under 50 subrequests)
+app.post("/api/posts/sync-metrics", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    offset?: number;
+    limit?: number;
+  };
+  try {
+    const res = await syncThreadsPostMetricsBatch(c.env.DB, c.env, {
+      offset: typeof body.offset === "number" ? body.offset : 0,
+      limit: typeof body.limit === "number" ? body.limit : 35,
     });
     return c.json({ ok: true, ...res });
   } catch (err) {

@@ -53,9 +53,10 @@ import {
   buildSafeInsightsDateBounds,
   detectChannelIdFromText,
   isTransientThreadsError,
+  parsePostInsightsMetrics,
   pruneInsightsCache,
 } from "../services/threads";
-import type { Channel } from "../../shared/types";
+import { THREADS_SYNC_LIMIT_OPTIONS, type Channel } from "../../shared/types";
 
 describe("Free-tier quota estimator", () => {
   it("reports safe status for expanded Vancouver sources with 2 ten-min TransLink APIs", () => {
@@ -516,20 +517,54 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     );
   });
 
-  it("builds Amazon Gemini prompt strictly from user style reference without past Threads posts", () => {
+  it("builds Amazon Gemini prompt strictly from user style reference with Emoji control and without past Threads posts", () => {
     const prompt = buildAmazonGeminiSystemInstruction({
       styleReference: "🔥 今日必搶好物！先寫折後價，再列 3 個重點特色。",
       maxBodyLength: 380,
       channel: { id: "ch_shopping", name: "購物台" } as Channel,
+      emojiLevel: "none",
       writingRules: ["使用繁體中文書面語"],
     });
     expect(prompt).toContain("帖文風格參考");
     expect(prompt).toContain("今日必搶好物");
     expect(prompt).toContain("Paid link:");
     expect(prompt).toContain("購物台");
+    expect(prompt).toContain("嚴禁使用任何 emoji");
     expect(prompt).toContain("使用繁體中文書面語");
     expect(prompt).not.toContain("過往帖文範例");
     expect(prompt).not.toContain('{"content"');
+  });
+
+  it("parses Threads per-post insights safely without zeroing omitted metrics or empty repost payloads", () => {
+    const full = parsePostInsightsMetrics([
+      { name: "views", period: "lifetime", values: [{ value: 1850 }] },
+      { name: "likes", period: "lifetime", values: [{ value: 42 }] },
+      { name: "replies", period: "lifetime", values: [{ value: 7 }] },
+      { name: "reposts", period: "lifetime", values: [{ value: 5 }] },
+      { name: "quotes", period: "lifetime", values: [{ value: 2 }] },
+    ]);
+    expect(full).toEqual({
+      views: 1850,
+      likes: 42,
+      replies: 7,
+      reposts: 5,
+      quotes: 2,
+      hasAny: true,
+    });
+
+    // Empty array (e.g. REPOST_FACADE) must report hasAny=false so existing metrics aren't wiped to 0
+    expect(parsePostInsightsMetrics([]).hasAny).toBe(false);
+
+    // Partial payload leaves omitted likes as null so SQL COALESCE preserves prior value
+    const partial = parsePostInsightsMetrics([
+      { name: "views", values: [{ value: 900 }] },
+    ]);
+    expect(partial.hasAny).toBe(true);
+    expect(partial.views).toBe(900);
+    expect(partial.likes).toBeNull();
+
+    // Sync limit options exclude removed 30
+    expect(THREADS_SYNC_LIMIT_OPTIONS).toEqual([20, 50, 100]);
   });
 
   it("encrypts and decrypts secrets with AES-GCM and verifies HMAC sessions", async () => {

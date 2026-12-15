@@ -2,6 +2,7 @@ import type {
   AnalyticsSummary,
   Channel,
   DataSource,
+  EmojiLevel,
   FeedItem,
   LinkPreviewData,
   Post,
@@ -131,6 +132,7 @@ export const api = {
     payload: {
       channelId?: string | null;
       tone?: PostTone;
+      emojiLevel?: EmojiLevel;
       includeSourceUrl?: boolean;
       customInstruction?: string;
     }
@@ -233,6 +235,7 @@ export const api = {
     productInfo: string;
     paidLink: string;
     channelId?: string | null;
+    emojiLevel?: EmojiLevel;
     customInstruction?: string;
   }) =>
     request<{ ok: boolean; content: string; model: string }>("/api/amazon/generate", {
@@ -295,12 +298,28 @@ export const api = {
       importedPosts: number;
       syncedPosts: number;
       accountSynced: boolean;
+      nextMetricsOffset?: number;
+      hasMoreMetrics?: boolean;
       cooldown?: boolean;
       cooldownRemainingSeconds?: number;
       errors: string[];
     }>("/api/analytics/sync", {
       method: "POST",
       body: JSON.stringify(params ?? {}),
+    }),
+  syncPostMetrics: (params: { offset: number; limit: number }) =>
+    request<{
+      ok: boolean;
+      processedPosts: number;
+      syncedPosts: number;
+      skippedEmpty: number;
+      transientErrors: number;
+      nextOffset: number;
+      hasMore: boolean;
+      errors: string[];
+    }>("/api/posts/sync-metrics", {
+      method: "POST",
+      body: JSON.stringify(params),
     }),
 
   // Channels (Tab 4)

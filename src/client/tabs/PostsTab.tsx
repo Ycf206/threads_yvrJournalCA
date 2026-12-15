@@ -35,6 +35,11 @@ interface PostsTabProps {
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
+function normalizeSyncLimit(val: number | undefined): number {
+  if (val && THREADS_SYNC_LIMIT_OPTIONS.includes(val)) return val;
+  return 50;
+}
+
 export function PostsTab({
   channels,
   defaultSyncLimit,
@@ -55,10 +60,10 @@ export function PostsTab({
   const [sortBy, setSortBy] = useState<PostSortKey>("newest");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [syncLimit, setSyncLimit] = useState<number>(defaultSyncLimit || 50);
+  const [syncLimit, setSyncLimit] = useState<number>(() => normalizeSyncLimit(defaultSyncLimit));
 
   useEffect(() => {
-    if (defaultSyncLimit) setSyncLimit(defaultSyncLimit);
+    if (defaultSyncLimit) setSyncLimit(normalizeSyncLimit(defaultSyncLimit));
   }, [defaultSyncLimit]);
 
   const loadPosts = useCallback(async () => {
@@ -100,7 +105,7 @@ export function PostsTab({
   }, [loadPosts, refreshSignal]);
 
   async function handleSync(overrideLimit?: number) {
-    const targetLimit = overrideLimit ?? syncLimit;
+    const targetLimit = normalizeSyncLimit(overrideLimit ?? syncLimit);
     setSyncing(true);
     try {
       const res = await api.syncAnalytics({ limit: targetLimit });
@@ -111,15 +116,38 @@ export function PostsTab({
         );
         return;
       }
-      if (res.errors.length > 0) {
+
+      let totalSyncedMetrics = res.syncedPosts;
+      const allErrors = [...res.errors];
+      let nextOffset = res.nextMetricsOffset ?? res.syncedPosts;
+      let hasMore = Boolean(res.hasMoreMetrics);
+
+      // For 50 / 100 post syncs, automatically chain lightweight per-post metrics batches
+      // so ALL newest targetLimit posts get fresh likes/views/replies without hitting Worker subrequest limits
+      while (hasMore && nextOffset < targetLimit) {
+        const remaining = targetLimit - nextOffset;
+        const batch = await api.syncPostMetrics({
+          offset: nextOffset,
+          limit: Math.min(35, remaining),
+        });
+        totalSyncedMetrics += batch.syncedPosts;
+        if (batch.errors.length > 0) {
+          allErrors.push(...batch.errors);
+        }
+        if (batch.processedPosts === 0) break;
+        nextOffset = batch.nextOffset;
+        hasMore = batch.hasMore;
+      }
+
+      if (allErrors.length > 0) {
         notify(
           "info",
-          `同步完成（匯入 ${res.importedPosts} 篇、更新 ${res.syncedPosts} 篇數據），有 ${res.errors.length} 項提醒`
+          `同步完成（匯入 ${res.importedPosts} 篇、更新 ${totalSyncedMetrics} 篇數據），有 ${allErrors.length} 項提醒`
         );
       } else {
         notify(
           "success",
-          `已同步 Threads（上限 ${targetLimit} 篇）：匯入 ${res.importedPosts} 篇、更新 ${res.syncedPosts} 篇數據`
+          `已同步 Threads（最新 ${targetLimit} 篇）：匯入 ${res.importedPosts} 篇、更新 ${totalSyncedMetrics} 篇數據`
         );
       }
       setPage(1);
@@ -379,19 +407,27 @@ export function PostsTab({
                 </div>
 
                 <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono">
+                  <div
+                    className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono"
+                    title={
+                      post.metrics_synced_at
+                        ? `數據更新於 ${formatVancouverTime(post.metrics_synced_at)}`
+                        : "尚未同步單篇數據"
+                    }
+                  >
                     <span className="inline-flex items-center gap-1" title="瀏覽量">
                       <Eye className="h-3.5 w-3.5 text-slate-400" /> {post.views.toLocaleString()}
                     </span>
                     <span className="inline-flex items-center gap-1" title="讚好">
-                      <Heart className="h-3.5 w-3.5 text-rose-400" /> {post.likes}
+                      <Heart className="h-3.5 w-3.5 text-rose-400" /> {post.likes.toLocaleString()}
                     </span>
                     <span className="inline-flex items-center gap-1" title="回覆">
-                      <MessageCircle className="h-3.5 w-3.5 text-sky-500" /> {post.replies}
+                      <MessageCircle className="h-3.5 w-3.5 text-sky-500" />{" "}
+                      {post.replies.toLocaleString()}
                     </span>
                     <span className="inline-flex items-center gap-1" title="轉發與引用">
                       <Repeat2 className="h-3.5 w-3.5 text-violet-500" />{" "}
-                      {post.reposts + post.quotes}
+                      {(post.reposts + post.quotes).toLocaleString()}
                     </span>
                   </div>
 

@@ -23,8 +23,10 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
+  EMOJI_LEVEL_OPTIONS,
   PRESET_TOPIC_TAGS,
   type Channel,
+  type EmojiLevel,
   type LinkPreviewData,
 } from "../../shared/types";
 import { api } from "../api";
@@ -38,6 +40,7 @@ import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from 
 interface AmazonTabProps {
   channels: Channel[];
   initialStyleReference: string;
+  defaultEmoji: EmojiLevel;
   username: string | null;
   r2UploadsConfigured: boolean;
   onPublished: () => void;
@@ -58,6 +61,7 @@ function findDefaultShoppingChannelId(channels: Channel[]): string {
 export function AmazonTab({
   channels,
   initialStyleReference,
+  defaultEmoji,
   username,
   r2UploadsConfigured,
   onPublished,
@@ -70,6 +74,7 @@ export function AmazonTab({
   const [paidLink, setPaidLink] = useState("");
   const [productInfo, setProductInfo] = useState("");
   const [customInstruction, setCustomInstruction] = useState("");
+  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(defaultEmoji);
 
   const [channelId, setChannelId] = useState<string>(() => findDefaultShoppingChannelId(channels));
   const initializedChannelRef = useRef(Boolean(findDefaultShoppingChannelId(channels)));
@@ -426,6 +431,7 @@ export function AmazonTab({
         productInfo: productInfo.trim(),
         paidLink: cleanPaidLink,
         channelId: channelId || null,
+        emojiLevel,
         customInstruction: customInstruction.trim() || undefined,
       });
       lastSavedStyleRef.current = styleReference;
@@ -499,11 +505,11 @@ export function AmazonTab({
   }
 
   return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12" onPaste={handlePaste}>
+    <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-12" onPaste={handlePaste}>
       {/* Left: Inputs & Composer */}
-      <div className="space-y-4 lg:col-span-7">
+      <div className="min-w-0 space-y-4 lg:col-span-7">
         {/* Card 1: Style Reference, Paid Link & Product Info */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
+        <section className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3.5 sm:space-y-4">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
@@ -526,14 +532,14 @@ export function AmazonTab({
 
           {/* Style Reference (Used directly instead of past Threads posts) */}
           <div>
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-700">帖文風格參考</label>
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+              <label className="shrink-0 text-xs font-medium text-slate-700">帖文風格參考</label>
               <span className="text-[11px] text-slate-400">
                 {styleSaveState === "saving"
                   ? "儲存中..."
                   : styleSaveState === "saved"
                     ? "已自動儲存"
-                    : "直接以此欄風格生成（不參考過往帖文）"}
+                    : "不參考過往帖文 · 自動儲存"}
               </span>
             </div>
             <textarea
@@ -542,7 +548,7 @@ export function AmazonTab({
               onChange={(e) => setStyleReference(e.target.value)}
               onBlur={() => void saveStyleReferenceIfChanged(styleReference)}
               placeholder="貼上希望 Gemini 模仿的 Amazon 帖文範例、排版格式或語氣要求..."
-              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
             />
           </div>
 
@@ -560,9 +566,9 @@ export function AmazonTab({
                   rel="noreferrer"
                   title="開啟付款連結"
                   aria-label="開啟付款連結"
-                  className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:text-indigo-800"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-indigo-600 hover:bg-indigo-50 hover:text-indigo-800"
                 >
-                  <ExternalLink className="h-3 w-3" />
+                  <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               )}
             </div>
@@ -572,7 +578,7 @@ export function AmazonTab({
                 value={paidLink}
                 onChange={(e) => setPaidLink(e.target.value)}
                 placeholder="https://amzn.to/... 或 https://www.amazon.ca/..."
-                className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-8 py-2 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-9 py-2.5 sm:py-2 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
               />
               {paidLink && (
                 <button
@@ -580,7 +586,7 @@ export function AmazonTab({
                   onClick={() => setPaidLink("")}
                   title="清除付款連結"
                   aria-label="清除付款連結"
-                  className="absolute right-2 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  className="absolute right-1.5 inline-flex h-7 w-7 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -607,7 +613,7 @@ export function AmazonTab({
               value={productInfo}
               onChange={(e) => setProductInfo(e.target.value)}
               placeholder="貼上 Amazon 商品標題、現價／原價折扣、特色重點或優惠碼..."
-              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
             />
           </div>
 
@@ -624,13 +630,13 @@ export function AmazonTab({
                 }
               }}
               placeholder="額外指令（選填）"
-              className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+              className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2.5 sm:py-2 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
             />
             <button
               type="button"
               disabled={generating || !productInfo.trim()}
               onClick={() => void handleGenerate()}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2.5 sm:py-2 text-sm sm:text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 shrink-0"
             >
               {generating ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -643,20 +649,35 @@ export function AmazonTab({
         </section>
 
         {/* Card 2: Post Content Editor & Multi-Image Upload */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
-          {/* Channel & Topic Tag */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <section className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3.5">
+          {/* Channel, Emoji & Topic Tag */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
               <select
                 value={channelId}
                 onChange={(e) => setChannelId(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
               >
                 <option value="">不指定分台</option>
                 {channels.map((ch) => (
                   <option key={ch.id} value={ch.id}>
                     {ch.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">Emoji</label>
+              <select
+                value={emojiLevel}
+                onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+              >
+                {EMOJI_LEVEL_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
                   </option>
                 ))}
               </select>
@@ -680,7 +701,7 @@ export function AmazonTab({
                     if (e.key === "Escape") setTopicMenuOpen(false);
                   }}
                   placeholder={DEFAULT_TOPIC_TAG}
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-9 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -690,7 +711,7 @@ export function AmazonTab({
                     e.preventDefault();
                     setTopicMenuOpen((open) => !open);
                   }}
-                  className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  className="absolute right-1.5 inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 >
                   <ChevronDown
                     className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
@@ -710,7 +731,7 @@ export function AmazonTab({
                           setTopicTag(tag);
                           setTopicMenuOpen(false);
                         }}
-                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                        className={`flex w-full items-center justify-between px-3 py-2.5 sm:py-1.5 text-left text-sm sm:text-xs transition ${
                           active
                             ? "bg-slate-100 font-semibold text-slate-900"
                             : "text-slate-700 hover:bg-slate-50"
@@ -746,8 +767,8 @@ export function AmazonTab({
               rows={6}
               value={content}
               onChange={(e) => setContent(e.target.value)}
-              placeholder="由上方 Gemini 生成或自行輸入正文（系統會自動在文末加上 Paid link: 網址，亦可直接貼上商品圖片）..."
-              className={`w-full rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none ${
+              placeholder="由上方 Gemini 生成或自行輸入正文（文末會自動加入 Paid link: 網址）..."
+              className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
                 isOverLimit
                   ? "border-rose-400 focus:border-rose-600"
                   : "border-slate-300 focus:border-slate-900"
@@ -764,7 +785,7 @@ export function AmazonTab({
               <button
                 type="button"
                 onClick={() => setMediaType("TEXT")}
-                className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
+                className={`flex-1 rounded-xl border py-2.5 sm:py-2 text-xs font-medium transition ${
                   mediaType === "TEXT"
                     ? "border-slate-900 bg-slate-900 text-white"
                     : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -775,7 +796,7 @@ export function AmazonTab({
               <button
                 type="button"
                 onClick={() => setMediaType("IMAGE")}
-                className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
+                className={`flex-1 rounded-xl border py-2.5 sm:py-2 text-xs font-medium transition ${
                   mediaType === "IMAGE"
                     ? "border-slate-900 bg-slate-900 text-white"
                     : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -809,17 +830,17 @@ export function AmazonTab({
                   setDragActive(false);
                   void handleImageFilesSelected(e.dataTransfer.files);
                 }}
-                className={`flex flex-col sm:flex-row items-center justify-between gap-2 rounded-xl border border-dashed px-3 py-2.5 transition ${
+                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
                   dragActive ? "border-indigo-500 bg-indigo-50" : "border-slate-300 bg-white"
                 }`}
               >
-                <div className="flex items-center gap-2 min-w-0 text-xs text-slate-600">
+                <div className="flex w-full sm:w-auto min-w-0 items-center justify-center sm:justify-start gap-2 text-xs text-slate-600">
                   {uploadingImage ? (
                     <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
                   ) : (
                     <Upload className="h-4 w-4 shrink-0 text-slate-500" />
                   )}
-                  <span className="truncate">
+                  <span className="min-w-0 break-words sm:truncate">
                     {uploadingImage
                       ? `壓縮並上傳中（尚餘 ${uploadingCount} 張）...`
                       : r2UploadsConfigured
@@ -827,7 +848,7 @@ export function AmazonTab({
                         : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex w-full sm:w-auto items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     disabled={
@@ -836,7 +857,7 @@ export function AmazonTab({
                       images.length >= MAX_THREADS_CAROUSEL_IMAGES
                     }
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                    className="inline-flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 sm:py-1.5 text-xs sm:text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
                   >
                     <Upload className="h-3.5 w-3.5" />
                     新增圖片
@@ -847,7 +868,7 @@ export function AmazonTab({
                       onClick={handleClearAllImages}
                       title="清除全部圖片"
                       aria-label="清除全部圖片"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -857,19 +878,19 @@ export function AmazonTab({
 
               {images.length > 0 && (
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px] text-slate-500">
-                    <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <div className="flex items-start gap-1 text-[11px] leading-snug font-medium text-emerald-700">
+                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
                       已加入 {images.length} 張圖片
-                      {images.length >= 2 ? "（將以多圖輪播發佈）" : ""}
-                      {images.some((i) => i.r2Key) ? " · R2 暫存圖發佈後自動清除" : ""}
+                      {images.length >= 2 ? "（多圖輪播）" : ""}
+                      {images.some((i) => i.r2Key) ? " · 發佈後自動清除 R2 暫存" : ""}
                     </span>
                   </div>
                   <div className="flex gap-2 overflow-x-auto pb-1">
                     {images.map((img, idx) => (
                       <div
                         key={img.id}
-                        className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
+                        className="group relative h-24 w-24 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
                       >
                         <img
                           src={img.url}
@@ -884,7 +905,7 @@ export function AmazonTab({
                           onClick={() => handleRemoveImage(img.id)}
                           title="移除此圖片"
                           aria-label={`移除第 ${idx + 1} 張圖片`}
-                          className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
+                          className="absolute right-1 top-1 inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -895,18 +916,18 @@ export function AmazonTab({
                               disabled={idx === 0}
                               onClick={() => handleMoveImage(idx, -1)}
                               title="向左移動"
-                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
+                              className="inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
                             >
-                              <ChevronLeft className="h-3 w-3" />
+                              <ChevronLeft className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                             </button>
                             <button
                               type="button"
                               disabled={idx === images.length - 1}
                               onClick={() => handleMoveImage(idx, 1)}
                               title="向右移動"
-                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
+                              className="inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
                             >
-                              <ChevronRight className="h-3 w-3" />
+                              <ChevronRight className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                             </button>
                           </div>
                         )}
@@ -932,7 +953,7 @@ export function AmazonTab({
                       }
                     }}
                     placeholder="https://..."
-                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
                   />
                   <button
                     type="button"
@@ -942,7 +963,7 @@ export function AmazonTab({
                     onClick={handleAddImageUrl}
                     title="加入圖片網址"
                     aria-label="加入圖片網址"
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
+                    className="inline-flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
                   >
                     <Plus className="h-4 w-4" />
                   </button>
@@ -954,9 +975,9 @@ export function AmazonTab({
       </div>
 
       {/* Right: Live Threads Preview & Publish */}
-      <div className="lg:col-span-5">
-        <div className="lg:sticky lg:top-28 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+      <div className="min-w-0 lg:col-span-5">
+        <div className="lg:sticky lg:top-28 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3.5 sm:space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
             <span>Threads 即時預覽</span>
             {activeLinkAttachment && (
               <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
@@ -979,22 +1000,24 @@ export function AmazonTab({
             )}
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-slate-50/40 p-4">
-            <div className="flex items-start gap-3">
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/40 p-3 sm:p-4">
+            <div className="flex items-start gap-2.5 sm:gap-3">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
                 YVR
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-slate-900">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="shrink-0 text-xs font-semibold text-slate-900">
                     {username ? `@${username}` : "@yvr_journal.ca"}
                   </span>
                   {topicTag.trim() && (
-                    <span className="truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                    <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
                       {topicTag.trim()}
                     </span>
                   )}
-                  <span className="ml-auto text-[11px] text-slate-400">剛剛</span>
+                  <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-slate-400">
+                    剛剛
+                  </span>
                 </div>
 
                 <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
@@ -1177,7 +1200,7 @@ export function AmazonTab({
                     {images.map((img, idx) => (
                       <div
                         key={img.id}
-                        className="relative h-48 w-44 shrink-0 snap-start overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+                        className="relative h-44 w-40 sm:h-48 sm:w-44 shrink-0 snap-start overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
                       >
                         {failedImageIds[img.id] ? (
                           <div className="flex h-full items-center justify-center p-2 text-center text-[11px] text-amber-700">
@@ -1215,7 +1238,7 @@ export function AmazonTab({
             type="button"
             disabled={publishing || uploadingImage || isOverLimit || !content.trim()}
             onClick={() => void handlePublish()}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-3 sm:py-2.5 text-sm sm:text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >
             {publishing ? (
               <Loader2 className="h-4 w-4 animate-spin" />

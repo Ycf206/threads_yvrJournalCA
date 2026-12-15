@@ -19,7 +19,8 @@ const FOLLOWERS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min short-term cache for foll
 const RANGE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min short-term cache per (fromDate, toDate) range
 const MANUAL_SYNC_COOLDOWN_MS = 10 * 1000; // 10s anti-double-click guard only
 const TRANSIENT_BACKOFF_MS = 30 * 1000; // 30s brief outage shield (bypassed on manual sync)
-const PER_POST_INSIGHTS_LIMIT = 25; // Stays comfortably under Workers 50-subrequest limit
+const FIRST_PASS_POST_METRICS_LIMIT = 30; // Fits safely under Workers 50-subrequest cap alongside account sync
+const BATCH_POST_METRICS_LIMIT = 35; // Dedicated per-post metrics batch cap (< 50 subrequests)
 const MAX_CACHED_RANGES = 8;
 const MAX_INSIGHTS_RANGE_DAYS = 90;
 
@@ -229,14 +230,35 @@ export async function fetchUserThreadsPosts(
   const capped = Math.max(1, Math.min(100, Math.floor(limit)));
   const fields =
     "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,thumbnail_url,topic_tag,is_quote_post";
-  const url = `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads?fields=${encodeURIComponent(fields)}&limit=${capped}&access_token=${encodeURIComponent(accessToken)}`;
-  const resp = await fetch(url, { signal: AbortSignal.timeout(14_000) });
-  if (!resp.ok) {
-    const err = (await resp.text()).slice(0, 300);
-    throw new Error(`讀取 Threads 過往帖文失敗 (HTTP ${resp.status}): ${err}`);
+  let nextUrl: string | null =
+    `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads?fields=${encodeURIComponent(fields)}&limit=${capped}&access_token=${encodeURIComponent(accessToken)}`;
+
+  const collected: RemoteThreadsPost[] = [];
+  const seenIds = new Set<string>();
+
+  for (let page = 0; page < 3 && nextUrl && collected.length < capped; page++) {
+    const resp = await fetch(nextUrl, { signal: AbortSignal.timeout(14_000) });
+    if (!resp.ok) {
+      if (collected.length > 0) break;
+      const err = (await resp.text()).slice(0, 300);
+      throw new Error(`讀取 Threads 過往帖文失敗 (HTTP ${resp.status}): ${err}`);
+    }
+    const data = (await resp.json()) as {
+      data?: RemoteThreadsPost[];
+      paging?: { next?: string };
+    };
+    const items = Array.isArray(data.data) ? data.data : [];
+    for (const item of items) {
+      if (!item?.id || seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      collected.push(item);
+      if (collected.length >= capped) break;
+    }
+    nextUrl = data.paging?.next ?? null;
+    if (items.length === 0) break;
   }
-  const data = (await resp.json()) as { data?: RemoteThreadsPost[] };
-  return Array.isArray(data.data) ? data.data : [];
+
+  return collected;
 }
 
 /**
@@ -733,18 +755,62 @@ export async function publishPostToThreads(
 
 interface InsightMetric {
   name: string;
-  values?: Array<{ value: number; end_time?: string }>;
-  total_value?: { value: number };
+  period?: string;
+  values?: Array<{ value: number | string; end_time?: string }>;
+  total_value?: { value: number | string };
+}
+
+function extractMetricNumber(found: InsightMetric | undefined): number | null {
+  if (!found) return null;
+  if (found.total_value?.value !== undefined && found.total_value?.value !== null) {
+    const num = Number(found.total_value.value);
+    if (Number.isFinite(num)) return num;
+  }
+  if (Array.isArray(found.values) && found.values.length > 0) {
+    let sum = 0;
+    let hasValid = false;
+    for (const pt of found.values) {
+      if (pt?.value !== undefined && pt?.value !== null) {
+        const num = Number(pt.value);
+        if (Number.isFinite(num)) {
+          sum += num;
+          hasValid = true;
+        }
+      }
+    }
+    if (hasValid) return sum;
+  }
+  return null;
 }
 
 function extractMetricValue(metrics: InsightMetric[], name: string): number {
-  const found = metrics.find((m) => m.name === name);
-  if (!found) return 0;
-  if (typeof found.total_value?.value === "number") return found.total_value.value;
-  if (Array.isArray(found.values) && found.values.length > 0) {
-    return found.values.reduce((acc, v) => acc + (Number(v.value) || 0), 0);
-  }
-  return 0;
+  return extractMetricNumber(metrics.find((m) => m.name === name)) ?? 0;
+}
+
+/**
+ * Parses per-post Threads insights payload safely without zeroing out omitted metrics
+ * or empty responses (such as REPOST_FACADE items).
+ */
+export function parsePostInsightsMetrics(metrics: InsightMetric[]): {
+  views: number | null;
+  likes: number | null;
+  replies: number | null;
+  reposts: number | null;
+  quotes: number | null;
+  hasAny: boolean;
+} {
+  const views = extractMetricNumber(metrics.find((m) => m.name === "views"));
+  const likes = extractMetricNumber(metrics.find((m) => m.name === "likes"));
+  const replies = extractMetricNumber(metrics.find((m) => m.name === "replies"));
+  const reposts = extractMetricNumber(metrics.find((m) => m.name === "reposts"));
+  const quotes = extractMetricNumber(metrics.find((m) => m.name === "quotes"));
+  const hasAny =
+    views !== null ||
+    likes !== null ||
+    replies !== null ||
+    reposts !== null ||
+    quotes !== null;
+  return { views, likes, replies, reposts, quotes, hasAny };
 }
 
 /**
@@ -1073,12 +1139,135 @@ export async function fetchThreadsAccountInsightsRange(
 }
 
 /**
+ * Refreshes per-post Threads insights (`views,likes,replies,reposts,quotes`) strictly in
+ * newest-first (`published_at DESC`) order so Page 1 posts are ALWAYS updated first,
+ * and safely skips empty payloads (e.g. REPOST_FACADE) without overwriting existing counts to 0.
+ */
+export async function syncThreadsPostMetricsBatch(
+  db: D1Database,
+  env: WorkerEnv,
+  options?: {
+    offset?: number;
+    limit?: number;
+    accessToken?: string;
+  }
+): Promise<{
+  processedPosts: number;
+  syncedPosts: number;
+  skippedEmpty: number;
+  transientErrors: number;
+  nextOffset: number;
+  hasMore: boolean;
+  errors: string[];
+}> {
+  const accessToken = options?.accessToken ?? (await getEffectiveThreadsToken(db, env)).token;
+  if (!accessToken) {
+    throw new Error("尚未設定 THREADS_ACCESS_TOKEN，無法同步帖文數據。");
+  }
+
+  const safeOffset = Math.max(0, Math.floor(options?.offset ?? 0));
+  const safeLimit = Math.max(1, Math.min(BATCH_POST_METRICS_LIMIT, Math.floor(options?.limit ?? 30)));
+  const nowIso = new Date().toISOString();
+
+  // Fetch limit + 1 rows to accurately detect whether more posts remain after this slice
+  const { results: rows } = await db
+    .prepare(
+      `SELECT id, threads_post_id FROM posts
+       WHERE status = 'published' AND threads_post_id IS NOT NULL
+       ORDER BY published_at DESC, created_at DESC
+       LIMIT ? OFFSET ?`
+    )
+    .bind(safeLimit + 1, safeOffset)
+    .all<{ id: string; threads_post_id: string }>();
+
+  const hasMore = rows.length > safeLimit;
+  const targetPosts = rows.slice(0, safeLimit);
+
+  const updates: D1PreparedStatement[] = [];
+  const updateStmt = db.prepare(
+    `UPDATE posts
+     SET views = COALESCE(?, views),
+         likes = COALESCE(?, likes),
+         replies = COALESCE(?, replies),
+         reposts = COALESCE(?, reposts),
+         quotes = COALESCE(?, quotes),
+         metrics_synced_at = ?
+     WHERE id = ?`
+  );
+
+  const batchSize = 5;
+  const errors: string[] = [];
+  let skippedEmpty = 0;
+  let transientErrors = 0;
+
+  for (let i = 0; i < targetPosts.length; i += batchSize) {
+    const slice = targetPosts.slice(i, i + batchSize);
+    const results = await Promise.all(
+      slice.map(async (post) => {
+        const metricsUrl = `${THREADS_API_BASE}/${encodeURIComponent(post.threads_post_id)}/insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(accessToken)}`;
+        const res = await fetchThreadsApiWithRetry(metricsUrl, 8_000);
+        return { post, res };
+      })
+    );
+
+    for (const { post, res } of results) {
+      if (res.ok && res.json && typeof res.json === "object") {
+        const metrics = (res.json as { data?: InsightMetric[] }).data ?? [];
+        const parsed = parsePostInsightsMetrics(metrics);
+        if (!parsed.hasAny) {
+          skippedEmpty++;
+          continue;
+        }
+        updates.push(
+          updateStmt.bind(
+            parsed.views,
+            parsed.likes,
+            parsed.replies,
+            parsed.reposts,
+            parsed.quotes,
+            nowIso,
+            post.id
+          )
+        );
+      } else if (res.isTransient) {
+        transientErrors++;
+      } else {
+        errors.push(`帖文 ${post.threads_post_id}: HTTP ${res.status} ${res.bodyText.slice(0, 100)}`);
+      }
+    }
+
+    if (i + batchSize < targetPosts.length) {
+      await sleep(150);
+    }
+  }
+
+  if (transientErrors > 0) {
+    errors.push(`有 ${transientErrors} 篇帖文因 Meta 暫時異常未能更新，將於下次同步自動補齊`);
+  }
+
+  if (updates.length > 0) {
+    await db.batch(updates);
+  }
+
+  return {
+    processedPosts: targetPosts.length,
+    syncedPosts: updates.length,
+    skippedEmpty,
+    transientErrors,
+    nextOffset: safeOffset + targetPosts.length,
+    hasMore,
+    errors,
+  };
+}
+
+/**
  * Balanced Threads account & posts sync:
  * - Short 10s anti-double-click guard on manual clicks (bypassed by daily Cron).
  * - Always refreshes account insights for [fromDate, toDate] (2 calls) and persists D1 cache + snapshots.
- * - Always imports up to `syncLimit` (20-100) published posts from Threads (1 call).
- * - Updates per-post insights (`views,likes,replies,reposts,quotes`) for up to 25 posts in gentle
- *   batches of 5 (prioritizing unsynced & stalest posts) so both the Posts tab and Channel Breakdown stay fresh.
+ * - Always imports up to `syncLimit` (20 / 50 / 100) published posts from Threads (paginated if needed).
+ * - Refreshes per-post insights (`views,likes,replies,reposts,quotes`) strictly newest-first for the
+ *   first batch (up to 30 posts in this Worker invocation, staying safely under the 50-subrequest limit);
+ *   callers syncing 50 or 100 posts can follow up via POST /api/posts/sync-metrics using `nextMetricsOffset`.
  */
 export async function syncThreadsAnalytics(
   db: D1Database,
@@ -1093,6 +1282,8 @@ export async function syncThreadsAnalytics(
   importedPosts: number;
   syncedPosts: number;
   accountSynced: boolean;
+  nextMetricsOffset: number;
+  hasMoreMetrics: boolean;
   cooldown?: boolean;
   cooldownRemainingSeconds?: number;
   errors: string[];
@@ -1122,6 +1313,8 @@ export async function syncThreadsAnalytics(
         importedPosts: 0,
         syncedPosts: 0,
         accountSynced: false,
+        nextMetricsOffset: 0,
+        hasMoreMetrics: false,
         cooldown: true,
         cooldownRemainingSeconds: remaining,
         errors: [],
@@ -1148,7 +1341,7 @@ export async function syncThreadsAnalytics(
     errors.push(...rangeRes.errors);
   }
 
-  // 2. Import/update published posts from the user's Threads account (1 call)
+  // 2. Import/update published posts from the user's Threads account
   try {
     await sleep(200);
     const [remotePosts, channelsRes] = await Promise.all([
@@ -1209,72 +1402,15 @@ export async function syncThreadsAnalytics(
     errors.push(`讀取帳號過往帖文失敗：${err instanceof Error ? err.message : String(err)}`);
   }
 
-  // 3. Refresh per-post insights for up to 25 posts (unsynced first, then stalest metrics_synced_at)
-  // Uses core 5 metrics directly (views,likes,replies,reposts,quotes) in gentle batches of 5.
-  const { results: targetPosts } = await db
-    .prepare(
-      `SELECT id, threads_post_id FROM posts
-       WHERE status = 'published' AND threads_post_id IS NOT NULL
-       ORDER BY
-         CASE WHEN metrics_synced_at IS NULL THEN 0 ELSE 1 END,
-         metrics_synced_at ASC,
-         published_at DESC
-       LIMIT ?`
-    )
-    .bind(PER_POST_INSIGHTS_LIMIT)
-    .all<{ id: string; threads_post_id: string }>();
-
-  const updates: D1PreparedStatement[] = [];
-  const updateStmt = db.prepare(
-    `UPDATE posts
-     SET views = ?, likes = ?, replies = ?, reposts = ?, quotes = ?, metrics_synced_at = ?
-     WHERE id = ?`
-  );
-
-  const batchSize = 5;
-  let transientPostErrors = 0;
-  for (let i = 0; i < targetPosts.length; i += batchSize) {
-    const slice = targetPosts.slice(i, i + batchSize);
-    const results = await Promise.all(
-      slice.map(async (post) => {
-        const metricsUrl = `${THREADS_API_BASE}/${encodeURIComponent(post.threads_post_id)}/insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token!)}`;
-        const res = await fetchThreadsApiWithRetry(metricsUrl, 8_000);
-        return { post, res };
-      })
-    );
-
-    for (const { post, res } of results) {
-      if (res.ok && res.json && typeof res.json === "object") {
-        const metrics = ((res.json as { data?: InsightMetric[] }).data ?? []);
-        updates.push(
-          updateStmt.bind(
-            extractMetricValue(metrics, "views"),
-            extractMetricValue(metrics, "likes"),
-            extractMetricValue(metrics, "replies"),
-            extractMetricValue(metrics, "reposts"),
-            extractMetricValue(metrics, "quotes"),
-            nowIso,
-            post.id
-          )
-        );
-      } else if (res.isTransient) {
-        transientPostErrors++;
-      } else {
-        errors.push(`帖文 ${post.threads_post_id}: HTTP ${res.status} ${res.bodyText.slice(0, 100)}`);
-      }
-    }
-
-    if (i + batchSize < targetPosts.length) {
-      await sleep(150);
-    }
-  }
-
-  if (transientPostErrors > 0) {
-    errors.push(`有 ${transientPostErrors} 篇帖文因 Meta 暫時異常未能更新，將於下次同步自動補齊`);
-  }
-
-  if (updates.length > 0) {
-    await db.batch(updates);
+  // 3. Refresh per-post insights newest-first (Page 1 posts always updated immediately!)
+  const firstBatchLimit = Math.min(syncLimit, FIRST_PASS_POST_METRICS_LIMIT);
+  const metricsBatch = await syncThreadsPostMetricsBatch(db, env, {
+    offset: 0,
+    limit: firstBatchLimit,
+    accessToken: tokenInfo.token,
+  });
+  if (metricsBatch.errors.length > 0) {
+    errors.push(...metricsBatch.errors);
   }
 
   const freshCache = await loadInsightsCache(db);
@@ -1286,13 +1422,14 @@ export async function syncThreadsAnalytics(
     db,
     errors.length > 0 ? "warn" : "success",
     "threads",
-    `已同步 Threads（上限 ${syncLimit} 篇）：匯入 ${importedPosts} 篇帖文、更新 ${updates.length} 篇數據${accountSynced ? "及帳號分析" : ""}`,
+    `已同步 Threads（上限 ${syncLimit} 篇）：匯入 ${importedPosts} 篇帖文、更新 ${metricsBatch.syncedPosts} 篇最新數據${accountSynced ? "及帳號分析" : ""}`,
     {
       syncLimit,
       fromDate,
       toDate,
       importedPosts,
-      syncedPosts: updates.length,
+      syncedPosts: metricsBatch.syncedPosts,
+      skippedEmpty: metricsBatch.skippedEmpty,
       accountSynced,
       errorsCount: errors.length,
       errors: errors.slice(0, 3),
@@ -1302,8 +1439,10 @@ export async function syncThreadsAnalytics(
 
   return {
     importedPosts,
-    syncedPosts: updates.length,
+    syncedPosts: metricsBatch.syncedPosts,
     accountSynced,
+    nextMetricsOffset: metricsBatch.nextOffset,
+    hasMoreMetrics: metricsBatch.hasMore && metricsBatch.nextOffset < syncLimit,
     errors,
   };
 }
