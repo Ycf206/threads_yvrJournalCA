@@ -46,8 +46,6 @@
     "APP_NAME": "YVR Journal Threads 帖文系統",
     "TIMEZONE": "America/Vancouver",
     "GEMINI_DEFAULT_MODEL": "gemini-4-hydrogen",
-    "GEMINI_DEFAULT_THINKING_LEVEL": "low",
-    "AMAZON_MARKETPLACE": "www.amazon.ca",
-    "AMAZON_CREDENTIAL_VERSION": "3.1"
+    "GEMINI_DEFAULT_THINKING_LEVEL": "low"
   }
 }

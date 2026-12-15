@@ -50,11 +50,8 @@ export function estimateFreeTierQuota(
   const dailyCronInvocations = 144 + 1;
   const dailyWorkerRequestsEst = dailyCronInvocations + dashboardRequests;
 
-  // Subrequests per source:
-  // RSS/HTML/API: typically 1 primary fetch (fallback only on failure)
-  // Amazon Creators API: 1 OAuth token fetch (cached 1h) + 1 SearchItems call = ~2 subrequests
-  const avgSubrequestsPerSource = (type: SourceType): number =>
-    type === "amazon" ? 2 : 1.5;
+  // Subrequests per source: RSS/HTML/API typically 1 primary fetch (1.5 avg headroom)
+  const avgSubrequestsPerSource = (): number => 1.5;
 
   // Compute peak simultaneous sources due on the same 10-minute boundary (capped by batch guard)
   const rawPeakSources = enabledSources.length;
@@ -87,7 +84,7 @@ export function estimateFreeTierQuota(
 
   // Average subrequests if user had no batching guard (for informative warnings)
   const unguardedPeakSubrequests = enabledSources.reduce(
-    (sum, s) => sum + avgSubrequestsPerSource(s.type),
+    (sum) => sum + avgSubrequestsPerSource(),
     0
   );
 
@@ -120,13 +117,6 @@ export function estimateFreeTierQuota(
     status = "warning";
     warnings.push(`10 分鐘來源達 ${tenMinSources.length} 個（日均 ${Math.round(totalDailyFetches)} 次抓取）`);
     recommendations.push("建議僅即時交通保留 10 分鐘");
-  }
-
-  const amazonTenMin = tenMinSources.filter((s) => s.type === "amazon");
-  if (amazonTenMin.length > 0) {
-    status = status === "exceeded" ? "exceeded" : "warning";
-    warnings.push("Amazon 設為 10 分鐘易觸發 API 限流");
-    recommendations.push("Amazon 建議改為 6 或 12 小時");
   }
 
   if (unguardedPeakSubrequests > 40) {

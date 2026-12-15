@@ -63,7 +63,7 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
-  testConnection: (service: "gemini" | "threads" | "amazon") =>
+  testConnection: (service: "gemini" | "threads") =>
     request<{ ok: boolean; error?: string; [k: string]: unknown }>(
       `/api/connections/test/${service}`,
       { method: "POST" }
@@ -217,12 +217,25 @@ export const api = {
     feed_item_id: string | null;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
+    image_urls?: string[] | null;
     link_attachment?: string | null;
     topic_tag: string;
     source_url: string | null;
     include_source_url: boolean;
+    source_url_prefix?: string | null;
   }) =>
     request<{ ok: boolean; post: Post }>("/api/posts/publish", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  generateAmazonPost: (payload: {
+    styleReference: string;
+    productInfo: string;
+    paidLink: string;
+    channelId?: string | null;
+    customInstruction?: string;
+  }) =>
+    request<{ ok: boolean; content: string; model: string }>("/api/amazon/generate", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

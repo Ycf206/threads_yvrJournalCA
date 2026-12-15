@@ -48,6 +48,7 @@ export function buildPreviewContent(params: {
   channelName?: string | null;
   includeSourceUrl?: boolean;
   sourceUrl?: string | null;
+  sourceUrlPrefix?: string | null;
 }): string {
   let result = params.body.trim();
   const chName = params.channelName?.trim();
@@ -60,7 +61,8 @@ export function buildPreviewContent(params: {
   }
   const url = params.sourceUrl?.trim();
   if (params.includeSourceUrl && url && !result.includes(url)) {
-    result = result ? `${result}\n\n${url}` : url;
+    const urlLine = params.sourceUrlPrefix ? `${params.sourceUrlPrefix}${url}` : url;
+    result = result ? `${result}\n\n${urlLine}` : urlLine;
   }
   return result;
 }

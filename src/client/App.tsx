@@ -8,6 +8,7 @@ import {
   Rss,
   ScrollText,
   Settings,
+  ShoppingBag,
   Loader2,
 } from "lucide-react";
 import type { Channel, DataSource, PostComposeDraft, SystemStatus } from "../shared/types";
@@ -16,12 +17,13 @@ import { PostEditorModal } from "./components/PostEditorModal";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { FeedTab } from "./tabs/FeedTab";
 import { SourcesTab } from "./tabs/SourcesTab";
+import { AmazonTab } from "./tabs/AmazonTab";
 import { PostsTab } from "./tabs/PostsTab";
 import { AnalyticsTab } from "./tabs/AnalyticsTab";
 import { SettingsTab } from "./tabs/SettingsTab";
 import { LogsTab } from "./tabs/LogsTab";
 
-type TabId = "feed" | "sources" | "posts" | "analytics" | "settings" | "logs";
+type TabId = "feed" | "sources" | "amazon" | "posts" | "analytics" | "settings" | "logs";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("feed");
@@ -196,6 +198,7 @@ export function App() {
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
     { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
+    { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
@@ -297,6 +300,20 @@ export function App() {
                 sources={sources}
                 crawlerEnabled={status.crawlerEnabled}
                 onRefresh={loadBootstrap}
+                notify={notify}
+              />
+            )}
+
+            {activeTab === "amazon" && status && (
+              <AmazonTab
+                channels={channels}
+                initialStyleReference={status.amazonStyleReference}
+                username={status.threadsToken.username ?? "yvr_journal.ca"}
+                r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+                onPublished={() => {
+                  void loadBootstrap();
+                  setRefreshSignal((s) => s + 1);
+                }}
                 notify={notify}
               />
             )}

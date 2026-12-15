@@ -1,0 +1,1231 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Globe,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Send,
+  ShoppingBag,
+  Sparkles,
+  Tag,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+import {
+  DEFAULT_TOPIC_TAG,
+  PRESET_TOPIC_TAGS,
+  type Channel,
+  type LinkPreviewData,
+} from "../../shared/types";
+import { api } from "../api";
+import {
+  MAX_THREADS_CAROUSEL_IMAGES,
+  prepareImageForThreads,
+  type ComposerImageItem,
+} from "../imageUpload";
+import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
+
+interface AmazonTabProps {
+  channels: Channel[];
+  initialStyleReference: string;
+  username: string | null;
+  r2UploadsConfigured: boolean;
+  onPublished: () => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}
+
+function findDefaultShoppingChannelId(channels: Channel[]): string {
+  const shopping = channels.find(
+    (c) =>
+      c.slug.toLowerCase() === "shopping" ||
+      c.slug.toLowerCase().includes("deal") ||
+      c.name.includes("購物") ||
+      c.name.includes("優惠")
+  );
+  return shopping?.id ?? channels[0]?.id ?? "";
+}
+
+export function AmazonTab({
+  channels,
+  initialStyleReference,
+  username,
+  r2UploadsConfigured,
+  onPublished,
+  notify,
+}: AmazonTabProps) {
+  const [styleReference, setStyleReference] = useState(initialStyleReference);
+  const [styleSaveState, setStyleSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const lastSavedStyleRef = useRef(initialStyleReference);
+
+  const [paidLink, setPaidLink] = useState("");
+  const [productInfo, setProductInfo] = useState("");
+  const [customInstruction, setCustomInstruction] = useState("");
+
+  const [channelId, setChannelId] = useState<string>(() => findDefaultShoppingChannelId(channels));
+  const initializedChannelRef = useRef(Boolean(findDefaultShoppingChannelId(channels)));
+
+  const [topicTag, setTopicTag] = useState(DEFAULT_TOPIC_TAG);
+  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
+
+  const [content, setContent] = useState("");
+  const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">("TEXT");
+  const [images, setImages] = useState<ComposerImageItem[]>([]);
+  const [imageUrlInput, setImageUrlInput] = useState("");
+  const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
+
+  const [uploadingCount, setUploadingCount] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+
+  const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
+  const [linkPreviewState, setLinkPreviewState] = useState<{
+    requestedUrl: string;
+    data: LinkPreviewData;
+  } | null>(null);
+  const [loadingLinkPreview, setLoadingLinkPreview] = useState(false);
+  const [linkPreviewImgFailed, setLinkPreviewImgFailed] = useState(false);
+  const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
+  const imagesRef = useRef<ComposerImageItem[]>([]);
+  imagesRef.current = images;
+
+  // Sync default shopping channel once if channels arrive after mount
+  useEffect(() => {
+    if (!initializedChannelRef.current && channels.length > 0) {
+      setChannelId(findDefaultShoppingChannelId(channels));
+      initializedChannelRef.current = true;
+    }
+  }, [channels]);
+
+  // Sync initialStyleReference when refreshed externally if user hasn't modified locally
+  useEffect(() => {
+    if (
+      initialStyleReference !== lastSavedStyleRef.current &&
+      styleReference === lastSavedStyleRef.current
+    ) {
+      setStyleReference(initialStyleReference);
+      lastSavedStyleRef.current = initialStyleReference;
+    }
+  }, [initialStyleReference, styleReference]);
+
+  // Clean up any abandoned temporary R2 images when leaving the tab
+  useEffect(() => {
+    return () => {
+      for (const img of imagesRef.current) {
+        if (img.r2Key) {
+          void api.deleteUploadedImage({ key: img.r2Key }).catch(() => undefined);
+        }
+      }
+    };
+  }, []);
+
+  const uploadingImage = uploadingCount > 0;
+  const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
+  const cleanPaidLink = paidLink.trim().replace(/^Paid\s+link\s*:\s*/i, "").trim();
+
+  const hasPreviewContent = Boolean(content.trim() || cleanPaidLink);
+  const finalPreviewText = hasPreviewContent
+    ? buildPreviewContent({
+        body: content,
+        channelName: selectedChannel?.name ?? null,
+        includeSourceUrl: Boolean(cleanPaidLink),
+        sourceUrl: cleanPaidLink || null,
+        sourceUrlPrefix: "Paid link: ",
+      })
+    : "";
+
+  const charCount = finalPreviewText.length;
+  const isOverLimit = charCount > 500;
+
+  const effectiveMediaType: "TEXT" | "IMAGE" =
+    mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
+  const firstUrlInText = extractFirstHttpUrl(finalPreviewText);
+  const detectedLinkUrl = effectiveMediaType === "TEXT" ? firstUrlInText : null;
+  const isLinkDismissed = Boolean(detectedLinkUrl && dismissedLinkUrls[detectedLinkUrl]);
+  const activeLinkAttachment =
+    effectiveMediaType === "TEXT" && detectedLinkUrl && !isLinkDismissed
+      ? detectedLinkUrl
+      : null;
+
+  const activeLinkPreview =
+    activeLinkAttachment && linkPreviewState?.requestedUrl === activeLinkAttachment
+      ? linkPreviewState.data
+      : null;
+
+  useEffect(() => {
+    if (!activeLinkAttachment) {
+      setLoadingLinkPreview(false);
+      return;
+    }
+
+    const cached = previewCacheRef.current.get(activeLinkAttachment);
+    if (cached) {
+      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: cached });
+      setLinkPreviewImgFailed(false);
+      setLinkPreviewFaviconFailed(false);
+      setLoadingLinkPreview(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingLinkPreview(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getLinkPreview(activeLinkAttachment);
+        if (cancelled) return;
+        previewCacheRef.current.set(activeLinkAttachment, res.preview);
+        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: res.preview });
+        setLinkPreviewImgFailed(false);
+        setLinkPreviewFaviconFailed(false);
+      } catch {
+        if (cancelled) return;
+        try {
+          const parsed = new URL(activeLinkAttachment);
+          const domain = parsed.hostname.replace(/^www\./i, "");
+          const fallback: LinkPreviewData = {
+            url: activeLinkAttachment,
+            domain,
+            title: domain,
+            description: null,
+            imageUrl: null,
+            siteName: domain,
+            faviconUrl: `${parsed.origin}/favicon.ico`,
+          };
+          setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: fallback });
+          setLinkPreviewImgFailed(false);
+          setLinkPreviewFaviconFailed(false);
+        } catch {
+          setLinkPreviewState(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingLinkPreview(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeLinkAttachment]);
+
+  async function saveStyleReferenceIfChanged(value: string) {
+    if (value === lastSavedStyleRef.current) return;
+    setStyleSaveState("saving");
+    try {
+      await api.updateSettings({ amazonStyleReference: value });
+      lastSavedStyleRef.current = value;
+      setStyleSaveState("saved");
+      window.setTimeout(() => {
+        setStyleSaveState((curr) => (curr === "saved" ? "idle" : curr));
+      }, 2000);
+    } catch (err) {
+      setStyleSaveState("idle");
+      notify("error", err instanceof Error ? err.message : "無法儲存風格參考");
+    }
+  }
+
+  function cleanupTempUploadKeys(keys: Array<string | null | undefined>) {
+    for (const key of keys) {
+      if (!key) continue;
+      void api.deleteUploadedImage({ key }).catch(() => undefined);
+    }
+  }
+
+  async function handleImageFilesSelected(fileList: FileList | File[] | null | undefined) {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
+    if (files.length === 0) {
+      notify("error", "請選擇圖片檔案（JPG、PNG、WebP 等）");
+      return;
+    }
+    if (!r2UploadsConfigured) {
+      notify("error", "尚未偵測到 R2_PUBLIC_BASE_URL，請確認 GitHub Secret 已同步部署");
+      return;
+    }
+
+    const remainingSlots = MAX_THREADS_CAROUSEL_IMAGES - images.length;
+    if (remainingSlots <= 0) {
+      notify("error", `單則 Threads 帖文最多可附帶 ${MAX_THREADS_CAROUSEL_IMAGES} 張圖片`);
+      return;
+    }
+
+    const toUpload = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      notify("info", `已達 ${MAX_THREADS_CAROUSEL_IMAGES} 張上限，本次僅上傳前 ${toUpload.length} 張`);
+    }
+
+    setUploadingCount((c) => c + toUpload.length);
+    const added: ComposerImageItem[] = [];
+    let failedCount = 0;
+
+    try {
+      for (const file of toUpload) {
+        try {
+          const { blob, filename } = await prepareImageForThreads(file);
+          const uploaded = await api.uploadImage(blob, filename);
+          added.push({
+            id: crypto.randomUUID(),
+            url: uploaded.url,
+            r2Key: uploaded.key,
+            sizeKb: Math.max(1, Math.round(uploaded.sizeBytes / 1024)),
+          });
+        } catch (err) {
+          failedCount++;
+          notify("error", err instanceof Error ? err.message : "部分圖片上傳失敗");
+        } finally {
+          setUploadingCount((c) => Math.max(0, c - 1));
+        }
+      }
+
+      if (added.length > 0) {
+        setMediaType("IMAGE");
+        setImages((prev) => [...prev, ...added].slice(0, MAX_THREADS_CAROUSEL_IMAGES));
+        setImgDimensions(null);
+        const totalKb = added.reduce((s, a) => s + (a.sizeKb ?? 0), 0);
+        notify(
+          "success",
+          added.length === 1
+            ? `已新增 1 張圖片至 R2（${totalKb} KB）`
+            : `已新增 ${added.length} 張圖片至 R2（共 ${totalKb} KB）${failedCount > 0 ? `，${failedCount} 張失敗` : ""}`
+        );
+      }
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  }
+
+  function handleAddImageUrl() {
+    const trimmed = imageUrlInput.trim();
+    if (!trimmed) return;
+    if (!/^https?:\/\//i.test(trimmed)) {
+      notify("error", "請輸入有效的公開圖片網址（https://...）");
+      return;
+    }
+    if (images.length >= MAX_THREADS_CAROUSEL_IMAGES) {
+      notify("error", `單則帖文最多支援 ${MAX_THREADS_CAROUSEL_IMAGES} 張圖片`);
+      return;
+    }
+    if (images.some((img) => img.url === trimmed)) {
+      notify("info", "此圖片網址已在清單中");
+      return;
+    }
+    setMediaType("IMAGE");
+    setImages((prev) => [
+      ...prev,
+      { id: crypto.randomUUID(), url: trimmed, r2Key: null, sizeKb: null },
+    ]);
+    setImageUrlInput("");
+    setImgDimensions(null);
+  }
+
+  function handleRemoveImage(id: string) {
+    const target = images.find((img) => img.id === id);
+    if (target?.r2Key) {
+      cleanupTempUploadKeys([target.r2Key]);
+    }
+    setImages((prev) => prev.filter((img) => img.id !== id));
+    setFailedImageIds((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    setImgDimensions(null);
+  }
+
+  function handleMoveImage(index: number, delta: -1 | 1) {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= images.length) return;
+    setImages((prev) => {
+      const copy = [...prev];
+      const [item] = copy.splice(index, 1);
+      copy.splice(targetIdx, 0, item);
+      return copy;
+    });
+  }
+
+  function handleClearAllImages() {
+    cleanupTempUploadKeys(images.map((img) => img.r2Key));
+    setImages([]);
+    setFailedImageIds({});
+    setImgDimensions(null);
+  }
+
+  function handlePaste(e: React.ClipboardEvent) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const pastedFiles: File[] = [];
+    for (const item of items) {
+      if (item.type.startsWith("image/")) {
+        const pastedFile = item.getAsFile();
+        if (pastedFile) pastedFiles.push(pastedFile);
+      }
+    }
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      void handleImageFilesSelected(pastedFiles);
+    }
+  }
+
+  function handleDismissLinkPreview() {
+    if (!detectedLinkUrl) return;
+    setDismissedLinkUrls((prev) => ({ ...prev, [detectedLinkUrl]: true }));
+  }
+
+  function handleRestoreLinkPreview() {
+    if (!detectedLinkUrl) return;
+    setDismissedLinkUrls((prev) => {
+      const next = { ...prev };
+      delete next[detectedLinkUrl];
+      return next;
+    });
+  }
+
+  function handleResetForm() {
+    cleanupTempUploadKeys(images.map((img) => img.r2Key));
+    setPaidLink("");
+    setProductInfo("");
+    setCustomInstruction("");
+    setContent("");
+    setMediaType("TEXT");
+    setImages([]);
+    setImageUrlInput("");
+    setFailedImageIds({});
+    setImgDimensions(null);
+    setDismissedLinkUrls({});
+  }
+
+  async function handleGenerate() {
+    if (!productInfo.trim()) {
+      notify("error", "請先輸入 Amazon 產品內容");
+      return;
+    }
+
+    setGenerating(true);
+    try {
+      const res = await api.generateAmazonPost({
+        styleReference,
+        productInfo: productInfo.trim(),
+        paidLink: cleanPaidLink,
+        channelId: channelId || null,
+        customInstruction: customInstruction.trim() || undefined,
+      });
+      lastSavedStyleRef.current = styleReference;
+      setContent(res.content);
+      notify("success", `已透過 ${res.model} 生成 Amazon 帖文`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handlePublish() {
+    if (!content.trim()) {
+      notify("error", "請先生成或輸入帖文內容");
+      return;
+    }
+    if (isOverLimit) {
+      notify("error", `最終帖文長度 ${charCount} 字元，不可超過 500 字元`);
+      return;
+    }
+
+    setPublishing(true);
+    try {
+      const finalMediaType = mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
+      const finalUrls = finalMediaType === "IMAGE" ? images.map((img) => img.url) : [];
+
+      await api.publishDirectPost({
+        content,
+        channel_id: channelId || null,
+        feed_item_id: null,
+        media_type: finalMediaType,
+        image_url: finalUrls[0] ?? null,
+        image_urls: finalUrls,
+        link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
+        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
+        source_url: cleanPaidLink || null,
+        include_source_url: Boolean(cleanPaidLink),
+        source_url_prefix: cleanPaidLink ? "Paid link: " : null,
+      });
+
+      if (finalMediaType !== "IMAGE") {
+        cleanupTempUploadKeys(images.map((img) => img.r2Key));
+      }
+
+      // Reset product/post inputs after publish while preserving saved style reference
+      setPaidLink("");
+      setProductInfo("");
+      setCustomInstruction("");
+      setContent("");
+      setMediaType("TEXT");
+      setImages([]);
+      imagesRef.current = [];
+      setImageUrlInput("");
+      setFailedImageIds({});
+      setImgDimensions(null);
+      setDismissedLinkUrls({});
+
+      notify(
+        "success",
+        finalUrls.length >= 2
+          ? `已發佈 Amazon 多圖輪播帖文（${finalUrls.length} 張）至 Threads！`
+          : "已發佈 Amazon 帖文至 Threads！"
+      );
+      onPublished();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "發佈至 Threads 失敗");
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12" onPaste={handlePaste}>
+      {/* Left: Inputs & Composer */}
+      <div className="space-y-4 lg:col-span-7">
+        {/* Card 1: Style Reference, Paid Link & Product Info */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-50 text-amber-600">
+                <ShoppingBag className="h-4 w-4" />
+              </div>
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                Amazon 帖文生成
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={handleResetForm}
+              title="清空商品與帖文欄位"
+              aria-label="清空商品與帖文欄位"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {/* Style Reference (Used directly instead of past Threads posts) */}
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-700">帖文風格參考</label>
+              <span className="text-[11px] text-slate-400">
+                {styleSaveState === "saving"
+                  ? "儲存中..."
+                  : styleSaveState === "saved"
+                    ? "已自動儲存"
+                    : "直接以此欄風格生成（不參考過往帖文）"}
+              </span>
+            </div>
+            <textarea
+              rows={4}
+              value={styleReference}
+              onChange={(e) => setStyleReference(e.target.value)}
+              onBlur={() => void saveStyleReferenceIfChanged(styleReference)}
+              placeholder="貼上希望 Gemini 模仿的 Amazon 帖文範例、排版格式或語氣要求..."
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+            />
+          </div>
+
+          {/* Paid Link */}
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                <Link2 className="h-3.5 w-3.5 text-slate-500" />
+                付款連結
+              </label>
+              {/^https?:\/\//i.test(cleanPaidLink) && (
+                <a
+                  href={cleanPaidLink}
+                  target="_blank"
+                  rel="noreferrer"
+                  title="開啟付款連結"
+                  aria-label="開啟付款連結"
+                  className="inline-flex items-center gap-1 text-[11px] text-indigo-600 hover:text-indigo-800"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+            <div className="relative flex items-center">
+              <input
+                type="url"
+                value={paidLink}
+                onChange={(e) => setPaidLink(e.target.value)}
+                placeholder="https://amzn.to/... 或 https://www.amazon.ca/..."
+                className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-8 py-2 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+              />
+              {paidLink && (
+                <button
+                  type="button"
+                  onClick={() => setPaidLink("")}
+                  title="清除付款連結"
+                  aria-label="清除付款連結"
+                  className="absolute right-2 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Product Info */}
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-700">產品內容</label>
+              {productInfo && (
+                <button
+                  type="button"
+                  onClick={() => setProductInfo("")}
+                  className="text-[11px] text-slate-400 hover:text-slate-700"
+                >
+                  清除
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={5}
+              value={productInfo}
+              onChange={(e) => setProductInfo(e.target.value)}
+              placeholder="貼上 Amazon 商品標題、現價／原價折扣、特色重點或優惠碼..."
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+            />
+          </div>
+
+          {/* Generate Bar */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
+            <input
+              type="text"
+              value={customInstruction}
+              onChange={(e) => setCustomInstruction(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !generating && productInfo.trim()) {
+                  e.preventDefault();
+                  void handleGenerate();
+                }
+              }}
+              placeholder="額外指令（選填）"
+              className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={generating || !productInfo.trim()}
+              onClick={() => void handleGenerate()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 shrink-0"
+            >
+              {generating ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {content.trim() ? "重新生成" : "生成帖文"}
+            </button>
+          </div>
+        </section>
+
+        {/* Card 2: Post Content Editor & Multi-Image Upload */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-3.5">
+          {/* Channel & Topic Tag */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
+              <select
+                value={channelId}
+                onChange={(e) => setChannelId(e.target.value)}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+              >
+                <option value="">不指定分台</option>
+                {channels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="relative">
+              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  role="combobox"
+                  aria-expanded={topicMenuOpen}
+                  aria-autocomplete="list"
+                  value={topicTag}
+                  onFocus={() => setTopicMenuOpen(true)}
+                  onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
+                  onChange={(e) => setTopicTag(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setTopicMenuOpen(false);
+                  }}
+                  placeholder={DEFAULT_TOPIC_TAG}
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="展開預設主題標籤"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setTopicMenuOpen((open) => !open);
+                  }}
+                  className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+              </div>
+              {topicMenuOpen && (
+                <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                  {PRESET_TOPIC_TAGS.map((tag) => {
+                    const active = topicTag.trim() === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setTopicTag(tag);
+                          setTopicMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                          active
+                            ? "bg-slate-100 font-semibold text-slate-900"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span>{tag}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Post Content */}
+          <div>
+            <div className="mb-1 flex items-center justify-between">
+              <label className="text-xs font-medium text-slate-600">帖文正文</label>
+              <span
+                className={`text-xs font-mono ${
+                  isOverLimit
+                    ? "font-semibold text-rose-600"
+                    : charCount > 450
+                      ? "text-amber-600"
+                      : "text-slate-400"
+                }`}
+              >
+                {charCount} / 500
+              </span>
+            </div>
+            <textarea
+              rows={6}
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              placeholder="由上方 Gemini 生成或自行輸入正文（系統會自動在文末加上 Paid link: 網址，亦可直接貼上商品圖片）..."
+              className={`w-full rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none ${
+                isOverLimit
+                  ? "border-rose-400 focus:border-rose-600"
+                  : "border-slate-300 focus:border-slate-900"
+              }`}
+            />
+          </div>
+
+          {/* Media Type Switch */}
+          <div>
+            <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+              <ImageIcon className="h-3.5 w-3.5" /> 帖文類型
+            </label>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setMediaType("TEXT")}
+                className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
+                  mediaType === "TEXT"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                純文字
+              </button>
+              <button
+                type="button"
+                onClick={() => setMediaType("IMAGE")}
+                className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
+                  mediaType === "IMAGE"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                附圖片{images.length > 0 ? ` (${images.length})` : ""}
+              </button>
+            </div>
+          </div>
+
+          {/* Multi-Image Upload Panel */}
+          {mediaType === "IMAGE" && (
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(e) => void handleImageFilesSelected(e.target.files)}
+              />
+
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragActive(true);
+                }}
+                onDragLeave={() => setDragActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragActive(false);
+                  void handleImageFilesSelected(e.dataTransfer.files);
+                }}
+                className={`flex flex-col sm:flex-row items-center justify-between gap-2 rounded-xl border border-dashed px-3 py-2.5 transition ${
+                  dragActive ? "border-indigo-500 bg-indigo-50" : "border-slate-300 bg-white"
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0 text-xs text-slate-600">
+                  {uploadingImage ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
+                  ) : (
+                    <Upload className="h-4 w-4 shrink-0 text-slate-500" />
+                  )}
+                  <span className="truncate">
+                    {uploadingImage
+                      ? `壓縮並上傳中（尚餘 ${uploadingCount} 張）...`
+                      : r2UploadsConfigured
+                        ? `選擇、拖放或貼上多張圖片（${images.length}/${MAX_THREADS_CAROUSEL_IMAGES}）`
+                        : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={
+                      uploadingImage ||
+                      !r2UploadsConfigured ||
+                      images.length >= MAX_THREADS_CAROUSEL_IMAGES
+                    }
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    新增圖片
+                  </button>
+                  {images.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearAllImages}
+                      title="清除全部圖片"
+                      aria-label="清除全部圖片"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {images.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      已加入 {images.length} 張圖片
+                      {images.length >= 2 ? "（將以多圖輪播發佈）" : ""}
+                      {images.some((i) => i.r2Key) ? " · R2 暫存圖發佈後自動清除" : ""}
+                    </span>
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-1">
+                    {images.map((img, idx) => (
+                      <div
+                        key={img.id}
+                        className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
+                      >
+                        <img
+                          src={img.url}
+                          alt={`圖片 ${idx + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                        <span className="absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                          {idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveImage(img.id)}
+                          title="移除此圖片"
+                          aria-label={`移除第 ${idx + 1} 張圖片`}
+                          className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                        {images.length > 1 && (
+                          <div className="absolute inset-x-1 bottom-1 flex items-center justify-between">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveImage(idx, -1)}
+                              title="向左移動"
+                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
+                            >
+                              <ChevronLeft className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === images.length - 1}
+                              onClick={() => handleMoveImage(idx, 1)}
+                              title="向右移動"
+                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
+                            >
+                              <ChevronRight className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                  或加入公開圖片網址 (HTTPS)
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="url"
+                    value={imageUrlInput}
+                    onChange={(e) => setImageUrlInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddImageUrl();
+                      }
+                    }}
+                    placeholder="https://..."
+                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      !imageUrlInput.trim() || images.length >= MAX_THREADS_CAROUSEL_IMAGES
+                    }
+                    onClick={handleAddImageUrl}
+                    title="加入圖片網址"
+                    aria-label="加入圖片網址"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    <Plus className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Right: Live Threads Preview & Publish */}
+      <div className="lg:col-span-5">
+        <div className="lg:sticky lg:top-28 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-slate-500">
+            <span>Threads 即時預覽</span>
+            {activeLinkAttachment && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                <Link2 className="h-3 w-3" /> 附連結卡片
+              </span>
+            )}
+            {effectiveMediaType === "IMAGE" && images.length >= 2 && !firstUrlInText && (
+              <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                <ImageIcon className="h-3 w-3" /> 多圖輪播 ({images.length})
+              </span>
+            )}
+            {effectiveMediaType === "IMAGE" && firstUrlInText && (
+              <button
+                type="button"
+                onClick={() => setMediaType("TEXT")}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
+              >
+                <Link2 className="h-3 w-3" /> 改用連結卡片
+              </button>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/40 p-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
+                YVR
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-slate-900">
+                    {username ? `@${username}` : "@yvr_journal.ca"}
+                  </span>
+                  {topicTag.trim() && (
+                    <span className="truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                      {topicTag.trim()}
+                    </span>
+                  )}
+                  <span className="ml-auto text-[11px] text-slate-400">剛剛</span>
+                </div>
+
+                <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
+                  {finalPreviewText ? (
+                    splitTextWithHttpUrls(finalPreviewText).map((seg, idx) =>
+                      seg.isUrl ? (
+                        <span key={idx} className="break-all text-sky-600">
+                          {seg.text}
+                        </span>
+                      ) : (
+                        <span key={idx}>{seg.text}</span>
+                      )
+                    )
+                  ) : (
+                    <span className="text-slate-400">
+                      輸入產品內容與付款連結後，帖文預覽將即時顯示於此（連結前自動加入 Paid link: ）...
+                    </span>
+                  )}
+                </p>
+
+                {effectiveMediaType === "TEXT" && activeLinkAttachment && (
+                  <div className="mt-3">
+                    {loadingLinkPreview || !activeLinkPreview ? (
+                      <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
+                        <button
+                          type="button"
+                          onClick={handleDismissLinkPreview}
+                          title="移除連結預覽卡片"
+                          aria-label="移除連結預覽卡片"
+                          className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                        <div className="h-36 w-full animate-pulse bg-slate-100" />
+                        <div className="space-y-1.5 border-t border-slate-100 px-3 py-2.5">
+                          <div className="h-3 w-28 animate-pulse rounded bg-slate-200" />
+                          <div className="h-3.5 w-4/5 animate-pulse rounded bg-slate-200" />
+                        </div>
+                      </div>
+                    ) : (
+                      (() => {
+                        const fallbackDomain = (() => {
+                          try {
+                            return new URL(activeLinkAttachment).hostname.replace(/^www\./i, "");
+                          } catch {
+                            return activeLinkAttachment;
+                          }
+                        })();
+                        const cardDomain = activeLinkPreview.domain || fallbackDomain;
+                        const cardTitle = activeLinkPreview.title || fallbackDomain;
+                        const cardImage =
+                          !linkPreviewImgFailed && activeLinkPreview.imageUrl
+                            ? activeLinkPreview.imageUrl
+                            : null;
+                        const cardFavicon =
+                          !linkPreviewFaviconFailed && activeLinkPreview.faviconUrl
+                            ? activeLinkPreview.faviconUrl
+                            : null;
+
+                        return (
+                          <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+                            {cardImage && (
+                              <div className="relative bg-slate-100">
+                                <img
+                                  key={cardImage}
+                                  src={cardImage}
+                                  alt={cardTitle}
+                                  className="max-h-52 w-full object-cover"
+                                  onError={() => setLinkPreviewImgFailed(true)}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={handleDismissLinkPreview}
+                                  title="移除連結預覽卡片"
+                                  aria-label="移除連結預覽卡片"
+                                  className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white backdrop-blur-xs transition hover:bg-slate-900"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            )}
+                            <div
+                              className={`px-3 py-2.5 ${cardImage ? "border-t border-slate-100" : ""}`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
+                                  {cardFavicon ? (
+                                    <img
+                                      src={cardFavicon}
+                                      alt=""
+                                      className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
+                                      onError={() => setLinkPreviewFaviconFailed(true)}
+                                    />
+                                  ) : (
+                                    <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                  )}
+                                  <span className="truncate">{cardDomain}</span>
+                                </div>
+                                {!cardImage && (
+                                  <button
+                                    type="button"
+                                    onClick={handleDismissLinkPreview}
+                                    title="移除連結預覽卡片"
+                                    aria-label="移除連結預覽卡片"
+                                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800"
+                                  >
+                                    <X className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                              <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-slate-900">
+                                {cardTitle}
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                )}
+
+                {effectiveMediaType === "TEXT" && isLinkDismissed && (
+                  <div className="mt-2">
+                    <button
+                      type="button"
+                      onClick={handleRestoreLinkPreview}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                    >
+                      <Link2 className="h-3 w-3" />
+                      恢復連結預覽卡片
+                    </button>
+                  </div>
+                )}
+
+                {effectiveMediaType === "IMAGE" && images.length === 1 && (
+                  <div className="mt-3 space-y-1">
+                    {failedImageIds[images[0].id] ? (
+                      <div className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs text-amber-800">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        <span>無法載入此圖片預覽，請確認公開網址正確或重新上傳圖片</span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
+                        <img
+                          key={images[0].id}
+                          src={images[0].url}
+                          alt="預覽圖片"
+                          className="max-h-60 w-auto max-w-full object-contain"
+                          onLoad={(e) => {
+                            const img = e.currentTarget;
+                            setImgDimensions({
+                              w: img.naturalWidth,
+                              h: img.naturalHeight,
+                            });
+                          }}
+                          onError={() => {
+                            setFailedImageIds((p) => ({ ...p, [images[0].id]: true }));
+                            setImgDimensions(null);
+                          }}
+                        />
+                      </div>
+                    )}
+                    {imgDimensions && !failedImageIds[images[0].id] && (
+                      <div className="flex items-center justify-between text-[10px] text-slate-500">
+                        <span className="font-mono">
+                          原圖尺寸：{imgDimensions.w} × {imgDimensions.h} px
+                        </span>
+                        {imgDimensions.w < 600 && (
+                          <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
+                            <AlertTriangle className="h-3 w-3" /> 來源縮圖偏小
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {effectiveMediaType === "IMAGE" && images.length >= 2 && (
+                  <div className="mt-3 flex gap-2 overflow-x-auto pb-1 snap-x">
+                    {images.map((img, idx) => (
+                      <div
+                        key={img.id}
+                        className="relative h-48 w-44 shrink-0 snap-start overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+                      >
+                        {failedImageIds[img.id] ? (
+                          <div className="flex h-full items-center justify-center p-2 text-center text-[11px] text-amber-700">
+                            無法載入圖片 #{idx + 1}
+                          </div>
+                        ) : (
+                          <img
+                            src={img.url}
+                            alt={`預覽圖片 ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                            onError={() =>
+                              setFailedImageIds((p) => ({ ...p, [img.id]: true }))
+                            }
+                          />
+                        )}
+                        <span className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
+                          {idx + 1}/{images.length}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
+                  <span>♡ 0</span>
+                  <span>💬 0</span>
+                  <span>🔁 0</span>
+                  <span>↗</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={publishing || uploadingImage || isOverLimit || !content.trim()}
+            onClick={() => void handlePublish()}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {publishing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Send className="h-4 w-4" />
+            )}
+            發佈至 Threads
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

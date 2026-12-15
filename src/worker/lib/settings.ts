@@ -20,9 +20,7 @@ export interface SettingsMap {
   gemini_default_emoji: EmojiLevel;
   gemini_default_max_length: number;
   gemini_writing_rules: string[];
-  amazon_marketplace: string;
-  amazon_credential_version: string;
-  amazon_partner_tag: string;
+  amazon_style_reference: string;
   auto_refresh_threads_token: boolean;
   max_sources_per_cron: number;
   threads_token_encrypted: string | null;
@@ -30,8 +28,6 @@ export interface SettingsMap {
   threads_token_expires_at: string | null;
   threads_env_token_hash: string | null;
   threads_username: string | null;
-  amazon_oauth_token_encrypted: string | null;
-  amazon_oauth_expires_at: string | null;
 }
 
 const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
@@ -119,9 +115,7 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
       raw.get("gemini_writing_rules"),
       raw.get("gemini_default_instruction")
     ),
-    amazon_marketplace: raw.get("amazon_marketplace") || env.AMAZON_MARKETPLACE || "www.amazon.ca",
-    amazon_credential_version: raw.get("amazon_credential_version") || env.AMAZON_CREDENTIAL_VERSION || "3.1",
-    amazon_partner_tag: raw.get("amazon_partner_tag") || env.AMAZON_PARTNER_TAG || "",
+    amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     auto_refresh_threads_token: (raw.get("auto_refresh_threads_token") ?? "true") === "true",
     max_sources_per_cron: Math.max(1, Math.min(12, Number(raw.get("max_sources_per_cron") ?? "6") || 6)),
     threads_token_encrypted: raw.get("threads_token_encrypted") ?? null,
@@ -129,8 +123,6 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
     threads_token_expires_at: raw.get("threads_token_expires_at") ?? null,
     threads_env_token_hash: raw.get("threads_env_token_hash") ?? null,
     threads_username: raw.get("threads_username") ?? null,
-    amazon_oauth_token_encrypted: raw.get("amazon_oauth_token_encrypted") ?? null,
-    amazon_oauth_expires_at: raw.get("amazon_oauth_expires_at") ?? null,
   };
 }
 
@@ -161,7 +153,7 @@ export async function upsertSettingsBatch(
 }
 
 export function getMasterEncryptionSecret(env: WorkerEnv): string {
-  return env.THREADS_APP_SECRET || env.ADMIN_PASSWORD || env.AMAZON_CREDENTIAL_SECRET || "";
+  return env.THREADS_APP_SECRET || env.ADMIN_PASSWORD || "";
 }
 
 export async function getEffectiveThreadsToken(

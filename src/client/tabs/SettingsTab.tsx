@@ -14,7 +14,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  ShoppingBag,
   Sparkles,
   Trash2,
   X,
@@ -57,14 +56,11 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
   const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
   const [editingRuleText, setEditingRuleText] = useState("");
 
-  // API, Model, Amazon & Database Settings
+  // API, Model & Database Settings
   const [geminiModel, setGeminiModel] = useState(status.geminiModel);
   const [geminiThinkingLevel, setGeminiThinkingLevel] = useState<ThinkingLevel>(
     status.geminiThinkingLevel || "low"
   );
-  const [amazonMarketplace, setAmazonMarketplace] = useState(status.amazonMarketplace);
-  const [amazonVersion, setAmazonVersion] = useState(status.amazonCredentialVersion);
-  const [amazonPartnerTag, setAmazonPartnerTag] = useState(status.amazonPartnerTag);
   const [autoRefreshToken, setAutoRefreshToken] = useState(status.autoRefreshThreadsToken);
   const [maxSourcesPerCronInput, setMaxSourcesPerCronInput] = useState(
     String(status.maxSourcesPerCron)
@@ -94,9 +90,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
   useEffect(() => {
     setGeminiModel(status.geminiModel);
     setGeminiThinkingLevel(status.geminiThinkingLevel || "low");
-    setAmazonMarketplace(status.amazonMarketplace);
-    setAmazonVersion(status.amazonCredentialVersion);
-    setAmazonPartnerTag(status.amazonPartnerTag);
     setAutoRefreshToken(status.autoRefreshThreadsToken);
     setMaxSourcesPerCronInput(String(status.maxSourcesPerCron));
     setLogRetentionDays(normalizeLogRetention(status.logRetentionDays));
@@ -203,17 +196,15 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     }
   }
 
-  async function handleTestService(svc: "gemini" | "threads" | "amazon") {
+  async function handleTestService(svc: "gemini" | "threads") {
     setTestingSvc(svc);
     try {
       const res = await api.testConnection(svc);
       if (svc === "threads" && res.profile) {
         const profile = res.profile as { username?: string };
         notify("success", `Threads 連線成功：@${profile.username}`);
-      } else if (svc === "gemini") {
-        notify("success", `Gemini (${String(res.model ?? geminiModel)}) 連線正常`);
       } else {
-        notify("success", "Amazon OAuth2 認證正常");
+        notify("success", `Gemini (${String(res.model ?? geminiModel)}) 連線正常`);
       }
       await onRefresh();
     } catch (err) {
@@ -613,7 +604,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
         </section>
       </div>
 
-      {/* Bottom 2x2 Independent Cards: Gemini API, Threads API, Amazon API, Database & Schedule */}
+      {/* Bottom Cards: Gemini API, Threads API, Database & Schedule */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {/* Card 1: Gemini API */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
@@ -779,84 +770,8 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
           )}
         </section>
 
-        {/* Card 3: Independent Amazon Creators API Card */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="rounded-lg bg-amber-50 p-1.5 text-amber-700">
-                <ShoppingBag className="h-4 w-4" />
-              </div>
-              <h2 className="text-sm font-semibold text-slate-900">Amazon Creators API</h2>
-              <SecretBadge ok={status.secrets.amazonConfigured} />
-            </div>
-            <button
-              type="button"
-              disabled={testingSvc !== null}
-              onClick={() => void handleTestService("amazon")}
-              title="測試 Amazon OAuth2"
-              aria-label="測試 Amazon OAuth2"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-            >
-              {testingSvc === "amazon" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Zap className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                Partner Tag
-              </label>
-              <input
-                type="text"
-                value={amazonPartnerTag}
-                onChange={(e) => setAmazonPartnerTag(e.target.value)}
-                onBlur={() => void autoSavePatch({ amazonPartnerTag: amazonPartnerTag.trim() })}
-                placeholder="yourtag-20"
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">站點</label>
-              <select
-                value={amazonMarketplace}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setAmazonMarketplace(next);
-                  void autoSavePatch({ amazonMarketplace: next });
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-              >
-                <option value="www.amazon.ca">amazon.ca</option>
-                <option value="www.amazon.com">amazon.com</option>
-                <option value="www.amazon.co.uk">amazon.co.uk</option>
-                <option value="www.amazon.co.jp">amazon.co.jp</option>
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">區域版本</label>
-              <select
-                value={amazonVersion}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setAmazonVersion(next);
-                  void autoSavePatch({ amazonCredentialVersion: next });
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-              >
-                <option value="3.1">v3.1 北美</option>
-                <option value="3.2">v3.2 歐洲</option>
-                <option value="3.3">v3.3 亞太</option>
-              </select>
-            </div>
-          </div>
-        </section>
-
-        {/* Card 4: Independent Database & Schedule Card */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+        {/* Card 3: Independent Database & Schedule Card */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 md:col-span-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <div className="rounded-lg bg-sky-50 p-1.5 text-sky-700">

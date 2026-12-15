@@ -38,7 +38,7 @@ export const DEFAULT_WRITING_RULES: readonly string[] = [
   "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",
 ];
 
-export type SourceType = "rss" | "html" | "amazon";
+export type SourceType = "rss" | "html";
 
 export type CustomParserType =
   | "translink_alerts"
@@ -193,13 +193,6 @@ export interface SourceConfig {
   itemSelector?: string;
   linkPattern?: string;
   excludePattern?: string;
-  // Amazon Creators API options
-  keywords?: string;
-  searchIndex?: string;
-  minSavingPercent?: number;
-  marketplace?: string;
-  partnerTag?: string;
-  sortBy?: string;
 }
 
 export interface DataSource {
@@ -355,16 +348,12 @@ export interface SystemStatus {
   geminiDefaultMaxLength: number;
   geminiWritingRules: string[];
   publishedPostsCount: number;
-  amazonMarketplace: string;
-  amazonCredentialVersion: string;
-  amazonPartnerTag: string;
+  amazonStyleReference: string;
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;
   secrets: {
     geminiConfigured: boolean;
-    amazonConfigured: boolean;
-    amazonPartnerTagConfigured: boolean;
     threadsTokenConfigured: boolean;
     threadsAppSecretConfigured: boolean;
     threadsUserIdConfigured: boolean;

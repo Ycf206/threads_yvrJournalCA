@@ -13,7 +13,6 @@ import {
   timingSafeEqualString,
   verifySessionToken,
 } from "../lib/crypto";
-import { buildAmazonAffiliateUrl } from "../services/amazon";
 import {
   build604NowEventsApiUrl,
   buildDestinationVancouverSanityUrl,
@@ -33,6 +32,7 @@ import {
 } from "../services/crawler";
 import { computeDedupeKeys, normalizeCanonicalUrl } from "../services/dedupe";
 import {
+  buildAmazonGeminiSystemInstruction,
   buildFinalThreadsContent,
   buildGeminiSystemInstruction,
   extractGeminiPostText,
@@ -93,14 +93,6 @@ describe("Free-tier quota estimator", () => {
     const res = estimateFreeTierQuota(sevenTenMinSources, { maxSourcesPerCron: 6 });
     expect(res.status).toBe("exceeded");
     expect(res.warnings.length).toBeGreaterThan(0);
-  });
-
-  it("warns when Amazon Creators API is set to 10 minutes", () => {
-    const res = estimateFreeTierQuota([
-      { type: "amazon", frequency_minutes: 10, enabled: 1 },
-    ]);
-    expect(res.status).toBe("warning");
-    expect(res.warnings.some((w) => w.includes("Amazon"))).toBe(true);
   });
 });
 
@@ -387,6 +379,27 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
       "【生活台】溫哥華本週末有全新聖誕市集登場。\n\nhttps://dailyhive.com/vancouver/market"
     );
 
+    // Supports Paid link: prefix for Amazon posts without duplicating URL
+    const amazonFormatted = buildFinalThreadsContent({
+      body: "人氣無線耳機限時 7 折，續航力長達 30 小時。",
+      channelName: "購物台",
+      includeSourceUrl: true,
+      sourceUrl: "https://amzn.to/abc123",
+      sourceUrlPrefix: "Paid link: ",
+    });
+    expect(amazonFormatted).toBe(
+      "【購物台】人氣無線耳機限時 7 折，續航力長達 30 小時。\n\nPaid link: https://amzn.to/abc123"
+    );
+
+    const noDupAmazon = buildFinalThreadsContent({
+      body: "精選優惠\n\nPaid link: https://amzn.to/abc123",
+      channelName: "購物台",
+      includeSourceUrl: true,
+      sourceUrl: "https://amzn.to/abc123",
+      sourceUrlPrefix: "Paid link: ",
+    });
+    expect(noDupAmazon).toBe("【購物台】精選優惠\n\nPaid link: https://amzn.to/abc123");
+
     // Switching channel replaces previous 【...】 instead of duplicating
     const switched = buildFinalThreadsContent({
       body: "【生活台】最新市政公告。",
@@ -503,9 +516,20 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     );
   });
 
-  it("appends Associate partner tag cleanly", () => {
-    const url = buildAmazonAffiliateUrl("B09XS7JWHH", "www.amazon.ca", "yvrjournal-20");
-    expect(url).toBe("https://www.amazon.ca/dp/B09XS7JWHH?tag=yvrjournal-20");
+  it("builds Amazon Gemini prompt strictly from user style reference without past Threads posts", () => {
+    const prompt = buildAmazonGeminiSystemInstruction({
+      styleReference: "🔥 今日必搶好物！先寫折後價，再列 3 個重點特色。",
+      maxBodyLength: 380,
+      channel: { id: "ch_shopping", name: "購物台" } as Channel,
+      writingRules: ["使用繁體中文書面語"],
+    });
+    expect(prompt).toContain("帖文風格參考");
+    expect(prompt).toContain("今日必搶好物");
+    expect(prompt).toContain("Paid link:");
+    expect(prompt).toContain("購物台");
+    expect(prompt).toContain("使用繁體中文書面語");
+    expect(prompt).not.toContain("過往帖文範例");
+    expect(prompt).not.toContain('{"content"');
   });
 
   it("encrypts and decrypts secrets with AES-GCM and verifies HMAC sessions", async () => {

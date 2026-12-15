@@ -50,6 +50,7 @@ export function buildFinalThreadsContent(params: {
   channelName?: string | null;
   includeSourceUrl?: boolean;
   sourceUrl?: string | null;
+  sourceUrlPrefix?: string | null;
 }): string {
   const cleanBody = params.body.trim();
   let result = cleanBody;
@@ -65,7 +66,8 @@ export function buildFinalThreadsContent(params: {
 
   const url = params.sourceUrl?.trim();
   if (params.includeSourceUrl && url && !result.includes(url)) {
-    result = result ? `${result}\n\n${url}` : url;
+    const urlLine = params.sourceUrlPrefix ? `${params.sourceUrlPrefix}${url}` : url;
+    result = result ? `${result}\n\n${urlLine}` : urlLine;
   }
 
   return result;
@@ -364,6 +366,189 @@ export async function generateThreadsPostWithGemini(
     thinkingLevel,
     tone,
     pastPostsUsed: pastPosts.length,
+  };
+}
+
+/**
+ * Builds system prompt exclusively for the Amazon tab using ONLY the user-supplied style reference
+ * (explicitly NOT referencing past Threads posts).
+ */
+export function buildAmazonGeminiSystemInstruction(params: {
+  styleReference: string;
+  maxBodyLength: number;
+  channel: Channel | null;
+  writingRules?: string[];
+}): string {
+  const lines: string[] = [
+    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫加拿大 Amazon.ca 精選好物與優惠分享帖文。",
+  ];
+
+  const ref = params.styleReference.trim();
+  if (ref) {
+    lines.push(
+      "【首要任務 — 嚴格依照下方「帖文風格參考」撰寫】",
+      "請仔細模仿以下提供的風格參考（包含排版結構、換行分段、開頭格式、符號與表情符號運用、語氣與收尾方式），切勿套用其他不相關的範本：",
+      "",
+      "=== 帖文風格參考 ===",
+      ref,
+      "====================",
+      ""
+    );
+  } else {
+    lines.push(
+      "【寫作風格】：請以流暢自然的繁體中文書面語撰寫，重點突出商品核心賣點、價格或優惠亮點與適用場景，真誠自然不浮誇。"
+    );
+  }
+
+  lines.push(
+    params.channel
+      ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
+      : "請勿於開頭自行加入【XX台】前綴。",
+    `【字數上限】：正文絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元）。`,
+    "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
+  );
+
+  const rules = (params.writingRules ?? []).map((r) => r.trim()).filter(Boolean);
+  if (rules.length > 0) {
+    lines.push("【帳號長期寫作規則（請逐條遵守）】：");
+    rules.forEach((rule, idx) => {
+      lines.push(`${idx + 1}. ${rule}`);
+    });
+  }
+
+  lines.push(
+    "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+  );
+
+  return lines.join("\n");
+}
+
+export async function generateAmazonPostWithGemini(
+  db: D1Database,
+  env: WorkerEnv,
+  params: {
+    styleReference: string;
+    productInfo: string;
+    paidLink: string;
+    channel: Channel | null;
+    customInstruction?: string;
+  }
+): Promise<GeneratedPostResult> {
+  if (!env.GEMINI_API_KEY) {
+    throw new Error("尚未設定 GEMINI_API_KEY，請於 Cloudflare Workers Secrets 或 .dev.vars 中加入。");
+  }
+
+  const settings = await getAllSettings(db, env);
+  const model = settings.gemini_model || "gemini-4-hydrogen";
+  const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
+
+  const cleanPaidLink = params.paidLink.trim();
+  const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
+  const linkReserve = cleanPaidLink ? `Paid link: ${cleanPaidLink}`.length + 2 : 0;
+  const configuredMax = Math.min(
+    FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 10,
+    Math.max(120, settings.gemini_default_max_length || 450)
+  );
+  const maxBodyLength = Math.max(100, configuredMax - prefixReserve - linkReserve);
+
+  const systemInstruction = buildAmazonGeminiSystemInstruction({
+    styleReference: params.styleReference,
+    maxBodyLength,
+    channel: params.channel,
+    writingRules: settings.gemini_writing_rules,
+  });
+
+  const userPromptParts = [
+    `【Amazon 產品內容與優惠資訊】：\n${params.productInfo.trim()}`,
+    cleanPaidLink ? `【商品連結（僅供參考上下文，請勿寫入正文）】：${cleanPaidLink}` : "",
+    params.customInstruction?.trim()
+      ? `【本次額外指示】：${params.customInstruction.trim()}`
+      : "",
+  ].filter(Boolean);
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": env.GEMINI_API_KEY,
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{ text: systemInstruction }],
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: userPromptParts.join("\n\n") }],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.7,
+        maxOutputTokens: 2048,
+        thinkingConfig: {
+          thinkingLevel: thinkingLevel.toUpperCase(),
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(25_000),
+  });
+
+  if (!response.ok) {
+    const errText = (await response.text()).slice(0, 400);
+    await writeLog(db, "error", "amazon", `Amazon 帖文 Gemini 生成失敗 (HTTP ${response.status})`, {
+      model,
+      error: errText,
+    });
+    throw new Error(`Gemini API 錯誤 (HTTP ${response.status}): ${errText}`);
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+    }>;
+  };
+
+  const rawText =
+    data.candidates?.[0]?.content?.parts
+      ?.filter((p) => !p.thought && p.text)
+      .map((p) => p.text ?? "")
+      .join("")
+      .trim() ?? "";
+
+  if (!rawText) {
+    throw new Error("Gemini API 回傳空白內容，請重試。");
+  }
+
+  let content = extractGeminiPostText(rawText)
+    .replace(/^【[^】]{1,16}】\s*/, "")
+    .replace(/\n*\s*Paid\s+link:\s*https?:\/\/\S+\s*$/i, "")
+    .trim();
+
+  if (content.length > maxBodyLength + 30) {
+    content = `${content.slice(0, Math.max(80, maxBodyLength)).trim()}…`;
+  }
+
+  await writeLog(
+    db,
+    "success",
+    "amazon",
+    `已使用 ${model} 生成 Amazon 帖文（套用自訂風格參考）`,
+    {
+      channel: params.channel?.name ?? null,
+      hasStyleReference: Boolean(params.styleReference.trim()),
+      charLength: content.length,
+    }
+  );
+
+  return {
+    content,
+    topicTag: DEFAULT_TOPIC_TAG,
+    model,
+    thinkingLevel,
+    tone: "energetic",
+    pastPostsUsed: 0,
   };
 }
 

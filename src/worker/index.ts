@@ -31,7 +31,6 @@ import {
   upsertSetting,
   upsertSettingsBatch,
 } from "./lib/settings";
-import { getAmazonCreatorsAccessToken } from "./services/amazon";
 import {
   computeAlignedNextFetchIso,
   crawlSingleSource,
@@ -45,6 +44,7 @@ import {
 } from "./services/crawler";
 import {
   buildFinalThreadsContent,
+  generateAmazonPostWithGemini,
   generateThreadsPostWithGemini,
   testGeminiConnection,
 } from "./services/gemini";
@@ -281,20 +281,12 @@ app.get("/api/status", async (c) => {
     geminiDefaultMaxLength: settings.gemini_default_max_length,
     geminiWritingRules: settings.gemini_writing_rules,
     publishedPostsCount: Number(publishedRow?.cnt ?? 0),
-    amazonMarketplace: settings.amazon_marketplace,
-    amazonCredentialVersion: settings.amazon_credential_version,
-    amazonPartnerTag: settings.amazon_partner_tag,
+    amazonStyleReference: settings.amazon_style_reference,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(c.env.ADMIN_PASSWORD?.trim()),
     secrets: {
       geminiConfigured: Boolean(c.env.GEMINI_API_KEY?.trim()),
-      amazonConfigured: Boolean(
-        c.env.AMAZON_CREDENTIAL_ID?.trim() && c.env.AMAZON_CREDENTIAL_SECRET?.trim()
-      ),
-      amazonPartnerTagConfigured: Boolean(
-        settings.amazon_partner_tag?.trim() || c.env.AMAZON_PARTNER_TAG?.trim()
-      ),
       threadsTokenConfigured: Boolean(tokenInfo.token),
       threadsAppSecretConfigured: Boolean(c.env.THREADS_APP_SECRET?.trim()),
       threadsUserIdConfigured: Boolean(c.env.THREADS_USER_ID?.trim()),
@@ -330,9 +322,7 @@ app.put("/api/settings", async (c) => {
     geminiDefaultEmoji: EmojiLevel;
     geminiDefaultMaxLength: number;
     geminiWritingRules: string[];
-    amazonMarketplace: string;
-    amazonCredentialVersion: string;
-    amazonPartnerTag: string;
+    amazonStyleReference: string;
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }>;
@@ -395,17 +385,8 @@ app.put("/api/settings", async (c) => {
       .slice(0, 30);
     updates.push(["gemini_writing_rules", JSON.stringify(cleaned)]);
   }
-  if (typeof body.amazonMarketplace === "string" && body.amazonMarketplace.trim()) {
-    updates.push(["amazon_marketplace", body.amazonMarketplace.trim()]);
-  }
-  if (
-    typeof body.amazonCredentialVersion === "string" &&
-    ["3.1", "3.2", "3.3"].includes(body.amazonCredentialVersion)
-  ) {
-    updates.push(["amazon_credential_version", body.amazonCredentialVersion]);
-  }
-  if (typeof body.amazonPartnerTag === "string") {
-    updates.push(["amazon_partner_tag", body.amazonPartnerTag.trim()]);
+  if (typeof body.amazonStyleReference === "string") {
+    updates.push(["amazon_style_reference", body.amazonStyleReference.slice(0, 4000)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);
@@ -464,23 +445,6 @@ app.post("/api/connections/test/:service", async (c) => {
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       await writeLog(c.env.DB, "error", "threads", `Threads API 連線測試失敗：${error}`);
-      return c.json({ ok: false, error }, 400);
-    }
-  }
-
-  if (service === "amazon") {
-    try {
-      const tokenResult = await getAmazonCreatorsAccessToken(c.env.DB, c.env, true);
-      await writeLog(
-        c.env.DB,
-        "success",
-        "amazon",
-        `Amazon Creators API OAuth2 認證成功（有效至 ${tokenResult.expiresAt}）`
-      );
-      return c.json({ ok: true, expiresAt: tokenResult.expiresAt });
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      await writeLog(c.env.DB, "error", "amazon", `Amazon Creators API 測試失敗：${error}`);
       return c.json({ ok: false, error }, 400);
     }
   }
@@ -1140,7 +1104,58 @@ app.post("/api/media/delete", async (c) => {
   }
 });
 
-// Direct publish to Threads (no approval step)
+// ========================
+// Amazon Post Generator (/api/amazon/generate)
+// ========================
+
+app.post("/api/amazon/generate", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    styleReference?: string;
+    productInfo?: string;
+    paidLink?: string;
+    channelId?: string | null;
+    customInstruction?: string;
+  };
+
+  const productInfo = body.productInfo?.trim() ?? "";
+  if (!productInfo) {
+    return c.json({ error: "請輸入 Amazon 產品內容或優惠資訊" }, 400);
+  }
+
+  const styleReference = (body.styleReference ?? "").slice(0, 4000);
+  const paidLink = body.paidLink?.trim() ?? "";
+
+  // Persist user's style reference automatically so it is remembered next visit
+  await upsertSetting(c.env.DB, "amazon_style_reference", styleReference);
+
+  const channel = body.channelId
+    ? await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
+        .bind(body.channelId)
+        .first<Channel>()
+    : null;
+
+  try {
+    const generated = await generateAmazonPostWithGemini(c.env.DB, c.env, {
+      styleReference,
+      productInfo,
+      paidLink,
+      channel,
+      customInstruction: body.customInstruction,
+    });
+    return c.json({
+      ok: true,
+      content: generated.content,
+      model: generated.model,
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+// Direct publish to Threads (no approval step; supports TEXT, single IMAGE, and 2-20 IMAGE CAROUSEL)
 app.post("/api/posts/publish", async (c) => {
   const body = (await c.req.json()) as {
     content?: string;
@@ -1148,10 +1163,12 @@ app.post("/api/posts/publish", async (c) => {
     feed_item_id?: string | null;
     media_type?: "TEXT" | "IMAGE";
     image_url?: string | null;
+    image_urls?: string[] | null;
     link_attachment?: string | null;
     topic_tag?: string | null;
     source_url?: string | null;
     include_source_url?: boolean;
+    source_url_prefix?: string | null;
   };
 
   const rawBody = body.content?.trim() ?? "";
@@ -1170,51 +1187,62 @@ app.post("/api/posts/publish", async (c) => {
     channelName: channel?.name ?? null,
     includeSourceUrl: Boolean(body.include_source_url),
     sourceUrl: body.source_url ?? null,
+    sourceUrlPrefix: body.source_url_prefix ?? null,
   });
 
   if (finalText.length > 500) {
     return c.json({ error: `最終帖文長度為 ${finalText.length} 字元，不可超過 500 字元` }, 400);
   }
 
-  const imageUrl = body.image_url?.trim() || null;
-  const mediaType: "TEXT" | "IMAGE" = body.media_type === "IMAGE" && imageUrl ? "IMAGE" : "TEXT";
+  const rawImageList =
+    Array.isArray(body.image_urls) && body.image_urls.length > 0
+      ? body.image_urls
+      : body.image_url?.trim()
+        ? [body.image_url.trim()]
+        : [];
+  const cleanImageUrls =
+    body.media_type === "IMAGE"
+      ? [...new Set(rawImageList.map((u) => String(u ?? "").trim()).filter((u) => /^https?:\/\//i.test(u)))].slice(
+          0,
+          20
+        )
+      : [];
+
+  const mediaType: "TEXT" | "IMAGE" = cleanImageUrls.length > 0 ? "IMAGE" : "TEXT";
   const linkAttachment =
     mediaType === "TEXT" && body.link_attachment?.trim() ? body.link_attachment.trim() : null;
   const topicTag = body.topic_tag?.trim() || DEFAULT_TOPIC_TAG;
-  const managedR2Key =
+  const managedR2Keys =
     mediaType === "IMAGE"
-      ? extractManagedR2KeyFromUrl(imageUrl, c.env.R2_PUBLIC_BASE_URL)
-      : null;
+      ? cleanImageUrls
+          .map((u) => extractManagedR2KeyFromUrl(u, c.env.R2_PUBLIC_BASE_URL))
+          .filter((k): k is string => Boolean(k))
+      : [];
 
   try {
     const published = await publishPostToThreads(c.env.DB, c.env, {
       text: finalText,
       mediaType,
-      imageUrl,
+      imageUrls: cleanImageUrls,
       linkAttachment,
       topicTag,
     });
 
-    // Clean up temporary R2 upload immediately after Meta finishes publishing the Threads post
-    let cleanedTempMedia = false;
-    if (managedR2Key) {
-      try {
-        cleanedTempMedia = await deleteManagedR2Image(c.env, managedR2Key);
-      } catch (cleanupErr) {
-        console.error(
-          JSON.stringify({
-            message: "r2 temp image cleanup failed after publish",
-            key: managedR2Key,
-            error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
-          })
-        );
+    // Clean up ALL temporary R2 uploads immediately after Meta finishes publishing
+    let cleanedTempCount = 0;
+    if (managedR2Keys.length > 0) {
+      const results = await Promise.allSettled(
+        managedR2Keys.map((key) => deleteManagedR2Image(c.env, key))
+      );
+      for (const r of results) {
+        if (r.status === "fulfilled" && r.value) cleanedTempCount++;
       }
     }
 
+    const firstExternalImage =
+      cleanImageUrls.find((u) => !extractManagedR2KeyFromUrl(u, c.env.R2_PUBLIC_BASE_URL)) ?? null;
     const persistedImageUrl =
-      mediaType === "IMAGE"
-        ? published.mediaUrl || (managedR2Key ? null : imageUrl)
-        : null;
+      mediaType === "IMAGE" ? published.mediaUrl || firstExternalImage : null;
 
     const postId = `th_${published.threadsPostId}`;
     const now = new Date().toISOString();
@@ -1265,13 +1293,16 @@ app.post("/api/posts/publish", async (c) => {
       c.env.DB,
       "success",
       "threads",
-      `帖文已直接發佈至 Threads (${published.threadsPostId})${cleanedTempMedia ? "，並已自動清理暫存圖" : ""}`,
+      `帖文已直接發佈至 Threads (${published.threadsPostId})${
+        published.imageCount >= 2 ? `（多圖輪播 ${published.imageCount} 張）` : ""
+      }${cleanedTempCount > 0 ? `，並已自動清理 ${cleanedTempCount} 張暫存圖` : ""}`,
       {
         postId,
         threadsPostId: published.threadsPostId,
         permalink: published.permalink,
         channel: channel?.name ?? null,
-        cleanedTempMedia,
+        imageCount: published.imageCount,
+        cleanedTempCount,
       }
     );
 

@@ -193,9 +193,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          AMAZON_CREDENTIAL_ID: ${{ secrets.AMAZON_CREDENTIAL_ID }}
-          AMAZON_CREDENTIAL_SECRET: ${{ secrets.AMAZON_CREDENTIAL_SECRET }}
-          AMAZON_PARTNER_TAG: ${{ secrets.AMAZON_PARTNER_TAG }}
           THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
           THREADS_APP_SECRET: ${{ secrets.THREADS_APP_SECRET }}
           THREADS_USER_ID: ${{ secrets.THREADS_USER_ID }}
@@ -209,9 +206,6 @@ jobs:
           const fs = require("fs");
           const keys = [
             "GEMINI_API_KEY",
-            "AMAZON_CREDENTIAL_ID",
-            "AMAZON_CREDENTIAL_SECRET",
-            "AMAZON_PARTNER_TAG",
             "THREADS_ACCESS_TOKEN",
             "THREADS_APP_SECRET",
             "THREADS_USER_ID",

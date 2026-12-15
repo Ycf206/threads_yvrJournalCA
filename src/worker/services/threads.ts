@@ -477,6 +477,7 @@ export async function publishPostToThreads(
     text: string;
     mediaType: "TEXT" | "IMAGE";
     imageUrl?: string | null;
+    imageUrls?: string[] | null;
     linkAttachment?: string | null;
     topicTag?: string | null;
   }
@@ -485,6 +486,7 @@ export async function publishPostToThreads(
   threadsPostId: string;
   permalink: string | null;
   mediaUrl: string | null;
+  imageCount: number;
 }> {
   const tokenInfo = await getEffectiveThreadsToken(db, env);
   if (!tokenInfo.token) {
@@ -498,49 +500,136 @@ export async function publishPostToThreads(
     throw new Error("帖文內容不能為空。");
   }
 
-  const useImage = params.mediaType === "IMAGE" && Boolean(params.imageUrl?.trim());
-  const containerForm = new URLSearchParams({
-    media_type: useImage ? "IMAGE" : "TEXT",
-    text: safeText,
-    access_token: tokenInfo.token,
-  });
+  const rawList =
+    Array.isArray(params.imageUrls) && params.imageUrls.length > 0
+      ? params.imageUrls
+      : params.imageUrl?.trim()
+        ? [params.imageUrl.trim()]
+        : [];
+  const cleanImageUrls =
+    params.mediaType === "IMAGE"
+      ? [...new Set(rawList.map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u)))].slice(
+          0,
+          20
+        )
+      : [];
 
-  if (useImage && params.imageUrl) {
-    containerForm.set("image_url", params.imageUrl.trim());
-  } else if (!useImage && params.linkAttachment?.trim()) {
-    const cleanLink = params.linkAttachment.trim();
-    if (/^https?:\/\//i.test(cleanLink)) {
-      containerForm.set("link_attachment", cleanLink);
+  const useImage = cleanImageUrls.length > 0;
+  const useCarousel = cleanImageUrls.length >= 2;
+  const cleanTag = params.topicTag?.trim()
+    ? params.topicTag.replace(/[#&.,!?;:()[\]{}"'`]/g, "").trim().slice(0, 50)
+    : "";
+
+  let containerId = "";
+
+  if (useCarousel) {
+    // Step 1A: Create individual carousel item containers (2-20 images) in gentle batches of 5
+    const childIds: string[] = [];
+    const batchSize = 5;
+    for (let i = 0; i < cleanImageUrls.length; i += batchSize) {
+      const slice = cleanImageUrls.slice(i, i + batchSize);
+      const batchCreated = await Promise.all(
+        slice.map(async (imgUrl, offsetIdx) => {
+          const itemForm = new URLSearchParams({
+            media_type: "IMAGE",
+            image_url: imgUrl,
+            is_carousel_item: "true",
+            access_token: tokenInfo.token!,
+          });
+          const resp = await fetch(`${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads`, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: itemForm.toString(),
+            signal: AbortSignal.timeout(15_000),
+          });
+          if (!resp.ok) {
+            const errText = (await resp.text()).slice(0, 300);
+            throw new Error(
+              `Threads 建立第 ${i + offsetIdx + 1} 張輪播圖片容器失敗 (HTTP ${resp.status}): ${errText}`
+            );
+          }
+          const data = (await resp.json()) as { id?: string };
+          if (!data.id) {
+            throw new Error(`Threads 建立第 ${i + offsetIdx + 1} 張輪播圖片容器未回傳 id`);
+          }
+          return data.id;
+        })
+      );
+      childIds.push(...batchCreated);
     }
-  }
 
-  if (params.topicTag?.trim()) {
-    const cleanTag = params.topicTag.replace(/[#&.,!?;:()[\]{}"'`]/g, "").trim().slice(0, 50);
+    // Step 1B: Wait for all child image containers to finish processing in parallel
+    await Promise.all(
+      childIds.map((childId) => waitForContainerReady(tokenInfo.token!, childId, true))
+    );
+
+    // Step 1C: Create parent CAROUSEL container
+    const parentForm = new URLSearchParams({
+      media_type: "CAROUSEL",
+      children: childIds.join(","),
+      text: safeText,
+      access_token: tokenInfo.token,
+    });
+    if (cleanTag) {
+      parentForm.set("topic_tag", cleanTag);
+    }
+
+    const parentResp = await fetch(`${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: parentForm.toString(),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!parentResp.ok) {
+      const errText = (await parentResp.text()).slice(0, 400);
+      throw new Error(`Threads 建立多圖輪播容器失敗 (HTTP ${parentResp.status}): ${errText}`);
+    }
+    const parentData = (await parentResp.json()) as { id?: string };
+    if (!parentData.id) {
+      throw new Error("Threads 建立多圖輪播容器成功但未回傳 creation_id");
+    }
+    containerId = parentData.id;
+  } else {
+    // Single IMAGE or TEXT container
+    const containerForm = new URLSearchParams({
+      media_type: useImage ? "IMAGE" : "TEXT",
+      text: safeText,
+      access_token: tokenInfo.token,
+    });
+
+    if (useImage) {
+      containerForm.set("image_url", cleanImageUrls[0]);
+    } else if (params.linkAttachment?.trim()) {
+      const cleanLink = params.linkAttachment.trim();
+      if (/^https?:\/\//i.test(cleanLink)) {
+        containerForm.set("link_attachment", cleanLink);
+      }
+    }
+
     if (cleanTag) {
       containerForm.set("topic_tag", cleanTag);
     }
+
+    const createResp = await fetch(`${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: containerForm.toString(),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (!createResp.ok) {
+      const errText = (await createResp.text()).slice(0, 400);
+      throw new Error(`Threads 建立媒體容器失敗 (HTTP ${createResp.status}): ${errText}`);
+    }
+
+    const createData = (await createResp.json()) as { id?: string };
+    if (!createData.id) {
+      throw new Error("Threads 建立容器成功但未回傳 creation_id");
+    }
+    containerId = createData.id;
   }
 
-  // Step 1: Create media container
-  const createResp = await fetch(`${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads`, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: containerForm.toString(),
-    signal: AbortSignal.timeout(15_000),
-  });
-
-  if (!createResp.ok) {
-    const errText = (await createResp.text()).slice(0, 400);
-    throw new Error(`Threads 建立媒體容器失敗 (HTTP ${createResp.status}): ${errText}`);
-  }
-
-  const createData = (await createResp.json()) as { id?: string };
-  if (!createData.id) {
-    throw new Error("Threads 建立容器成功但未回傳 creation_id");
-  }
-  const containerId = createData.id;
-
-  // Step 2: Poll container readiness so Meta finishes indexing/downloading image before publish
+  // Step 2: Poll container readiness so Meta finishes indexing/downloading media before publish
   const readyState = await waitForContainerReady(tokenInfo.token, containerId, useImage);
 
   // Step 3: Publish container with exponential backoff retry for Meta 4279009 propagation race
@@ -611,7 +700,7 @@ export async function publishPostToThreads(
   if (!publishedPostId) {
     throw new Error(
       lastPublishError.includes("4279009") && useImage
-        ? `${lastPublishError}（提示：Meta 伺服器可能無法下載此圖片網址，請嘗試切換為「純文字」或更換公開圖片網址後再發佈）`
+        ? `${lastPublishError}（提示：Meta 伺服器可能無法下載圖片網址，請嘗試切換為「純文字」或更換公開圖片網址後再發佈）`
         : lastPublishError || "Threads 發佈失敗（未回傳 post id）"
     );
   }
@@ -638,6 +727,7 @@ export async function publishPostToThreads(
     threadsPostId: publishedPostId,
     permalink,
     mediaUrl,
+    imageCount: cleanImageUrls.length,
   };
 }
 

@@ -2,8 +2,23 @@ import type { DataSource, SourceConfig } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { getAllSettings } from "../lib/settings";
 import type { WorkerEnv } from "../types";
-import { type CrawledItemCandidate, fetchAmazonDeals } from "./amazon";
 import { computeDedupeKeys } from "./dedupe";
+
+export interface CrawledItemCandidate {
+  externalId: string | null;
+  title: string;
+  summary: string;
+  url: string;
+  affiliateUrl: string | null;
+  imageUrl: string | null;
+  author: string | null;
+  priceText: string | null;
+  publishedAt: string | null;
+  isEvent?: boolean;
+  eventStartDate?: string | null;
+  eventEndDate?: string | null;
+  metadata: Record<string, unknown>;
+}
 
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -1307,10 +1322,10 @@ async function fetchUrlCandidates(
 }
 
 export async function testSourceFetch(
-  db: D1Database,
-  env: WorkerEnv,
+  _db: D1Database,
+  _env: WorkerEnv,
   params: {
-    type: "rss" | "html" | "amazon";
+    type: "rss" | "html";
     url: string;
     fallbackUrl?: string | null;
     config?: SourceConfig;
@@ -1324,16 +1339,6 @@ export async function testSourceFetch(
 }> {
   const config = params.config ?? {};
   try {
-    if (params.type === "amazon") {
-      const items = await fetchAmazonDeals(db, env, config);
-      return {
-        ok: true,
-        usedUrl: "https://creatorsapi.amazon/catalog/v1/searchItems",
-        count: items.length,
-        sample: items.slice(0, 5),
-      };
-    }
-
     try {
       const items = await fetchUrlCandidates(params.url, params.type, config);
       if (items.length > 0 || !params.fallbackUrl) {
@@ -1419,36 +1424,32 @@ export async function crawlSingleSource(
 
     let candidates: CrawledItemCandidate[] = [];
 
-    if (source.type === "amazon") {
-      candidates = await fetchAmazonDeals(db, env, config);
-    } else {
-      try {
-        candidates = await fetchUrlCandidates(
-          source.url,
-          source.type,
-          config,
-          retentionCutoffIso
-        );
-      } catch (primaryErr) {
-        if (source.fallback_url) {
-          candidates = await fetchUrlCandidates(
-            source.fallback_url,
-            "html",
-            config,
-            retentionCutoffIso
-          );
-        } else {
-          throw primaryErr;
-        }
-      }
-      if (candidates.length === 0 && source.fallback_url) {
+    try {
+      candidates = await fetchUrlCandidates(
+        source.url,
+        source.type,
+        config,
+        retentionCutoffIso
+      );
+    } catch (primaryErr) {
+      if (source.fallback_url) {
         candidates = await fetchUrlCandidates(
           source.fallback_url,
           "html",
           config,
           retentionCutoffIso
         );
+      } else {
+        throw primaryErr;
       }
+    }
+    if (candidates.length === 0 && source.fallback_url) {
+      candidates = await fetchUrlCandidates(
+        source.fallback_url,
+        "html",
+        config,
+        retentionCutoffIso
+      );
     }
 
     // Keep only items within the Vancouver date window (default: today only),
