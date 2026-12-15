@@ -144,6 +144,31 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
+  generatePostFromUrl: (payload: {
+    url: string;
+    channelId?: string | null;
+    tone?: PostTone;
+    emojiLevel?: EmojiLevel;
+    includeSourceUrl?: boolean;
+    customInstruction?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      content: string;
+      model: string;
+      tone: PostTone;
+      emojiLevel: EmojiLevel;
+      pastPostsUsed: number;
+      page: {
+        url: string;
+        title: string;
+        siteName: string;
+        imageUrl: string | null;
+      };
+    }>("/api/posts/generate-from-url", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   // Sources (Tab 2 — system-managed)
   getSources: () =>

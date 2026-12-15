@@ -40,6 +40,7 @@ import {
 } from "../services/gemini";
 import {
   extractFirstHttpUrl,
+  extractPageContentFromHtml,
   isSafePublicPreviewUrl,
   parseLinkPreviewHtml,
 } from "../services/linkPreview";
@@ -802,6 +803,45 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(preview.imageUrl).toBe("https://www.gingerbreadlane.ca/images/hero-banner.jpg");
     expect(preview.faviconUrl).toBe("https://www.gingerbreadlane.ca/assets/icon.png");
     expect(preview.siteName).toBe("Gingerbread Lane");
+  });
+
+  it("extracts readable article & JSON-LD content from public HTML and rejects anti-bot pages", () => {
+    const articleHtml = `<!doctype html>
+      <html>
+        <head>
+          <title>New Bakery Opens in Richmond</title>
+          <meta property="og:title" content="Famous Japanese Bakery Opens First BC Store in Richmond" />
+          <meta property="og:site_name" content="Noms Magazine" />
+          <meta property="article:published_time" content="2026-12-14T18:00:00Z" />
+          <script type="application/ld+json">${JSON.stringify({
+            "@type": "Event",
+            name: "Grand Opening Weekend",
+            startDate: "2026-12-19",
+            location: { name: "Aberdeen Centre", address: { streetAddress: "4151 Hazelbridge Way", addressLocality: "Richmond" } },
+          })}</script>
+        </head>
+        <body>
+          <nav><a href="/">Home Menu Navigation Noise</a></nav>
+          <article>
+            <h1>Famous Japanese Bakery Opens First BC Store</h1>
+            <p>A beloved Tokyo bakery is officially opening its first British Columbia storefront at Aberdeen Centre this Saturday.</p>
+            <p>The first 100 guests in line will receive a complimentary melon pan starting at 11 a.m.</p>
+          </article>
+          <footer>Copyright footer noise</footer>
+        </body>
+      </html>`;
+    const extracted = extractPageContentFromHtml(articleHtml, "https://nomsmagazine.com/richmond-bakery/");
+    expect(extracted.title).toBe("Famous Japanese Bakery Opens First BC Store in Richmond");
+    expect(extracted.siteName).toBe("Noms Magazine");
+    expect(extracted.publishedAt).toBe("2026-12-14T18:00:00Z");
+    expect(extracted.bodyText).toContain("Aberdeen Centre");
+    expect(extracted.bodyText).toContain("complimentary melon pan");
+    expect(extracted.bodyText).not.toContain("Home Menu Navigation Noise");
+
+    const captchaHtml = `<html><head><title>Just a moment...</title></head><body>cf-challenge-running</body></html>`;
+    expect(() => extractPageContentFromHtml(captchaHtml, "https://example.com/blocked")).toThrow(
+      /防爬蟲|人機驗證/
+    );
   });
 
   it("parses 604 Now Tribe Events API JSON with dates, venues, and official websites", () => {

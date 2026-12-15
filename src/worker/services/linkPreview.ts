@@ -5,6 +5,18 @@ const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const MAX_PREVIEW_HTML_BYTES = 96 * 1024; // 96 KB is plenty for <head> Open Graph tags
+const MAX_ARTICLE_HTML_BYTES = 256 * 1024; // 256 KB keeps Worker CPU well within Free Tier limits
+
+export interface ExtractedPageContent {
+  url: string;
+  domain: string;
+  siteName: string;
+  title: string;
+  description: string | null;
+  bodyText: string;
+  publishedAt: string | null;
+  imageUrl: string | null;
+}
 
 function trimTrailingUrlPunctuation(raw: string): string {
   let cleaned = raw.replace(/[.,!?;:'"\]]+$/, "");
@@ -182,6 +194,285 @@ export function parseLinkPreviewHtml(html: string, finalUrl: string): LinkPrevie
     siteName: siteName.slice(0, 80),
     faviconUrl,
   };
+}
+
+function cleanTextFragment(raw: string): string {
+  return decodeHtmlEntities(raw)
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function extractJsonLdSummary(html: string): {
+  headline?: string;
+  description?: string;
+  articleBody?: string;
+  datePublished?: string;
+  location?: string;
+  startDate?: string;
+  endDate?: string;
+  price?: string;
+} {
+  const out: {
+    headline?: string;
+    description?: string;
+    articleBody?: string;
+    datePublished?: string;
+    location?: string;
+    startDate?: string;
+    endDate?: string;
+    price?: string;
+  } = {};
+  const scriptRe = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+
+  const visit = (node: unknown, depth = 0) => {
+    if (!node || typeof node !== "object" || depth > 5) return;
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (Array.isArray(obj["@graph"])) {
+      visit(obj["@graph"], depth + 1);
+    }
+    if (!out.headline && typeof obj.headline === "string" && obj.headline.trim()) {
+      out.headline = cleanTextFragment(obj.headline).slice(0, 240);
+    } else if (!out.headline && typeof obj.name === "string" && obj.name.trim()) {
+      const t = String(obj["@type"] ?? "");
+      if (/Article|NewsArticle|BlogPosting|Event|Product|Recipe/i.test(t)) {
+        out.headline = cleanTextFragment(obj.name).slice(0, 240);
+      }
+    }
+    if (!out.description && typeof obj.description === "string" && obj.description.trim()) {
+      out.description = cleanTextFragment(obj.description).slice(0, 800);
+    }
+    if (!out.articleBody && typeof obj.articleBody === "string" && obj.articleBody.trim()) {
+      out.articleBody = cleanTextFragment(obj.articleBody).slice(0, 3000);
+    }
+    if (!out.datePublished && typeof obj.datePublished === "string" && obj.datePublished.trim()) {
+      out.datePublished = obj.datePublished.trim();
+    }
+    if (!out.startDate && typeof obj.startDate === "string" && obj.startDate.trim()) {
+      out.startDate = obj.startDate.trim();
+    }
+    if (!out.endDate && typeof obj.endDate === "string" && obj.endDate.trim()) {
+      out.endDate = obj.endDate.trim();
+    }
+    if (!out.location && obj.location && typeof obj.location === "object") {
+      const loc = obj.location as Record<string, unknown>;
+      const locName = typeof loc.name === "string" ? cleanTextFragment(loc.name) : "";
+      const addr =
+        typeof loc.address === "string"
+          ? cleanTextFragment(loc.address)
+          : loc.address && typeof loc.address === "object"
+            ? [
+                (loc.address as Record<string, unknown>).streetAddress,
+                (loc.address as Record<string, unknown>).addressLocality,
+              ]
+                .filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+                .map(cleanTextFragment)
+                .join(", ")
+            : "";
+      const combinedLoc = [locName, addr].filter(Boolean).join(" — ");
+      if (combinedLoc) out.location = combinedLoc.slice(0, 180);
+    }
+    if (!out.price && obj.offers && typeof obj.offers === "object") {
+      const offers = Array.isArray(obj.offers)
+        ? (obj.offers[0] as Record<string, unknown> | undefined)
+        : (obj.offers as Record<string, unknown>);
+      if (offers && (typeof offers.price === "string" || typeof offers.price === "number")) {
+        const curr = typeof offers.priceCurrency === "string" ? offers.priceCurrency : "";
+        out.price = `${curr ? `${curr} ` : ""}${offers.price}`.trim();
+      }
+    }
+  };
+
+  while ((match = scriptRe.exec(html)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      visit(parsed);
+    } catch {
+      // Ignore malformed JSON-LD script blocks
+    }
+  }
+  return out;
+}
+
+const ANTI_BOT_TITLE_RE =
+  /^(?:just a moment|attention required|access denied|robot check|are you a robot|verify you are human|security check|403 forbidden|pardon our interruption)/i;
+
+/**
+ * Extracts structured title, metadata, and clean readable article text from public HTML
+ * for Gemini post generation. Rejects anti-bot / CAPTCHA pages cleanly.
+ */
+export function extractPageContentFromHtml(html: string, finalUrl: string): ExtractedPageContent {
+  const preview = parseLinkPreviewHtml(html, finalUrl);
+  const jsonLd = extractJsonLdSummary(html);
+
+  const rawTitleTag =
+    html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
+
+  // Detect CAPTCHA / WAF / anti-bot interstitial pages without attempting bypass
+  if (
+    ANTI_BOT_TITLE_RE.test(rawTitleTag) ||
+    ANTI_BOT_TITLE_RE.test(preview.title) ||
+    /validateCaptcha|cf-challenge-running|challenge-platform|Type the characters you see|Please verify you are a human/i.test(
+      html.slice(0, 16_000)
+    )
+  ) {
+    throw new Error("該網站啟用了防爬蟲或人機驗證，無法自動讀取內容，請手動貼上重點文字或改用其他連結。");
+  }
+
+  // Prefer <article> or <main> container to avoid noisy navbars/sidebars
+  const bodySlice =
+    html.match(/<article\b[\s\S]*?<\/article>/i)?.[0] ??
+    html.match(/<main\b[\s\S]*?<\/main>/i)?.[0] ??
+    html.match(/<body\b[\s\S]*?<\/body>/i)?.[0] ??
+    html;
+
+  const strippedHtml = bodySlice
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript\b[\s\S]*?<\/noscript>/gi, " ")
+    .replace(/<svg\b[\s\S]*?<\/svg>/gi, " ")
+    .replace(/<nav\b[\s\S]*?<\/nav>/gi, " ")
+    .replace(/<header\b[\s\S]*?<\/header>/gi, " ")
+    .replace(/<footer\b[\s\S]*?<\/footer>/gi, " ")
+    .replace(/<aside\b[\s\S]*?<\/aside>/gi, " ")
+    .replace(/<form\b[\s\S]*?<\/form>/gi, " ");
+
+  const paragraphs: string[] = [];
+  const seenParagraphs = new Set<string>();
+  const blockRe = /<(?:p|h1|h2|h3|li)\b[^>]*>([\s\S]*?)<\/(?:p|h1|h2|h3|li)>/gi;
+  let bMatch: RegExpExecArray | null;
+  let totalChars = 0;
+
+  while ((bMatch = blockRe.exec(strippedHtml)) !== null && totalChars < 3200) {
+    const cleaned = cleanTextFragment(bMatch[1]);
+    if (cleaned.length < 18) continue;
+    if (seenParagraphs.has(cleaned)) continue;
+    seenParagraphs.add(cleaned);
+    paragraphs.push(cleaned);
+    totalChars += cleaned.length + 1;
+  }
+
+  const h1Match = strippedHtml.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i);
+  const h1Text = h1Match?.[1] ? cleanTextFragment(h1Match[1]).slice(0, 220) : "";
+
+  const title =
+    (preview.title && preview.title !== preview.domain ? preview.title : "") ||
+    jsonLd.headline ||
+    h1Text ||
+    preview.domain;
+
+  const description = preview.description || jsonLd.description || null;
+
+  const bodyParts: string[] = [];
+  if (jsonLd.startDate) {
+    bodyParts.push(
+      `活動日期：${jsonLd.startDate}${jsonLd.endDate && jsonLd.endDate !== jsonLd.startDate ? ` 至 ${jsonLd.endDate}` : ""}`
+    );
+  }
+  if (jsonLd.location) bodyParts.push(`地點：${jsonLd.location}`);
+  if (jsonLd.price) bodyParts.push(`價格：${jsonLd.price}`);
+  if (description) bodyParts.push(description);
+  if (jsonLd.articleBody) {
+    bodyParts.push(jsonLd.articleBody);
+  } else if (paragraphs.length > 0) {
+    bodyParts.push(paragraphs.join("\n"));
+  } else {
+    const fallbackText = cleanTextFragment(strippedHtml).slice(0, 2000);
+    if (fallbackText.length >= 40) {
+      bodyParts.push(fallbackText);
+    }
+  }
+
+  const bodyText = bodyParts.join("\n\n").slice(0, 3500).trim();
+  const publishedAt =
+    getMetaTagContent(html, [
+      "article:published_time",
+      "og:published_time",
+      "publish-date",
+      "pubdate",
+      "date",
+    ]) ||
+    jsonLd.datePublished ||
+    null;
+
+  return {
+    url: finalUrl,
+    domain: preview.domain,
+    siteName: preview.siteName,
+    title,
+    description,
+    bodyText,
+    publishedAt,
+    imageUrl: preview.imageUrl,
+  };
+}
+
+export async function fetchPageContentForGemini(rawUrl: string): Promise<ExtractedPageContent> {
+  if (!isSafePublicPreviewUrl(rawUrl)) {
+    throw new Error("請輸入有效的公開網頁連結（https://...）");
+  }
+
+  const targetUrl = new URL(rawUrl.trim()).toString();
+  const resp = await fetch(targetUrl, {
+    headers: {
+      "User-Agent": USER_AGENT,
+      Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
+      "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
+    },
+    redirect: "follow",
+    signal: AbortSignal.timeout(12_000),
+  });
+
+  if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
+    throw new Error(
+      `網站拒絕自動讀取（HTTP ${resp.status}，可能啟用了防爬蟲或需要登入），請手動輸入內容或改用其他連結。`
+    );
+  }
+  if (!resp.ok) {
+    throw new Error(`無法開啟此連結（HTTP ${resp.status}），請確認網址是否正確。`);
+  }
+
+  const finalUrl = resp.url && isSafePublicPreviewUrl(resp.url) ? resp.url : targetUrl;
+  const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
+
+  if (contentType.includes("text/plain")) {
+    const plain = (await readBoundedHtml(resp, 64 * 1024)).trim();
+    const parsed = new URL(finalUrl);
+    const domain = parsed.hostname.replace(/^www\./i, "");
+    if (plain.length < 20) {
+      throw new Error("此連結沒有足夠的文字內容可供 Gemini 撰寫。");
+    }
+    return {
+      url: finalUrl,
+      domain,
+      siteName: domain,
+      title: plain.split(/\r?\n/)[0].slice(0, 140) || domain,
+      description: null,
+      bodyText: plain.slice(0, 3500),
+      publishedAt: null,
+      imageUrl: null,
+    };
+  }
+
+  if (!contentType.includes("text/html") && !contentType.includes("xhtml")) {
+    throw new Error("此連結不是網頁文章格式（HTML），無法自動讀取內容。");
+  }
+
+  const html = await readBoundedHtml(resp, MAX_ARTICLE_HTML_BYTES);
+  const extracted = extractPageContentFromHtml(html, finalUrl);
+
+  if (extracted.bodyText.length < 30 && extracted.title === extracted.domain) {
+    throw new Error(
+      "此網頁需要瀏覽器動態載入或沒有可供擷取的正文內容，請改用手動輸入或貼上其他公開網頁連結。"
+    );
+  }
+
+  return extracted;
 }
 
 async function readBoundedHtml(response: Response, maxBytes: number): Promise<string> {

@@ -56,7 +56,11 @@ import {
   pruneOrphanedR2Uploads,
   uploadTempThreadsImage,
 } from "./services/media";
-import { fetchLinkPreview, isSafePublicPreviewUrl } from "./services/linkPreview";
+import {
+  fetchLinkPreview,
+  fetchPageContentForGemini,
+  isSafePublicPreviewUrl,
+} from "./services/linkPreview";
 import {
   exchangeShortLivedThreadsToken,
   fetchThreadsAccountInsightsRange,
@@ -1103,6 +1107,84 @@ app.post("/api/media/delete", async (c) => {
   } catch (err) {
     return c.json(
       { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+// Generate a Threads post by reading a pasted public URL via Gemini (Manual New Post flow)
+app.post("/api/posts/generate-from-url", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    url?: string;
+    channelId?: string | null;
+    tone?: PostTone;
+    emojiLevel?: EmojiLevel;
+    includeSourceUrl?: boolean;
+    customInstruction?: string;
+  };
+
+  const rawUrl = body.url?.trim() ?? "";
+  if (!rawUrl || !isSafePublicPreviewUrl(rawUrl)) {
+    return c.json({ error: "請輸入有效的公開網頁連結（https://...）" }, 400);
+  }
+
+  const channel = body.channelId
+    ? await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
+        .bind(body.channelId)
+        .first<Channel>()
+    : null;
+
+  try {
+    const page = await fetchPageContentForGemini(rawUrl);
+    const nowIso = new Date().toISOString();
+    const syntheticItem: FeedItem = {
+      id: `url_${crypto.randomUUID()}`,
+      source_id: "manual_url",
+      source_name: page.siteName || page.domain,
+      channel_id: channel?.id ?? null,
+      external_id: null,
+      dedupe_hash: "",
+      title_fingerprint: "",
+      title: page.title,
+      summary: page.bodyText,
+      url: page.url,
+      affiliate_url: null,
+      image_url: page.imageUrl,
+      author: null,
+      price_text: null,
+      metadata_json: "{}",
+      published_at: page.publishedAt,
+      fetched_at: nowIso,
+      status: "new",
+      is_deleted: 0,
+    };
+
+    const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
+      item: syntheticItem,
+      channel,
+      tone: body.tone,
+      emojiLevel: body.emojiLevel,
+      includeSourceUrl: body.includeSourceUrl ?? true,
+      customInstruction: body.customInstruction,
+    });
+
+    return c.json({
+      ok: true,
+      content: generated.content,
+      model: generated.model,
+      tone: generated.tone,
+      emojiLevel: generated.emojiLevel,
+      pastPostsUsed: generated.pastPostsUsed,
+      page: {
+        url: page.url,
+        title: page.title,
+        siteName: page.siteName,
+        imageUrl: page.imageUrl,
+      },
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
       400
     );
   }

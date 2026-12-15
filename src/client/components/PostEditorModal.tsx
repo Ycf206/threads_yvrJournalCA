@@ -85,8 +85,10 @@ export function PostEditorModal({
   const [uploadingCount, setUploadingCount] = useState(0);
   const [dragActive, setDragActive] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [fetchedPageTitle, setFetchedPageTitle] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
 
+  const isFeedMode = Boolean(draft?.feed_item_id);
   const uploadingImage = uploadingCount > 0;
 
   const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
@@ -353,8 +355,43 @@ export function PostEditorModal({
     }
   }
 
+  async function handleGenerateFromUrl(overrideUrl?: string) {
+    const targetUrl = (overrideUrl ?? sourceUrl).trim();
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      notify("error", "請先貼上有效的公開網頁連結（https://...）");
+      return;
+    }
+
+    const willIncludeUrl = overrideUrl !== undefined ? true : includeSourceUrl;
+    if (overrideUrl !== undefined) {
+      setIncludeSourceUrl(true);
+    }
+
+    setRegenerating(true);
+    try {
+      const res = await api.generatePostFromUrl({
+        url: targetUrl,
+        channelId: channelId || null,
+        tone,
+        emojiLevel,
+        includeSourceUrl: willIncludeUrl,
+        customInstruction: customInstruction.trim() || undefined,
+      });
+      setContent(res.content);
+      setFetchedPageTitle(res.page.title || null);
+      notify("success", `已讀取連結並以 ${res.model} 生成帖文`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "讀取連結並生成帖文失敗");
+    } finally {
+      setRegenerating(false);
+    }
+  }
+
   async function handleRegenerate() {
-    if (!draft?.feed_item_id) return;
+    if (!draft?.feed_item_id) {
+      await handleGenerateFromUrl();
+      return;
+    }
     setRegenerating(true);
     try {
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
@@ -428,7 +465,7 @@ export function PostEditorModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
           <h2 className="text-base font-semibold text-slate-900">
-            {draft?.feed_item_id ? "編輯並發佈 Threads 帖文" : "撰寫 Threads 帖文"}
+            {isFeedMode ? "編輯並發佈 Threads 帖文" : "新增 Threads 帖文"}
           </h2>
           <button
             type="button"
@@ -445,7 +482,124 @@ export function PostEditorModal({
         <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-3.5 sm:p-5 lg:grid-cols-12">
           {/* Left: Editor */}
           <div className="min-w-0 space-y-3.5 lg:col-span-7">
-            {draft?.feed_title && (
+            {/* Manual Mode: Paste URL -> Auto-read page content & generate post via Gemini */}
+            {!isFeedMode && (
+              <div className="space-y-2 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950">
+                    <Link2 className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                    貼上連結以 Gemini 生成帖文
+                  </label>
+                  {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                    <a
+                      href={trimmedSourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="開啟連結"
+                      aria-label="開啟連結"
+                      className="shrink-0 rounded-md p-1 text-indigo-600 hover:bg-indigo-100/70"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex min-w-0 flex-1 items-center">
+                    <input
+                      type="url"
+                      autoFocus
+                      value={sourceUrl}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setSourceUrl(nextVal);
+                        const trimmed = nextVal.trim();
+                        if (!trimmed) {
+                          setIncludeSourceUrl(false);
+                          setFetchedPageTitle(null);
+                        } else if (/^https?:\/\//i.test(trimmed)) {
+                          setIncludeSourceUrl(true);
+                        }
+                      }}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData("text").trim();
+                        if (/^https?:\/\/\S+$/i.test(pasted)) {
+                          e.preventDefault();
+                          setSourceUrl(pasted);
+                          setIncludeSourceUrl(true);
+                          void handleGenerateFromUrl(pasted);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !regenerating && /^https?:\/\//i.test(trimmedSourceUrl)) {
+                          e.preventDefault();
+                          void handleGenerateFromUrl();
+                        }
+                      }}
+                      placeholder="貼上網頁連結（https://...）自動讀取並生成"
+                      className="w-full rounded-lg border border-indigo-200 bg-white pl-3 pr-8 py-2 sm:py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                    />
+                    {sourceUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSourceUrl("");
+                          setIncludeSourceUrl(false);
+                          setFetchedPageTitle(null);
+                        }}
+                        title="清除網址"
+                        aria-label="清除網址"
+                        className="absolute right-1.5 inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={regenerating || !/^https?:\/\//i.test(trimmedSourceUrl)}
+                    onClick={() => void handleGenerateFromUrl()}
+                    title="讀取連結並以 Gemini 生成"
+                    aria-label="讀取連結並以 Gemini 生成"
+                    className="inline-flex h-9 sm:h-8 shrink-0 items-center justify-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {regenerating ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>{content.trim() ? "重生成" : "生成"}</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeSourceUrl}
+                      disabled={!trimmedSourceUrl}
+                      onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                      className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
+                    />
+                    <span>於帖文最後附上連結</span>
+                  </label>
+                  {regenerating && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      正在讀取網頁並生成...
+                    </span>
+                  )}
+                  {!regenerating && fetchedPageTitle && (
+                    <span className="min-w-0 max-w-full truncate text-[11px] text-slate-500">
+                      已讀取：{fetchedPageTitle}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {isFeedMode && draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
                 {draft.source_url && (
@@ -508,13 +662,19 @@ export function PostEditorModal({
               </div>
             </div>
 
-            {/* Extra instruction bar for Gemini regeneration */}
-            {draft?.feed_item_id && (
+            {/* Extra instruction bar for Gemini generation / regeneration */}
+            {(isFeedMode || /^https?:\/\//i.test(trimmedSourceUrl)) && (
               <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
                 <input
                   type="text"
                   value={customInstruction}
                   onChange={(e) => setCustomInstruction(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !regenerating) {
+                      e.preventDefault();
+                      void handleRegenerate();
+                    }
+                  }}
                   placeholder="額外指令"
                   className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
                 />
@@ -555,8 +715,12 @@ export function PostEditorModal({
                 rows={7}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder="輸入或由 Gemini 生成 Threads 帖文內容（亦可直接貼上截圖）..."
-                className={`w-full rounded-xl border px-3.5 py-2.5 text-sm leading-relaxed focus:outline-none ${
+                placeholder={
+                  isFeedMode
+                    ? "輸入或由 Gemini 生成 Threads 帖文內容（亦可直接貼上截圖）..."
+                    : "貼上上方連結將自動生成帖文，或直接手動撰寫內容（亦可貼上截圖）..."
+                }
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
                   isOverLimit
                     ? "border-rose-400 focus:border-rose-600"
                     : "border-slate-300 focus:border-slate-900"
@@ -564,66 +728,68 @@ export function PostEditorModal({
               />
             </div>
 
-            {/* Customizable Post URL & Append Toggle */}
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
+            {/* Customizable Post URL & Append Toggle (Feed Mode only; Manual Mode uses top URL bar) */}
+            {isFeedMode && (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={includeSourceUrl}
+                      disabled={!trimmedSourceUrl}
+                      onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                      className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
+                    />
+                    <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                    <span className="font-medium">於帖文最後附上連結</span>
+                  </label>
+                  {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                    <a
+                      href={trimmedSourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="開啟連結"
+                      aria-label="開啟連結"
+                      className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
+                <div className="relative flex items-center">
                   <input
-                    type="checkbox"
-                    checked={includeSourceUrl}
-                    disabled={!trimmedSourceUrl}
-                    onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                    className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
-                  />
-                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                  <span className="font-medium">於帖文最後附上連結</span>
-                </label>
-                {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                  <a
-                    href={trimmedSourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="開啟連結"
-                    aria-label="開啟連結"
-                    className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                )}
-              </div>
-              <div className="relative flex items-center">
-                <input
-                  type="url"
-                  value={sourceUrl}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setSourceUrl(nextVal);
-                    const trimmed = nextVal.trim();
-                    if (!trimmed) {
-                      setIncludeSourceUrl(false);
-                    } else if (/^https?:\/\//i.test(trimmed)) {
-                      setIncludeSourceUrl(true);
-                    }
-                  }}
-                  placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
-                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                />
-                {sourceUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSourceUrl("");
-                      setIncludeSourceUrl(false);
+                    type="url"
+                    value={sourceUrl}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setSourceUrl(nextVal);
+                      const trimmed = nextVal.trim();
+                      if (!trimmed) {
+                        setIncludeSourceUrl(false);
+                      } else if (/^https?:\/\//i.test(trimmed)) {
+                        setIncludeSourceUrl(true);
+                      }
                     }}
-                    title="清除網址"
-                    aria-label="清除網址"
-                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                    placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
+                    className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                  />
+                  {sourceUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSourceUrl("");
+                        setIncludeSourceUrl(false);
+                      }}
+                      title="清除網址"
+                      aria-label="清除網址"
+                      className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Topic Tag & Media Type */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
