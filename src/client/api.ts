@@ -145,7 +145,9 @@ export const api = {
       }
     ),
   generatePostFromUrl: (payload: {
-    url: string;
+    url?: string;
+    useUrl?: boolean;
+    sourceText?: string;
     channelId?: string | null;
     tone?: PostTone;
     emojiLevel?: EmojiLevel;
@@ -164,7 +166,7 @@ export const api = {
         title: string;
         siteName: string;
         imageUrl: string | null;
-      };
+      } | null;
     }>("/api/posts/generate-from-url", {
       method: "POST",
       body: JSON.stringify(payload),

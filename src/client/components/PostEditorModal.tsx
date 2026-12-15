@@ -85,6 +85,8 @@ export function PostEditorModal({
   const [uploadingCount, setUploadingCount] = useState(0);
   const [dragActive, setDragActive] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [generateFromUrlMode, setGenerateFromUrlMode] = useState(true);
+  const [manualSourceText, setManualSourceText] = useState("");
   const [fetchedPageTitle, setFetchedPageTitle] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
 
@@ -355,14 +357,22 @@ export function PostEditorModal({
     }
   }
 
-  async function handleGenerateFromUrl(overrideUrl?: string) {
+  async function handleGenerateManual(overrideUrl?: string) {
+    const useUrl = overrideUrl !== undefined ? true : generateFromUrlMode;
     const targetUrl = (overrideUrl ?? sourceUrl).trim();
-    if (!/^https?:\/\//i.test(targetUrl)) {
-      notify("error", "請先貼上有效的公開網頁連結（https://...）");
+
+    if (useUrl) {
+      if (!/^https?:\/\//i.test(targetUrl)) {
+        notify("error", "請先貼上有效的公開網頁連結（https://...）");
+        return;
+      }
+    } else if (!manualSourceText.trim()) {
+      notify("error", "請先輸入資訊詳情內容");
       return;
     }
 
-    const willIncludeUrl = overrideUrl !== undefined ? true : includeSourceUrl;
+    const willIncludeUrl =
+      overrideUrl !== undefined ? true : includeSourceUrl && Boolean(targetUrl);
     if (overrideUrl !== undefined) {
       setIncludeSourceUrl(true);
     }
@@ -370,7 +380,9 @@ export function PostEditorModal({
     setRegenerating(true);
     try {
       const res = await api.generatePostFromUrl({
-        url: targetUrl,
+        url: targetUrl || undefined,
+        useUrl,
+        sourceText: useUrl ? undefined : manualSourceText.trim(),
         channelId: channelId || null,
         tone,
         emojiLevel,
@@ -378,10 +390,22 @@ export function PostEditorModal({
         customInstruction: customInstruction.trim() || undefined,
       });
       setContent(res.content);
-      setFetchedPageTitle(res.page.title || null);
-      notify("success", `已讀取連結並以 ${res.model} 生成帖文`);
+      setFetchedPageTitle(res.page?.title ?? null);
+      notify(
+        "success",
+        useUrl
+          ? `已讀取連結並以 ${res.model} 生成帖文`
+          : `已依資訊詳情以 ${res.model} 生成帖文`
+      );
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "讀取連結並生成帖文失敗");
+      notify(
+        "error",
+        err instanceof Error
+          ? err.message
+          : useUrl
+            ? "讀取連結並生成帖文失敗"
+            : "Gemini 生成帖文失敗"
+      );
     } finally {
       setRegenerating(false);
     }
@@ -389,7 +413,7 @@ export function PostEditorModal({
 
   async function handleRegenerate() {
     if (!draft?.feed_item_id) {
-      await handleGenerateFromUrl();
+      await handleGenerateManual();
       return;
     }
     setRegenerating(true);
@@ -482,13 +506,18 @@ export function PostEditorModal({
         <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-3.5 sm:p-5 lg:grid-cols-12">
           {/* Left: Editor */}
           <div className="min-w-0 space-y-3.5 lg:col-span-7">
-            {/* Manual Mode: Paste URL -> Auto-read page content & generate post via Gemini */}
+            {/* Manual Mode: Toggle between URL auto-fetch vs manual details text for Gemini generation */}
             {!isFeedMode && (
-              <div className="space-y-2 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950">
-                    <Link2 className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                    貼上連結以 Gemini 生成帖文
+              <div className="space-y-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-indigo-950 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={generateFromUrlMode}
+                      onChange={(e) => setGenerateFromUrlMode(e.target.checked)}
+                      className="rounded border-indigo-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                    <span>以網頁生成</span>
                   </label>
                   {/^https?:\/\//i.test(trimmedSourceUrl) && (
                     <a
@@ -504,11 +533,12 @@ export function PostEditorModal({
                   )}
                 </div>
 
+                {/* URL Input (auto-generates on paste when 以網頁生成 is ON; optional link attachment when OFF) */}
                 <div className="flex items-center gap-2">
                   <div className="relative flex min-w-0 flex-1 items-center">
                     <input
                       type="url"
-                      autoFocus
+                      autoFocus={generateFromUrlMode}
                       value={sourceUrl}
                       onChange={(e) => {
                         const nextVal = e.target.value;
@@ -522,21 +552,31 @@ export function PostEditorModal({
                         }
                       }}
                       onPaste={(e) => {
+                        if (!generateFromUrlMode) return;
                         const pasted = e.clipboardData.getData("text").trim();
                         if (/^https?:\/\/\S+$/i.test(pasted)) {
                           e.preventDefault();
                           setSourceUrl(pasted);
                           setIncludeSourceUrl(true);
-                          void handleGenerateFromUrl(pasted);
+                          void handleGenerateManual(pasted);
                         }
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter" && !regenerating && /^https?:\/\//i.test(trimmedSourceUrl)) {
+                        if (
+                          generateFromUrlMode &&
+                          e.key === "Enter" &&
+                          !regenerating &&
+                          /^https?:\/\//i.test(trimmedSourceUrl)
+                        ) {
                           e.preventDefault();
-                          void handleGenerateFromUrl();
+                          void handleGenerateManual();
                         }
                       }}
-                      placeholder="貼上網頁連結（https://...）自動讀取並生成"
+                      placeholder={
+                        generateFromUrlMode
+                          ? "貼上網頁連結（https://...）自動讀取並生成"
+                          : "選填：貼上連結以附於文末（不會爬取網頁）"
+                      }
                       className="w-full rounded-lg border border-indigo-200 bg-white pl-3 pr-8 py-2 sm:py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                     />
                     {sourceUrl && (
@@ -556,21 +596,65 @@ export function PostEditorModal({
                     )}
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={regenerating || !/^https?:\/\//i.test(trimmedSourceUrl)}
-                    onClick={() => void handleGenerateFromUrl()}
-                    title={content.trim() ? "重新讀取連結並生成" : "讀取連結並以 Gemini 生成"}
-                    aria-label={content.trim() ? "重新讀取連結並生成" : "讀取連結並以 Gemini 生成"}
-                    className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    {regenerating ? (
-                      <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                    )}
-                  </button>
+                  {generateFromUrlMode && (
+                    <button
+                      type="button"
+                      disabled={regenerating || !/^https?:\/\//i.test(trimmedSourceUrl)}
+                      onClick={() => void handleGenerateManual()}
+                      title={content.trim() ? "重新讀取連結並生成" : "讀取連結並以 Gemini 生成"}
+                      aria-label={content.trim() ? "重新讀取連結並生成" : "讀取連結並以 Gemini 生成"}
+                      className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {regenerating ? (
+                        <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      )}
+                    </button>
+                  )}
                 </div>
+
+                {/* Manual Details Textarea when 以網頁生成 is OFF */}
+                {!generateFromUrlMode && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[11px] font-medium text-indigo-950">資訊詳情</label>
+                      {manualSourceText && (
+                        <button
+                          type="button"
+                          onClick={() => setManualSourceText("")}
+                          className="text-[11px] text-slate-400 hover:text-slate-700"
+                        >
+                          清除
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <textarea
+                        rows={4}
+                        autoFocus
+                        value={manualSourceText}
+                        onChange={(e) => setManualSourceText(e.target.value)}
+                        placeholder="輸入或貼上新聞、活動、優惠詳情文字，點擊右側按鈕由 Gemini 生成帖文..."
+                        className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-base sm:text-xs leading-relaxed text-slate-800 focus:border-indigo-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={regenerating || !manualSourceText.trim()}
+                        onClick={() => void handleGenerateManual()}
+                        title={content.trim() ? "依詳情重新生成" : "依資訊詳情以 Gemini 生成"}
+                        aria-label={content.trim() ? "依詳情重新生成" : "依資訊詳情以 Gemini 生成"}
+                        className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        {regenerating ? (
+                          <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                   <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
@@ -586,10 +670,10 @@ export function PostEditorModal({
                   {regenerating && (
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700">
                       <Loader2 className="h-3 w-3 animate-spin" />
-                      正在讀取網頁並生成...
+                      {generateFromUrlMode ? "正在讀取網頁並生成..." : "正在依詳情生成..."}
                     </span>
                   )}
-                  {!regenerating && fetchedPageTitle && (
+                  {!regenerating && generateFromUrlMode && fetchedPageTitle && (
                     <span className="min-w-0 max-w-full truncate text-[11px] text-slate-500">
                       已讀取：{fetchedPageTitle}
                     </span>
@@ -662,7 +746,10 @@ export function PostEditorModal({
             </div>
 
             {/* Extra instruction bar for Gemini generation / regeneration */}
-            {(isFeedMode || /^https?:\/\//i.test(trimmedSourceUrl)) && (
+            {(isFeedMode ||
+              (generateFromUrlMode
+                ? /^https?:\/\//i.test(trimmedSourceUrl)
+                : Boolean(manualSourceText.trim()))) && (
               <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
                 <input
                   type="text"

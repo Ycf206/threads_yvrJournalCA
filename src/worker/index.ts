@@ -1112,10 +1112,13 @@ app.post("/api/media/delete", async (c) => {
   }
 });
 
-// Generate a Threads post by reading a pasted public URL via Gemini (Manual New Post flow)
+// Generate a Threads post in Manual New Post flow:
+// either by reading a public URL (useUrl=true) OR directly from user-pasted details text (useUrl=false)
 app.post("/api/posts/generate-from-url", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     url?: string;
+    useUrl?: boolean;
+    sourceText?: string;
     channelId?: string | null;
     tone?: PostTone;
     emojiLevel?: EmojiLevel;
@@ -1123,9 +1126,16 @@ app.post("/api/posts/generate-from-url", async (c) => {
     customInstruction?: string;
   };
 
+  const useUrl = body.useUrl !== false;
   const rawUrl = body.url?.trim() ?? "";
-  if (!rawUrl || !isSafePublicPreviewUrl(rawUrl)) {
-    return c.json({ error: "請輸入有效的公開網頁連結（https://...）" }, 400);
+  const rawSourceText = body.sourceText?.trim() ?? "";
+
+  if (useUrl) {
+    if (!rawUrl || !isSafePublicPreviewUrl(rawUrl)) {
+      return c.json({ error: "請輸入有效的公開網頁連結（https://...）" }, 400);
+    }
+  } else if (!rawSourceText) {
+    return c.json({ error: "請輸入資訊詳情內容再由 Gemini 生成" }, 400);
   }
 
   const channel = body.channelId
@@ -1135,36 +1145,88 @@ app.post("/api/posts/generate-from-url", async (c) => {
     : null;
 
   try {
-    const page = await fetchPageContentForGemini(rawUrl);
     const nowIso = new Date().toISOString();
-    const syntheticItem: FeedItem = {
-      id: `url_${crypto.randomUUID()}`,
-      source_id: "manual_url",
-      source_name: page.siteName || page.domain,
-      channel_id: channel?.id ?? null,
-      external_id: null,
-      dedupe_hash: "",
-      title_fingerprint: "",
-      title: page.title,
-      summary: page.bodyText,
-      url: page.url,
-      affiliate_url: null,
-      image_url: page.imageUrl,
-      author: null,
-      price_text: null,
-      metadata_json: "{}",
-      published_at: page.publishedAt,
-      fetched_at: nowIso,
-      status: "new",
-      is_deleted: 0,
-    };
+    let syntheticItem: FeedItem;
+    let pageInfo: {
+      url: string;
+      title: string;
+      siteName: string;
+      imageUrl: string | null;
+    } | null = null;
+
+    if (useUrl) {
+      const page = await fetchPageContentForGemini(rawUrl);
+      pageInfo = {
+        url: page.url,
+        title: page.title,
+        siteName: page.siteName,
+        imageUrl: page.imageUrl,
+      };
+      syntheticItem = {
+        id: `url_${crypto.randomUUID()}`,
+        source_id: "manual_url",
+        source_name: page.siteName || page.domain,
+        channel_id: channel?.id ?? null,
+        external_id: null,
+        dedupe_hash: "",
+        title_fingerprint: "",
+        title: page.title,
+        summary: page.bodyText,
+        url: page.url,
+        affiliate_url: null,
+        image_url: page.imageUrl,
+        author: null,
+        price_text: null,
+        metadata_json: "{}",
+        published_at: page.publishedAt,
+        fetched_at: nowIso,
+        status: "new",
+        is_deleted: 0,
+      };
+    } else {
+      const firstLine =
+        rawSourceText
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .find(Boolean)
+          ?.slice(0, 160) ?? "手動輸入資訊";
+      let domainLabel = "手動輸入資訊";
+      if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+        try {
+          domainLabel = new URL(rawUrl).hostname.replace(/^www\./i, "");
+        } catch {
+          domainLabel = "手動輸入資訊";
+        }
+      }
+      syntheticItem = {
+        id: `manual_${crypto.randomUUID()}`,
+        source_id: "manual_text",
+        source_name: domainLabel,
+        channel_id: channel?.id ?? null,
+        external_id: null,
+        dedupe_hash: "",
+        title_fingerprint: "",
+        title: firstLine,
+        summary: rawSourceText.slice(0, 4000),
+        url: rawUrl,
+        affiliate_url: null,
+        image_url: null,
+        author: null,
+        price_text: null,
+        metadata_json: "{}",
+        published_at: null,
+        fetched_at: nowIso,
+        status: "new",
+        is_deleted: 0,
+      };
+    }
 
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
       item: syntheticItem,
       channel,
       tone: body.tone,
       emojiLevel: body.emojiLevel,
-      includeSourceUrl: body.includeSourceUrl ?? true,
+      includeSourceUrl: body.includeSourceUrl ?? Boolean(rawUrl),
       customInstruction: body.customInstruction,
     });
 
@@ -1175,12 +1237,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
       tone: generated.tone,
       emojiLevel: generated.emojiLevel,
       pastPostsUsed: generated.pastPostsUsed,
-      page: {
-        url: page.url,
-        title: page.title,
-        siteName: page.siteName,
-        imageUrl: page.imageUrl,
-      },
+      page: pageInfo,
     });
   } catch (err) {
     return c.json(
