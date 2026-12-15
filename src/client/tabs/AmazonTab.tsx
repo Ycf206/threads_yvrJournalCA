@@ -72,6 +72,7 @@ export function AmazonTab({
   const lastSavedStyleRef = useRef(initialStyleReference);
 
   const [paidLink, setPaidLink] = useState("");
+  const [productTitle, setProductTitle] = useState("");
   const [productInfo, setProductInfo] = useState("");
   const [customInstruction, setCustomInstruction] = useState("");
   const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(defaultEmoji);
@@ -407,6 +408,7 @@ export function AmazonTab({
   function handleResetForm() {
     cleanupTempUploadKeys(images.map((img) => img.r2Key));
     setPaidLink("");
+    setProductTitle("");
     setProductInfo("");
     setCustomInstruction("");
     setContent("");
@@ -419,8 +421,8 @@ export function AmazonTab({
   }
 
   async function handleGenerate() {
-    if (!productInfo.trim()) {
-      notify("error", "請先輸入 Amazon 產品內容");
+    if (!productTitle.trim() && !productInfo.trim()) {
+      notify("error", "請先輸入 Amazon 產品標題或產品內容");
       return;
     }
 
@@ -428,6 +430,7 @@ export function AmazonTab({
     try {
       const res = await api.generateAmazonPost({
         styleReference,
+        productTitle: productTitle.trim(),
         productInfo: productInfo.trim(),
         paidLink: cleanPaidLink,
         channelId: channelId || null,
@@ -479,6 +482,7 @@ export function AmazonTab({
 
       // Reset product/post inputs after publish while preserving saved style reference
       setPaidLink("");
+      setProductTitle("");
       setProductInfo("");
       setCustomInstruction("");
       setContent("");
@@ -594,6 +598,33 @@ export function AmazonTab({
             </div>
           </div>
 
+          {/* Product Title */}
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-700">產品標題</label>
+            </div>
+            <div className="relative flex items-center">
+              <input
+                type="text"
+                value={productTitle}
+                onChange={(e) => setProductTitle(e.target.value)}
+                placeholder="貼上或輸入 Amazon 商品標題..."
+                className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-9 py-2.5 sm:py-2 text-base sm:text-sm text-slate-800 focus:border-slate-900 focus:outline-none"
+              />
+              {productTitle && (
+                <button
+                  type="button"
+                  onClick={() => setProductTitle("")}
+                  title="清除產品標題"
+                  aria-label="清除產品標題"
+                  className="absolute right-1.5 inline-flex h-7 w-7 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Product Info */}
           <div>
             <div className="mb-1 flex items-center justify-between gap-2">
@@ -612,7 +643,7 @@ export function AmazonTab({
               rows={5}
               value={productInfo}
               onChange={(e) => setProductInfo(e.target.value)}
-              placeholder="貼上 Amazon 商品標題、現價／原價折扣、特色重點或優惠碼..."
+              placeholder="貼上現價／原價折扣、特色重點、規格或優惠碼..."
               className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
             />
           </div>
@@ -624,7 +655,7 @@ export function AmazonTab({
               value={customInstruction}
               onChange={(e) => setCustomInstruction(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !generating && productInfo.trim()) {
+                if (e.key === "Enter" && !generating && (productTitle.trim() || productInfo.trim())) {
                   e.preventDefault();
                   void handleGenerate();
                 }
@@ -634,7 +665,7 @@ export function AmazonTab({
             />
             <button
               type="button"
-              disabled={generating || !productInfo.trim()}
+              disabled={generating || (!productTitle.trim() && !productInfo.trim())}
               onClick={() => void handleGenerate()}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2.5 sm:py-2 text-sm sm:text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 shrink-0"
             >

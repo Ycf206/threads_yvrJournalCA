@@ -232,6 +232,7 @@ export const api = {
     }),
   generateAmazonPost: (payload: {
     styleReference: string;
+    productTitle?: string;
     productInfo: string;
     paidLink: string;
     channelId?: string | null;

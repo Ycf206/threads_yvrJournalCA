@@ -1115,6 +1115,7 @@ app.post("/api/media/delete", async (c) => {
 app.post("/api/amazon/generate", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     styleReference?: string;
+    productTitle?: string;
     productInfo?: string;
     paidLink?: string;
     channelId?: string | null;
@@ -1122,9 +1123,10 @@ app.post("/api/amazon/generate", async (c) => {
     customInstruction?: string;
   };
 
+  const productTitle = body.productTitle?.trim() ?? "";
   const productInfo = body.productInfo?.trim() ?? "";
-  if (!productInfo) {
-    return c.json({ error: "請輸入 Amazon 產品內容或優惠資訊" }, 400);
+  if (!productTitle && !productInfo) {
+    return c.json({ error: "請輸入 Amazon 產品標題或產品內容" }, 400);
   }
 
   const styleReference = (body.styleReference ?? "").slice(0, 4000);
@@ -1142,6 +1144,7 @@ app.post("/api/amazon/generate", async (c) => {
   try {
     const generated = await generateAmazonPostWithGemini(c.env.DB, c.env, {
       styleReference,
+      productTitle,
       productInfo,
       paidLink,
       channel,

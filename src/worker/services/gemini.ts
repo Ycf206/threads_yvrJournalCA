@@ -433,6 +433,7 @@ export async function generateAmazonPostWithGemini(
   env: WorkerEnv,
   params: {
     styleReference: string;
+    productTitle?: string;
     productInfo: string;
     paidLink: string;
     channel: Channel | null;
@@ -466,8 +467,11 @@ export async function generateAmazonPostWithGemini(
     writingRules: settings.gemini_writing_rules,
   });
 
+  const cleanTitle = params.productTitle?.trim() ?? "";
+  const cleanInfo = params.productInfo.trim();
   const userPromptParts = [
-    `【Amazon 產品內容與優惠資訊】：\n${params.productInfo.trim()}`,
+    cleanTitle ? `【Amazon 產品標題】：${cleanTitle}` : "",
+    cleanInfo ? `【Amazon 產品內容與優惠資訊】：\n${cleanInfo}` : "",
     cleanPaidLink ? `【商品連結（僅供參考上下文，請勿寫入正文）】：${cleanPaidLink}` : "",
     params.customInstruction?.trim()
       ? `【本次額外指示】：${params.customInstruction.trim()}`
