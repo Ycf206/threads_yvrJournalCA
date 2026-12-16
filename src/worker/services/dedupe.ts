@@ -72,9 +72,13 @@ export async function computeDedupeKeys(
   titleFingerprint: string;
 }> {
   const canonicalUrl = normalizeCanonicalUrl(url);
+  // Normalize protocol (http -> https) and leading www. for the hash so minor URL variants dedupe cleanly
+  const normalizedForHash = canonicalUrl
+    .replace(/^http:\/\//i, "https://")
+    .replace(/^https:\/\/www\./i, "https://");
   const hashSource = externalId && externalId.startsWith("amazon:")
     ? externalId.toLowerCase()
-    : canonicalUrl;
+    : normalizedForHash;
 
   const cleanTitle = title
     .normalize("NFKC")
@@ -84,7 +88,7 @@ export async function computeDedupeKeys(
 
   const [dedupeHash, titleFingerprint] = await Promise.all([
     sha256Hex(hashSource),
-    sha256Hex(cleanTitle || canonicalUrl),
+    sha256Hex(cleanTitle || normalizedForHash),
   ]);
 
   return { canonicalUrl, dedupeHash, titleFingerprint };

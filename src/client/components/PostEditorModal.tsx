@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Globe,
   Image as ImageIcon,
+  ImagePlus,
   Link2,
   Loader2,
   Plus,
@@ -64,7 +65,9 @@ export function PostEditorModal({
   const [content, setContent] = useState(draft?.content ?? "");
   const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
   const [tone, setTone] = useState<PostTone>(draft?.tone ?? defaultTone);
-  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(draft?.emoji_level ?? defaultEmoji);
+  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
+    (draft?.emoji_level ?? defaultEmoji) === "none" ? "none" : "light"
+  );
   const [topicTag, setTopicTag] = useState(draft?.topic_tag || DEFAULT_TOPIC_TAG);
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(draft?.media_type ?? "TEXT");
@@ -83,6 +86,8 @@ export function PostEditorModal({
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
   const [uploadingCount, setUploadingCount] = useState(0);
+  const [geminiRefImages, setGeminiRefImages] = useState<ComposerImageItem[]>([]);
+  const [uploadingRefCount, setUploadingRefCount] = useState(0);
   const [dragActive, setDragActive] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [generateFromUrlMode, setGenerateFromUrlMode] = useState(true);
@@ -92,6 +97,8 @@ export function PostEditorModal({
 
   const isFeedMode = Boolean(draft?.feed_item_id);
   const uploadingImage = uploadingCount > 0;
+  const uploadingRefImage = uploadingRefCount > 0;
+  const MAX_GEMINI_REF_IMAGES = 4;
 
   const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
   const [linkPreviewState, setLinkPreviewState] = useState<{
@@ -103,6 +110,7 @@ export function PostEditorModal({
   const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const refFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
 
   const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
@@ -215,9 +223,71 @@ export function PostEditorModal({
   }
 
   function handleCloseModal() {
-    // Delete all abandoned temporary R2 images if user closes modal without publishing
-    cleanupTempUploadKeys(images.map((img) => img.r2Key));
+    // Delete all abandoned temporary R2 images (both post attachments & Gemini reference images)
+    cleanupTempUploadKeys([
+      ...images.map((img) => img.r2Key),
+      ...geminiRefImages.map((img) => img.r2Key),
+    ]);
     onClose();
+  }
+
+  async function handleRefImageFilesSelected(fileList: FileList | File[] | null | undefined) {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
+    if (files.length === 0) {
+      notify("error", "請選擇圖片檔案（JPG、PNG、WebP 等）");
+      return;
+    }
+    if (!r2UploadsConfigured) {
+      notify("error", "尚未偵測到 R2_PUBLIC_BASE_URL，無法上傳參考圖片");
+      return;
+    }
+
+    const remainingSlots = MAX_GEMINI_REF_IMAGES - geminiRefImages.length;
+    if (remainingSlots <= 0) {
+      notify("error", `每次生成最多可附帶 ${MAX_GEMINI_REF_IMAGES} 張 Gemini 參考圖`);
+      return;
+    }
+
+    const toUpload = files.slice(0, remainingSlots);
+    setUploadingRefCount((c) => c + toUpload.length);
+    const added: ComposerImageItem[] = [];
+
+    try {
+      for (const file of toUpload) {
+        try {
+          const { blob, filename } = await prepareImageForThreads(file);
+          const uploaded = await api.uploadImage(blob, filename);
+          added.push({
+            id: crypto.randomUUID(),
+            url: uploaded.url,
+            r2Key: uploaded.key,
+            sizeKb: Math.max(1, Math.round(uploaded.sizeBytes / 1024)),
+          });
+        } catch (err) {
+          notify("error", err instanceof Error ? err.message : "參考圖片上傳失敗");
+        } finally {
+          setUploadingRefCount((c) => Math.max(0, c - 1));
+        }
+      }
+
+      if (added.length > 0) {
+        setGeminiRefImages((prev) => [...prev, ...added].slice(0, MAX_GEMINI_REF_IMAGES));
+        notify("success", `已加入 ${added.length} 張參考圖給 Gemini（生成後將自動自 R2 刪除）`);
+      }
+    } finally {
+      if (refFileInputRef.current) {
+        refFileInputRef.current.value = "";
+      }
+    }
+  }
+
+  function handleRemoveRefImage(id: string) {
+    const target = geminiRefImages.find((img) => img.id === id);
+    if (target?.r2Key) {
+      cleanupTempUploadKeys([target.r2Key]);
+    }
+    setGeminiRefImages((prev) => prev.filter((img) => img.id !== id));
   }
 
   async function handleImageFilesSelected(fileList: FileList | File[] | null | undefined) {
@@ -360,14 +430,17 @@ export function PostEditorModal({
   async function handleGenerateManual() {
     const useUrl = generateFromUrlMode;
     const targetUrl = sourceUrl.trim();
+    const refKeys = geminiRefImages
+      .map((img) => img.r2Key)
+      .filter((k): k is string => Boolean(k));
 
     if (useUrl) {
       if (!/^https?:\/\//i.test(targetUrl)) {
         notify("error", "請先貼上有效的公開網頁連結（https://...）");
         return;
       }
-    } else if (!manualSourceText.trim()) {
-      notify("error", "請先輸入資訊詳情內容");
+    } else if (!manualSourceText.trim() && refKeys.length === 0) {
+      notify("error", "請先輸入資訊詳情內容或加入參考圖片");
       return;
     }
 
@@ -382,14 +455,22 @@ export function PostEditorModal({
         emojiLevel,
         includeSourceUrl: includeSourceUrl && Boolean(targetUrl),
         customInstruction: customInstruction.trim() || undefined,
+        referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
       setContent(res.content);
       setFetchedPageTitle(res.page?.title ?? null);
+      if (refKeys.length > 0) {
+        setGeminiRefImages([]);
+      }
+      const refSuffix =
+        (res.cleanedReferenceImages ?? 0) > 0
+          ? `（已清除 ${res.cleanedReferenceImages} 張 R2 參考圖）`
+          : "";
       notify(
         "success",
         useUrl
-          ? `已讀取連結並以 ${res.model} 生成帖文`
-          : `已依資訊詳情以 ${res.model} 生成帖文`
+          ? `已讀取連結並以 ${res.model} 生成帖文${refSuffix}`
+          : `已以 ${res.model} 生成帖文${refSuffix}`
       );
     } catch (err) {
       const errMsg =
@@ -420,6 +501,9 @@ export function PostEditorModal({
       await handleGenerateManual();
       return;
     }
+    const refKeys = geminiRefImages
+      .map((img) => img.r2Key)
+      .filter((k): k is string => Boolean(k));
     setRegenerating(true);
     try {
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
@@ -428,9 +512,17 @@ export function PostEditorModal({
         emojiLevel,
         includeSourceUrl,
         customInstruction: customInstruction.trim() || undefined,
+        referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
       setContent(res.draft.content);
-      notify("success", "已以 Gemini 重新生成");
+      if (refKeys.length > 0) {
+        setGeminiRefImages([]);
+      }
+      const refSuffix =
+        (res.cleanedReferenceImages ?? 0) > 0
+          ? `（已清除 ${res.cleanedReferenceImages} 張 R2 參考圖）`
+          : "";
+      notify("success", `已以 Gemini 重新生成${refSuffix}`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
     } finally {
@@ -467,6 +559,10 @@ export function PostEditorModal({
       // If user uploaded temp R2 images but switched back to TEXT before publishing, clean them up
       if (finalMediaType !== "IMAGE") {
         cleanupTempUploadKeys(images.map((img) => img.r2Key));
+      }
+      if (geminiRefImages.length > 0) {
+        cleanupTempUploadKeys(geminiRefImages.map((img) => img.r2Key));
+        setGeminiRefImages([]);
       }
       setImages([]);
       notify(
@@ -704,13 +800,13 @@ export function PostEditorModal({
               </div>
             </div>
 
-            {/* Unified single Gemini Generate / Regenerate action bar */}
+            {/* Unified single Gemini Generate / Regenerate action bar + Gemini reference images */}
             {(() => {
               const canRunGemini = isFeedMode
                 ? true
                 : generateFromUrlMode
                   ? /^https?:\/\//i.test(trimmedSourceUrl)
-                  : Boolean(manualSourceText.trim());
+                  : Boolean(manualSourceText.trim()) || geminiRefImages.length > 0;
               const generateTooltip = isFeedMode
                 ? "重新生成"
                 : generateFromUrlMode
@@ -718,37 +814,118 @@ export function PostEditorModal({
                     ? "重新讀取網頁並生成"
                     : "讀取網頁並以 Gemini 生成"
                   : content.trim()
-                    ? "依詳情重新生成"
-                    : "依資訊詳情以 Gemini 生成";
+                    ? "依詳情／參考圖重新生成"
+                    : "依資訊詳情／參考圖以 Gemini 生成";
               return (
-                <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
+                <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
                   <input
-                    type="text"
-                    value={customInstruction}
-                    onChange={(e) => setCustomInstruction(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !regenerating && canRunGemini) {
-                        e.preventDefault();
-                        void handleRegenerate();
-                      }
-                    }}
-                    placeholder="額外指令"
-                    className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 sm:py-1.5 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
+                    ref={refFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => void handleRefImageFilesSelected(e.target.files)}
                   />
-                  <button
-                    type="button"
-                    disabled={regenerating || !canRunGemini}
-                    onClick={() => void handleRegenerate()}
-                    title={generateTooltip}
-                    aria-label={generateTooltip}
-                    className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
-                  >
-                    {regenerating ? (
-                      <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
-                    ) : (
-                      <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                    )}
-                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={customInstruction}
+                      onChange={(e) => setCustomInstruction(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === "Enter" &&
+                          !regenerating &&
+                          !uploadingRefImage &&
+                          canRunGemini
+                        ) {
+                          e.preventDefault();
+                          void handleRegenerate();
+                        }
+                      }}
+                      placeholder="額外指令"
+                      className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 sm:py-1.5 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        uploadingRefImage ||
+                        regenerating ||
+                        !r2UploadsConfigured ||
+                        geminiRefImages.length >= MAX_GEMINI_REF_IMAGES
+                      }
+                      onClick={() => refFileInputRef.current?.click()}
+                      title={
+                        r2UploadsConfigured
+                          ? `加入參考圖片給 Gemini（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES}，生成後自動自 R2 刪除）`
+                          : "尚未設定 R2_PUBLIC_BASE_URL，無法上傳參考圖片"
+                      }
+                      aria-label="加入參考圖片給 Gemini"
+                      className="relative inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-white text-indigo-600 hover:bg-indigo-100/70 disabled:opacity-40"
+                    >
+                      {uploadingRefImage ? (
+                        <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
+                      ) : (
+                        <ImagePlus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      )}
+                      {geminiRefImages.length > 0 && (
+                        <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold text-white">
+                          {geminiRefImages.length}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={regenerating || uploadingRefImage || !canRunGemini}
+                      onClick={() => void handleRegenerate()}
+                      title={generateTooltip}
+                      aria-label={generateTooltip}
+                      className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {regenerating ? (
+                        <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      )}
+                    </button>
+                  </div>
+
+                  {(geminiRefImages.length > 0 || uploadingRefImage) && (
+                    <div className="space-y-1.5 border-t border-indigo-100/90 pt-2">
+                      <div className="flex items-center justify-between text-[11px] text-indigo-800/80">
+                        <span>
+                          {uploadingRefImage
+                            ? `上傳參考圖中（尚餘 ${uploadingRefCount} 張）...`
+                            : `Gemini 參考圖（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES} · 生成後自動清除 R2）`}
+                        </span>
+                      </div>
+                      {geminiRefImages.length > 0 && (
+                        <div className="flex gap-2 overflow-x-auto pb-0.5">
+                          {geminiRefImages.map((img, idx) => (
+                            <div
+                              key={img.id}
+                              className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-indigo-200 bg-white"
+                            >
+                              <img
+                                src={img.url}
+                                alt={`參考圖 ${idx + 1}`}
+                                className="h-full w-full object-cover"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveRefImage(img.id)}
+                                title="移除此參考圖"
+                                aria-label={`移除第 ${idx + 1} 張參考圖`}
+                                className="absolute right-0.5 top-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })()}

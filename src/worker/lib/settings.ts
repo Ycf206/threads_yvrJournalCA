@@ -39,7 +39,6 @@ const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
 ];
 
 const VALID_TONES: readonly PostTone[] = ["casual", "serious", "concise", "energetic"];
-const VALID_EMOJIS: readonly EmojiLevel[] = ["none", "light", "moderate", "high"];
 
 function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
   const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
@@ -52,8 +51,10 @@ function parseTone(raw: string | undefined, fallback: PostTone): PostTone {
 }
 
 function parseEmoji(raw: string | undefined, fallback: EmojiLevel): EmojiLevel {
-  const lower = (raw ?? "").toLowerCase() as EmojiLevel;
-  return VALID_EMOJIS.includes(lower) ? lower : fallback;
+  const lower = (raw ?? "").toLowerCase();
+  if (lower === "none") return "none";
+  if (lower === "light" || lower === "moderate" || lower === "high") return "light";
+  return fallback === "none" ? "none" : "light";
 }
 
 function parseWritingRules(rawJson: string | undefined, legacyInstruction: string | undefined): string[] {
@@ -106,7 +107,7 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
       Math.min(100, Number(raw.get("gemini_past_posts_limit") ?? "10") || 10)
     ),
     gemini_default_tone: parseTone(raw.get("gemini_default_tone"), "casual"),
-    gemini_default_emoji: parseEmoji(raw.get("gemini_default_emoji"), "moderate"),
+    gemini_default_emoji: parseEmoji(raw.get("gemini_default_emoji"), "light"),
     gemini_default_max_length: Math.max(
       120,
       Math.min(490, Number(raw.get("gemini_default_max_length") ?? "450") || 450)

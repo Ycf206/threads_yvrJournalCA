@@ -57,7 +57,11 @@ import {
   parsePostInsightsMetrics,
   pruneInsightsCache,
 } from "../services/threads";
-import { THREADS_SYNC_LIMIT_OPTIONS, type Channel } from "../../shared/types";
+import {
+  EMOJI_LEVEL_OPTIONS,
+  THREADS_SYNC_LIMIT_OPTIONS,
+  type Channel,
+} from "../../shared/types";
 
 describe("Free-tier quota estimator", () => {
   it("reports safe status for expanded Vancouver sources with 2 ten-min TransLink APIs", () => {
@@ -117,6 +121,10 @@ describe("URL canonicalization & deduplication", () => {
     const k2 = await computeDedupeKeys(b, "vancouver festival 2026");
     expect(k1.dedupeHash).toBe(k2.dedupeHash);
     expect(k1.titleFingerprint).toBe(k2.titleFingerprint);
+
+    // http vs https and www vs apex URLs share the same dedupeHash
+    const k3 = await computeDedupeKeys("http://www.604now.com/vancouver-festival/", "Different Headline");
+    expect(k3.dedupeHash).toBe(k1.dedupeHash);
   });
 });
 
@@ -142,6 +150,26 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(items[0].title).toBe("Vancouver Cherry Blossom & Food Fest 2026");
     expect(items[0].imageUrl).toBe("https://604now.com/img/blossom-1200.jpg");
     expect(items[0].summary).toContain("Free outdoor festival");
+  });
+
+  it("corrects CTV News Arc XP bogus -0400 suffix on UTC pubDate timestamps", () => {
+    const ctvXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"><channel><item>
+        <title><![CDATA[B.C. nurse suspended for 6 weeks]]></title>
+        <link>https://www.ctvnews.ca/vancouver/article/bc-nurse/</link>
+        <guid>https://www.ctvnews.ca/vancouver/article/bc-nurse/</guid>
+        <pubDate>Wed, 16 Dec 2026 00:28:27 -0400</pubDate>
+      </item></channel></rss>`;
+    const nowMs = Date.parse("2026-12-16T00:49:00Z");
+    const items = parseRssOrAtomXml(
+      ctvXml,
+      "https://www.ctvnews.ca/arc/outboundfeeds/rss/category/vancouver/",
+      10,
+      nowMs
+    );
+    expect(items).toHaveLength(1);
+    // Must be corrected from bogus 04:28:27Z back to real UTC 00:28:27Z (17:28 Vancouver UTC-7)
+    expect(items[0].publishedAt).toBe("2026-12-16T00:28:27.000Z");
   });
 
   it("extracts RedFlagDeals HTML links", () => {
@@ -564,8 +592,9 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(partial.views).toBe(900);
     expect(partial.likes).toBeNull();
 
-    // Sync limit options exclude removed 30
+    // Sync limit options exclude removed 30; Emoji options keep only none & light
     expect(THREADS_SYNC_LIMIT_OPTIONS).toEqual([20, 50, 100]);
+    expect(EMOJI_LEVEL_OPTIONS.map((o) => o.id)).toEqual(["none", "light"]);
   });
 
   it("encrypts and decrypts secrets with AES-GCM and verifies HMAC sessions", async () => {

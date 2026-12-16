@@ -135,9 +135,16 @@ export const api = {
       emojiLevel?: EmojiLevel;
       includeSourceUrl?: boolean;
       customInstruction?: string;
+      referenceImageKeys?: string[];
     }
   ) =>
-    request<{ ok: boolean; draft: PostComposeDraft; model: string; pastPostsUsed: number }>(
+    request<{
+      ok: boolean;
+      draft: PostComposeDraft;
+      model: string;
+      pastPostsUsed: number;
+      cleanedReferenceImages?: number;
+    }>(
       `/api/feed/${encodeURIComponent(id)}/generate`,
       {
         method: "POST",
@@ -153,6 +160,7 @@ export const api = {
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
+    referenceImageKeys?: string[];
   }) =>
     request<{
       ok: boolean;
@@ -161,6 +169,7 @@ export const api = {
       tone: PostTone;
       emojiLevel: EmojiLevel;
       pastPostsUsed: number;
+      cleanedReferenceImages?: number;
       page: {
         url: string;
         title: string;

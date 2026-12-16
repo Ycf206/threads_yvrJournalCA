@@ -274,6 +274,28 @@ function parseDateSafe(raw: string): string | null {
   return Number.isFinite(ts) ? new Date(ts).toISOString() : null;
 }
 
+/**
+ * Detects CTV News Arc XP RSS's known bug where UTC wall-clock timestamps are emitted
+ * with a bogus '-0400' suffix (shifting every article +4 hours into the future).
+ */
+function shouldFixCtvBogusMinus0400(
+  baseUrl: string,
+  rawDates: string[],
+  nowMs: number
+): boolean {
+  if (!/ctvnews\.ca\/arc\/outboundfeeds\/rss/i.test(baseUrl)) return false;
+  const minus0400Dates = rawDates.filter((d) => /\s-0400\s*$/i.test(d));
+  if (minus0400Dates.length === 0) return false;
+  // Trigger if any item lands in the future (> 5 min ahead) OR if we are in winter standard time (Nov-Feb)
+  const hasFutureItem = minus0400Dates.some((d) => {
+    const ts = Date.parse(d);
+    return Number.isFinite(ts) && ts > nowMs + 5 * 60 * 1000;
+  });
+  if (hasFutureItem) return true;
+  const monthUtc = new Date(nowMs).getUTCMonth() + 1;
+  return monthUtc >= 11 || monthUtc <= 2;
+}
+
 function resolveUrl(href: string, baseUrl: string): string | null {
   const trimmed = decodeHtmlEntities(href.trim());
   if (!trimmed) return null;
@@ -316,12 +338,26 @@ function normalizeExternalWebsiteUrl(raw: string): string | null {
 export function parseRssOrAtomXml(
   xml: string,
   baseUrl: string,
-  maxItems = 20
+  maxItems = 20,
+  nowMs: number = Date.now()
 ): CrawledItemCandidate[] {
   const candidates: CrawledItemCandidate[] = [];
   const itemMatches = xml.match(/<item\b[\s\S]*?<\/item>/gi);
   const entryMatches = !itemMatches ? xml.match(/<entry\b[\s\S]*?<\/entry>/gi) : null;
   const blocks = itemMatches ?? entryMatches ?? [];
+
+  const dateTags = [
+    "pubDate",
+    "published",
+    "updated",
+    "dc:date",
+    "a10:updated",
+    "atom:updated",
+  ];
+  const rawDatesForCheck = blocks
+    .slice(0, maxItems)
+    .map((b) => stripHtmlTags(extractTagContent(b, dateTags)));
+  const fixCtvUtcOffset = shouldFixCtvBogusMinus0400(baseUrl, rawDatesForCheck, nowMs);
 
   for (const block of blocks) {
     if (candidates.length >= maxItems) break;
@@ -347,16 +383,11 @@ export function parseRssOrAtomXml(
     const guid = stripHtmlTags(extractTagContent(block, ["guid", "id"])) || null;
     const author =
       stripHtmlTags(extractTagContent(block, ["dc:creator", "author", "creator"])) || null;
-    const publishedAt = parseDateSafe(
-      extractTagContent(block, [
-        "pubDate",
-        "published",
-        "updated",
-        "dc:date",
-        "a10:updated",
-        "atom:updated",
-      ])
-    );
+    let rawDate = stripHtmlTags(extractTagContent(block, dateTags));
+    if (fixCtvUtcOffset && /\s-0400\s*$/i.test(rawDate)) {
+      rawDate = rawDate.replace(/\s-0400\s*$/i, " +0000");
+    }
+    const publishedAt = parseDateSafe(rawDate);
     const imageUrl = extractFirstImageUrl(block, rawSummary);
 
     candidates.push({
@@ -1473,6 +1504,10 @@ export async function crawlSingleSource(
           skippedOutdated++;
           continue;
         }
+        // Prevent misconfigured news RSS timezones from pushing non-event articles into the future
+        if (Number.isFinite(pubMs) && pubMs > now.getTime() + 10 * 60 * 1000) {
+          candidate.publishedAt = nowIso;
+        }
       }
       freshCandidates.push(candidate);
     }
@@ -1486,6 +1521,7 @@ export async function crawlSingleSource(
     }> = [];
     const batchHashes = new Set<string>();
     const batchTitles = new Set<string>();
+    const batchExternalIds = new Set<string>();
 
     for (const candidate of freshCandidates) {
       const keys = await computeDedupeKeys(
@@ -1493,42 +1529,68 @@ export async function crawlSingleSource(
         candidate.title,
         candidate.externalId
       );
-      if (batchHashes.has(keys.dedupeHash) || batchTitles.has(keys.titleFingerprint)) {
+      const extId = candidate.externalId?.trim() || null;
+      if (
+        batchHashes.has(keys.dedupeHash) ||
+        batchTitles.has(keys.titleFingerprint) ||
+        (extId && batchExternalIds.has(extId))
+      ) {
         continue;
       }
       batchHashes.add(keys.dedupeHash);
       batchTitles.add(keys.titleFingerprint);
+      if (extId) batchExternalIds.add(extId);
       prepared.push({ candidate, ...keys });
     }
 
-    // Check existing hashes + title fingerprints in D1 (including soft-deleted tombstones)
+    // Check existing hashes, title fingerprints, AND source external_ids (<guid>) in D1
+    // (including soft-deleted tombstones) in chunks of 25 to stay safely under D1's 100-bind limit
     const existingHashes = new Set<string>();
     const existingTitleFps = new Set<string>();
+    const existingExternalIds = new Set<string>();
 
-    if (prepared.length > 0) {
-      const hashPlaceholders = prepared.map(() => "?").join(",");
-      const titlePlaceholders = prepared.map(() => "?").join(",");
+    for (let i = 0; i < prepared.length; i += 25) {
+      const chunk = prepared.slice(i, i + 25);
+      const hashPlaceholders = chunk.map(() => "?").join(",");
+      const titlePlaceholders = chunk.map(() => "?").join(",");
+      const chunkExtIds = chunk
+        .map((p) => p.candidate.externalId?.trim())
+        .filter((id): id is string => Boolean(id));
+
+      const extSql =
+        chunkExtIds.length > 0
+          ? ` OR (source_id = ? AND external_id IN (${chunkExtIds.map(() => "?").join(",")}))`
+          : "";
+      const bindValues: unknown[] = [
+        ...chunk.map((p) => p.dedupeHash),
+        ...chunk.map((p) => p.titleFingerprint),
+        ...(chunkExtIds.length > 0 ? [source.id, ...chunkExtIds] : []),
+      ];
+
       const { results: existingRows } = await db
         .prepare(
-          `SELECT dedupe_hash, title_fingerprint FROM feed_items
+          `SELECT dedupe_hash, title_fingerprint, external_id FROM feed_items
            WHERE dedupe_hash IN (${hashPlaceholders})
-              OR title_fingerprint IN (${titlePlaceholders})`
+              OR title_fingerprint IN (${titlePlaceholders})${extSql}`
         )
-        .bind(
-          ...prepared.map((p) => p.dedupeHash),
-          ...prepared.map((p) => p.titleFingerprint)
-        )
-        .all<{ dedupe_hash: string; title_fingerprint: string }>();
+        .bind(...bindValues)
+        .all<{ dedupe_hash: string; title_fingerprint: string; external_id: string | null }>();
 
       for (const row of existingRows) {
         existingHashes.add(row.dedupe_hash);
         existingTitleFps.add(row.title_fingerprint);
+        if (row.external_id) existingExternalIds.add(row.external_id.trim());
       }
     }
 
-    const toInsert = prepared.filter(
-      (p) => !existingHashes.has(p.dedupeHash) && !existingTitleFps.has(p.titleFingerprint)
-    );
+    const toInsert = prepared.filter((p) => {
+      const extId = p.candidate.externalId?.trim();
+      return (
+        !existingHashes.has(p.dedupeHash) &&
+        !existingTitleFps.has(p.titleFingerprint) &&
+        !(extId && existingExternalIds.has(extId))
+      );
+    });
 
     // Backfill newly enriched officialWebsite metadata on already-stored event items
     if (config.parser === "destination_vancouver" || config.parser === "six04now_events") {
@@ -1704,7 +1766,7 @@ export async function pruneExpiredFeedItems(
   const todayStr = getVancouverDateString(now);
   const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays, now);
   const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
-  const tombstoneBufferDays = 7;
+  const tombstoneBufferDays = 14;
   const tombstoneCutoffIso = getVancouverRetentionCutoffIso(tombstoneBufferDays, now);
 
   const [regularRes, endedEventsRes, datelessEventsRes, tombRes] = await db.batch([
@@ -1737,9 +1799,22 @@ export async function pruneExpiredFeedItems(
            AND fetched_at < ?`
       )
       .bind(activeCutoffIso),
+    // Retain regular tombstones for 14 days, and NEVER prune deleted event tombstones
+    // until AFTER the event's end date has passed (prevents deleted future/ongoing events from resurrecting!)
     db
-      .prepare(`DELETE FROM feed_items WHERE is_deleted = 1 AND COALESCE(deleted_at, fetched_at) < ?`)
-      .bind(tombstoneCutoffIso),
+      .prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 1
+           AND (
+             (is_event = 0 AND COALESCE(deleted_at, fetched_at) < ?)
+             OR (
+               is_event = 1
+               AND COALESCE(NULLIF(event_end_date, ''), event_start_date, substr(COALESCE(deleted_at, fetched_at), 1, 10)) <= ?
+               AND COALESCE(deleted_at, fetched_at) < ?
+             )
+           )`
+      )
+      .bind(tombstoneCutoffIso, todayStr, tombstoneCutoffIso),
   ]);
 
   return {

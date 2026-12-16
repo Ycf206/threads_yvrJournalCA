@@ -97,16 +97,14 @@ export const POST_TONE_OPTIONS: readonly PostToneOption[] = [
 
 export const EMOJI_LEVEL_LABELS: Record<EmojiLevel, string> = {
   none: "不使用",
-  light: "少量點綴",
-  moderate: "適度使用",
-  high: "豐富活潑",
+  light: "少量",
+  moderate: "少量",
+  high: "少量",
 };
 
 export const EMOJI_LEVEL_OPTIONS: ReadonlyArray<{ id: EmojiLevel; label: string }> = [
   { id: "none", label: "不使用" },
-  { id: "light", label: "少量點綴" },
-  { id: "moderate", label: "適度使用" },
-  { id: "high", label: "豐富活潑" },
+  { id: "light", label: "少量" },
 ];
 
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";

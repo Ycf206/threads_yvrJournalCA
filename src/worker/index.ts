@@ -47,6 +47,7 @@ import {
   generateAmazonPostWithGemini,
   generateThreadsPostWithGemini,
   testGeminiConnection,
+  type GeminiReferenceImage,
 } from "./services/gemini";
 import {
   deleteManagedR2Image,
@@ -54,6 +55,7 @@ import {
   isSafeManagedUploadKey,
   normalizeR2PublicBaseUrl,
   pruneOrphanedR2Uploads,
+  readManagedR2ImageAsBase64,
   uploadTempThreadsImage,
 } from "./services/media";
 import {
@@ -88,6 +90,12 @@ app.onError((err, c) => {
     })
   );
   return c.json({ error: message }, 500);
+});
+
+// Ensure API responses are never cached by browsers or intermediaries (prevents deleted feed items reappearing on reload)
+app.use("/api/*", async (c, next) => {
+  await next();
+  c.header("Cache-Control", "no-store, no-cache, must-revalidate");
 });
 
 // 1. Optional Cloudflare Access JWT verification (defense-in-depth for /api/*)
@@ -678,6 +686,42 @@ app.delete("/api/feed/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+async function loadManagedReferenceImages(
+  env: WorkerEnv,
+  rawKeys?: string[]
+): Promise<{ keys: string[]; images: GeminiReferenceImage[] }> {
+  if (!Array.isArray(rawKeys) || rawKeys.length === 0) {
+    return { keys: [], images: [] };
+  }
+  const safeKeys = [
+    ...new Set(rawKeys.map((k) => String(k ?? "").trim()).filter(isSafeManagedUploadKey)),
+  ].slice(0, 4);
+  if (safeKeys.length === 0) {
+    return { keys: [], images: [] };
+  }
+
+  const loaded = await Promise.all(
+    safeKeys.map((key) => readManagedR2ImageAsBase64(env, key))
+  );
+  const images: GeminiReferenceImage[] = [];
+  for (const item of loaded) {
+    if (item) {
+      images.push({ mimeType: item.mimeType, base64Data: item.base64Data });
+    }
+  }
+  return { keys: safeKeys, images };
+}
+
+async function cleanupManagedReferenceImages(env: WorkerEnv, keys: string[]): Promise<number> {
+  if (keys.length === 0) return 0;
+  const results = await Promise.allSettled(keys.map((key) => deleteManagedR2Image(env, key)));
+  let deleted = 0;
+  for (const r of results) {
+    if (r.status === "fulfilled" && r.value) deleted++;
+  }
+  return deleted;
+}
+
 // One-click Gemini Post Generation (returns transient compose draft without polluting posts DB)
 app.post("/api/feed/:id/generate", async (c) => {
   const id = c.req.param("id");
@@ -687,6 +731,7 @@ app.post("/api/feed/:id/generate", async (c) => {
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
+    referenceImageKeys?: string[];
   };
 
   const item = await c.env.DB.prepare(
@@ -711,6 +756,7 @@ app.post("/api/feed/:id/generate", async (c) => {
 
   try {
     const includeSourceUrl = body.includeSourceUrl ?? Boolean(item.affiliate_url);
+    const refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
 
     let parsedMeta: Record<string, unknown> = {};
     let officialWebsite: string | null = null;
@@ -741,11 +787,15 @@ app.post("/api/feed/:id/generate", async (c) => {
         emojiLevel: body.emojiLevel,
         includeSourceUrl,
         customInstruction: body.customInstruction,
+        referenceImages: refBundle.images,
       }),
       needsDvLookup
         ? fetchDestinationVancouverOfficialWebsite(item.url)
         : Promise.resolve({ officialWebsite: null, bookingLink: null }),
     ]);
+
+    // Immediately remove temporary Gemini reference images from R2 once post generation completes
+    const cleanedReferenceImages = await cleanupManagedReferenceImages(c.env, refBundle.keys);
 
     if (dvLookup.officialWebsite) {
       officialWebsite = dvLookup.officialWebsite;
@@ -785,6 +835,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       draft,
       model: generated.model,
       pastPostsUsed: generated.pastPostsUsed,
+      cleanedReferenceImages,
     });
   } catch (err) {
     return c.json(
@@ -1113,7 +1164,7 @@ app.post("/api/media/delete", async (c) => {
 });
 
 // Generate a Threads post in Manual New Post flow:
-// either by reading a public URL (useUrl=true) OR directly from user-pasted details text (useUrl=false)
+// either by reading a public URL (useUrl=true) OR directly from user-pasted details text / reference images (useUrl=false)
 app.post("/api/posts/generate-from-url", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     url?: string;
@@ -1124,18 +1175,20 @@ app.post("/api/posts/generate-from-url", async (c) => {
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
+    referenceImageKeys?: string[];
   };
 
   const useUrl = body.useUrl !== false;
   const rawUrl = body.url?.trim() ?? "";
   const rawSourceText = body.sourceText?.trim() ?? "";
+  const hasRefKeys = Array.isArray(body.referenceImageKeys) && body.referenceImageKeys.length > 0;
 
   if (useUrl) {
     if (!rawUrl || !isSafePublicPreviewUrl(rawUrl)) {
       return c.json({ error: "請輸入有效的公開網頁連結（https://...）" }, 400);
     }
-  } else if (!rawSourceText) {
-    return c.json({ error: "請輸入資訊詳情內容再由 Gemini 生成" }, 400);
+  } else if (!rawSourceText && !hasRefKeys) {
+    return c.json({ error: "請輸入資訊詳情內容或上傳參考圖片再由 Gemini 生成" }, 400);
   }
 
   const channel = body.channelId
@@ -1146,6 +1199,11 @@ app.post("/api/posts/generate-from-url", async (c) => {
 
   try {
     const nowIso = new Date().toISOString();
+    const refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
+    if (!useUrl && !rawSourceText && refBundle.images.length === 0) {
+      return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
+    }
+
     let syntheticItem: FeedItem;
     let pageInfo: {
       url: string;
@@ -1189,7 +1247,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
           .split(/\r?\n/)
           .map((l) => l.trim())
           .find(Boolean)
-          ?.slice(0, 160) ?? "手動輸入資訊";
+          ?.slice(0, 160) ?? "圖片參考資訊";
       let domainLabel = "手動輸入資訊";
       if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
         try {
@@ -1228,7 +1286,11 @@ app.post("/api/posts/generate-from-url", async (c) => {
       emojiLevel: body.emojiLevel,
       includeSourceUrl: body.includeSourceUrl ?? Boolean(rawUrl),
       customInstruction: body.customInstruction,
+      referenceImages: refBundle.images,
     });
+
+    // Immediately remove temporary Gemini reference images from R2 once post generation completes
+    const cleanedReferenceImages = await cleanupManagedReferenceImages(c.env, refBundle.keys);
 
     return c.json({
       ok: true,
@@ -1237,6 +1299,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
       tone: generated.tone,
       emojiLevel: generated.emojiLevel,
       pastPostsUsed: generated.pastPostsUsed,
+      cleanedReferenceImages,
       page: pageInfo,
     });
   } catch (err) {

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import {
   CalendarClock,
   ChevronDown,
@@ -65,12 +65,15 @@ export function FeedTab({
 
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const fetchSeqRef = useRef(0);
+  const deletedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     setSelectedTone(defaultTone);
   }, [defaultTone]);
 
   const loadFeed = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     let clampingPage = false;
     try {
@@ -81,23 +84,30 @@ export function FeedTab({
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
+      // Ignore stale in-flight responses if a newer fetch or delete already happened
+      if (seq !== fetchSeqRef.current) return;
+
+      const filterDeleted = (list: FeedItem[]) =>
+        list.filter((it) => !deletedIdsRef.current.has(it.id));
+
       const maxValidPage = Math.max(1, Math.ceil(res.total / pageSize));
       if (res.items.length === 0 && res.total > 0 && page > maxValidPage) {
         clampingPage = true;
         setTotal(res.total);
-        setFutureItems(res.futureItems ?? []);
-        setOngoingEvents(res.ongoingEvents ?? []);
+        setFutureItems(filterDeleted(res.futureItems ?? []));
+        setOngoingEvents(filterDeleted(res.ongoingEvents ?? []));
         setPage(maxValidPage);
         return;
       }
-      setItems(res.items);
-      setFutureItems(res.futureItems ?? []);
-      setOngoingEvents(res.ongoingEvents ?? []);
+      setItems(filterDeleted(res.items));
+      setFutureItems(filterDeleted(res.futureItems ?? []));
+      setOngoingEvents(filterDeleted(res.ongoingEvents ?? []));
       setTotal(res.total);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       notify("error", err instanceof Error ? err.message : "載入資訊失敗");
     } finally {
-      if (!clampingPage) {
+      if (!clampingPage && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
@@ -148,6 +158,9 @@ export function FeedTab({
 
   async function handleDeleteItem(item: FeedItem, bucket: "main" | "future" | "ongoing") {
     setDeletingId(item.id);
+    // Invalidate any in-flight GET /api/feed so it cannot resurrect this deleted item
+    fetchSeqRef.current++;
+    deletedIdsRef.current.add(item.id);
     try {
       await api.deleteFeedItem(item.id);
       if (bucket === "main") {
@@ -169,6 +182,7 @@ export function FeedTab({
         setOngoingEvents((prev) => prev.filter((it) => it.id !== item.id));
       }
     } catch (err) {
+      deletedIdsRef.current.delete(item.id);
       notify("error", err instanceof Error ? err.message : "刪除失敗");
     } finally {
       setDeletingId(null);

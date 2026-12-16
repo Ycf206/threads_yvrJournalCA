@@ -75,7 +75,9 @@ export function AmazonTab({
   const [productTitle, setProductTitle] = useState("");
   const [productInfo, setProductInfo] = useState("");
   const [customInstruction, setCustomInstruction] = useState("");
-  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(defaultEmoji);
+  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
+    defaultEmoji === "none" ? "none" : "light"
+  );
 
   const [channelId, setChannelId] = useState<string>(() => findDefaultShoppingChannelId(channels));
   const initializedChannelRef = useRef(Boolean(findDefaultShoppingChannelId(channels)));

@@ -150,6 +150,52 @@ export async function deleteManagedR2Image(env: WorkerEnv, key: string): Promise
   return true;
 }
 
+const MAX_GEMINI_REF_IMAGE_BYTES = 5 * 1024 * 1024; // Keep multimodal payload fast & lean
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Reads a managed temporary image directly from Cloudflare R2 and encodes it as base64
+ * for Gemini multimodal generation (avoids extra HTTP subrequests).
+ */
+export async function readManagedR2ImageAsBase64(
+  env: WorkerEnv,
+  key: string
+): Promise<{
+  key: string;
+  mimeType: "image/jpeg" | "image/png";
+  base64Data: string;
+  sizeBytes: number;
+} | null> {
+  if (!env.UPLOADS_BUCKET || !isSafeManagedUploadKey(key)) return null;
+  const obj = await env.UPLOADS_BUCKET.get(key);
+  if (!obj) return null;
+
+  const buffer = await obj.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_GEMINI_REF_IMAGE_BYTES) {
+    return null;
+  }
+
+  const detected = detectAllowedImageType(bytes);
+  if (!detected) return null;
+
+  return {
+    key,
+    mimeType: detected.mime,
+    base64Data: uint8ArrayToBase64(bytes),
+    sizeBytes: bytes.byteLength,
+  };
+}
+
 /**
  * Deletes any abandoned temporary composer uploads in R2 older than `maxAgeHours` (default 24h).
  * Runs in daily Cron maintenance as a fallback alongside R2 lifecycle rules.

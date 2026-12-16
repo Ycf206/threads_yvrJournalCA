@@ -13,6 +13,11 @@ import { writeLog } from "../lib/logger";
 import { getAllSettings } from "../lib/settings";
 import type { WorkerEnv } from "../types";
 
+export interface GeminiReferenceImage {
+  mimeType: "image/jpeg" | "image/png";
+  base64Data: string;
+}
+
 export interface GeneratedPostResult {
   content: string;
   topicTag: string;
@@ -234,6 +239,7 @@ export async function generateThreadsPostWithGemini(
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
+    referenceImages?: GeminiReferenceImage[];
   }
 ): Promise<GeneratedPostResult> {
   if (!env.GEMINI_API_KEY) {
@@ -270,16 +276,32 @@ export async function generateThreadsPostWithGemini(
     writingRules: settings.gemini_writing_rules,
   });
 
+  const refImages = (params.referenceImages ?? []).slice(0, 4);
   const userPromptParts = [
     `【資料來源】：${params.item.source_name ?? "新聞/優惠來源"}`,
-    `【標題】：${params.item.title}`,
+    params.item.title ? `【標題】：${params.item.title}` : "",
     params.item.price_text ? `【價格與優惠期】：${params.item.price_text}` : "",
     params.item.summary ? `【摘要內容】：\n${params.item.summary}` : "",
     params.item.published_at ? `【發佈時間】：${params.item.published_at}` : "",
+    refImages.length > 0
+      ? `【附帶參考圖片（共 ${refImages.length} 張）】：請仔細閱讀附圖中的文字、日期、地點、價格、優惠內容或重點細節，並結合上述資訊撰寫準確流暢的 Threads 帖文。`
+      : "",
     params.customInstruction?.trim()
       ? `【本次額外指示】：${params.customInstruction.trim()}`
       : "",
   ].filter(Boolean);
+
+  const userParts: Array<
+    { text: string } | { inlineData: { mimeType: string; data: string } }
+  > = [{ text: userPromptParts.join("\n") }];
+  for (const img of refImages) {
+    userParts.push({
+      inlineData: {
+        mimeType: img.mimeType,
+        data: img.base64Data,
+      },
+    });
+  }
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
@@ -296,7 +318,7 @@ export async function generateThreadsPostWithGemini(
       contents: [
         {
           role: "user",
-          parts: [{ text: userPromptParts.join("\n") }],
+          parts: userParts,
         },
       ],
       generationConfig: {
@@ -307,7 +329,7 @@ export async function generateThreadsPostWithGemini(
         },
       },
     }),
-    signal: AbortSignal.timeout(25_000),
+    signal: AbortSignal.timeout(30_000),
   });
 
   if (!response.ok) {
@@ -348,12 +370,15 @@ export async function generateThreadsPostWithGemini(
     db,
     "success",
     "gemini",
-    `已使用 ${model} (${tone}) 生成帖文（打包參考 ${pastPosts.length} 篇過往帖文）`,
+    `已使用 ${model} (${tone}) 生成帖文（打包參考 ${pastPosts.length} 篇過往帖文${
+      refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
+    }）`,
     {
       itemId: params.item.id,
       channel: params.channel?.name ?? null,
       tone,
       pastPostsUsed: pastPosts.length,
+      referenceImagesCount: refImages.length,
       samplePreviews: pastPosts.slice(0, 3).map((s) => s.slice(0, 40)),
       writingRulesCount: settings.gemini_writing_rules.length,
       charLength: content.length,
