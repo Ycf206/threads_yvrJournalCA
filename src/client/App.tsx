@@ -12,7 +12,7 @@ import {
   Loader2,
 } from "lucide-react";
 import type { Channel, DataSource, PostComposeDraft, SystemStatus } from "../shared/types";
-import { api, ApiError } from "./api";
+import { api, ApiError, type FeedResponse } from "./api";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { FeedTab } from "./tabs/FeedTab";
 
@@ -54,6 +54,7 @@ export function App() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [channels, setChannels] = useState<Channel[]>([]);
   const [sources, setSources] = useState<DataSource[]>([]);
+  const [initialFeed, setInitialFeed] = useState<FeedResponse | null>(null);
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
@@ -74,19 +75,22 @@ export function App() {
   const lastBootstrapAtRef = useRef(0);
 
   const loadBootstrap = useCallback(
-    async (options?: { silent?: boolean }) => {
+    async (options?: { silent?: boolean; includeFeed?: boolean }) => {
       const silent = Boolean(options?.silent);
       if (!silent) {
         setLoadingBootstrap(true);
       }
       try {
-        const res = await api.getBootstrap();
+        const res = await api.getBootstrap({ includeFeed: options?.includeFeed });
         lastBootstrapAtRef.current = Date.now();
         setAuthProtected(res.protected);
         setAuthenticated(res.authenticated);
         setStatus(res.status);
         setChannels(res.channels);
         setSources(res.sources);
+        if (res.initialFeed) {
+          setInitialFeed(res.initialFeed);
+        }
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           setAuthProtected(true);
@@ -109,11 +113,11 @@ export function App() {
     [notify]
   );
 
-  // Single-request startup: /api/bootstrap checks Access + session auth and returns status/channels/sources at once
+  // Single-request startup: /api/bootstrap?includeFeed=1 checks auth and returns status/channels/sources + Page 1 feed at once
   useEffect(() => {
     void (async () => {
       try {
-        await loadBootstrap();
+        await loadBootstrap({ includeFeed: true });
       } finally {
         setAuthChecked(true);
       }
@@ -157,7 +161,7 @@ export function App() {
       await api.login(passwordInput);
       setAuthenticated(true);
       setPasswordInput("");
-      await loadBootstrap();
+      await loadBootstrap({ includeFeed: true });
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "密碼錯誤");
     } finally {
@@ -168,6 +172,8 @@ export function App() {
   async function handleLogout() {
     await api.logout();
     setAuthenticated(false);
+    setStatus(null);
+    setInitialFeed(null);
   }
 
   function openPostComposer(draft: PostComposeDraft | null) {
@@ -332,19 +338,24 @@ export function App() {
           </div>
         ) : (
           <>
-            {activeTab === "feed" && status && (
-              <FeedTab
-                channels={channels}
-                sources={sources}
-                defaultTone={status.geminiDefaultTone}
-                refreshSignal={refreshSignal}
-                onOpenPostComposer={(draft) => openPostComposer(draft)}
-                onDataMutated={() => {
-                  void loadBootstrap({ silent: true });
-                  setRefreshSignal((s) => s + 1);
-                }}
-                notify={notify}
-              />
+            {/* Keep FeedTab mounted across tab switches (hidden via CSS) so returning to 資訊 is instant (0 ms) */}
+            {status && (
+              <div className={activeTab === "feed" ? undefined : "hidden"}>
+                <FeedTab
+                  isActive={activeTab === "feed"}
+                  initialFeed={initialFeed}
+                  channels={channels}
+                  sources={sources}
+                  defaultTone={status.geminiDefaultTone}
+                  refreshSignal={refreshSignal}
+                  onOpenPostComposer={(draft) => openPostComposer(draft)}
+                  onDataMutated={() => {
+                    void loadBootstrap({ silent: true });
+                    setRefreshSignal((s) => s + 1);
+                  }}
+                  notify={notify}
+                />
+              </div>
             )}
 
             {activeTab !== "feed" && status && (

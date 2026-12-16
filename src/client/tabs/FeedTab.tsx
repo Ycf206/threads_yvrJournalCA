@@ -21,7 +21,7 @@ import {
   type PostComposeDraft,
   type PostTone,
 } from "../../shared/types";
-import { api } from "../api";
+import { api, type FeedResponse } from "../api";
 import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
@@ -64,6 +64,8 @@ function inferDefaultChannelIdForSource(
 }
 
 interface FeedTabProps {
+  isActive: boolean;
+  initialFeed?: FeedResponse | null;
   channels: Channel[];
   sources: DataSource[];
   defaultTone: PostTone;
@@ -74,6 +76,8 @@ interface FeedTabProps {
 }
 
 export function FeedTab({
+  isActive,
+  initialFeed,
   channels,
   sources,
   defaultTone,
@@ -82,11 +86,13 @@ export function FeedTab({
   onDataMutated,
   notify,
 }: FeedTabProps) {
-  const [items, setItems] = useState<FeedItem[]>([]);
-  const [futureItems, setFutureItems] = useState<FeedItem[]>([]);
-  const [ongoingEvents, setOngoingEvents] = useState<FeedItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<FeedItem[]>(() => initialFeed?.items ?? []);
+  const [futureItems, setFutureItems] = useState<FeedItem[]>(() => initialFeed?.futureItems ?? []);
+  const [ongoingEvents, setOngoingEvents] = useState<FeedItem[]>(
+    () => initialFeed?.ongoingEvents ?? []
+  );
+  const [total, setTotal] = useState(() => initialFeed?.total ?? 0);
+  const [loading, setLoading] = useState(() => !initialFeed);
   const [crawlingAll, setCrawlingAll] = useState(false);
 
   // Collapsible Ongoing (top) & Future (second) sections — hidden by default
@@ -104,7 +110,10 @@ export function FeedTab({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const fetchSeqRef = useRef(0);
   const deletedIdsRef = useRef<Set<string>>(new Set());
-  const lastFetchedAtRef = useRef<number>(0);
+  const lastFetchedAtRef = useRef<number>(initialFeed ? Date.now() : 0);
+  const skipInitialFetchRef = useRef<boolean>(Boolean(initialFeed));
+  const prevRefreshSignalRef = useRef<number>(refreshSignal);
+  const wasActiveRef = useRef<boolean>(isActive);
 
   useEffect(() => {
     setSelectedTone(defaultTone);
@@ -161,7 +170,22 @@ export function FeedTab({
   );
 
   useEffect(() => {
-    // Only debounce while typing in search; load immediately on mount, source switch, page switch, or refresh
+    const refreshChanged = refreshSignal !== prevRefreshSignalRef.current;
+    prevRefreshSignalRef.current = refreshSignal;
+
+    // Skip redundant initial GET /api/feed when /api/bootstrap already hydrated Page 1
+    if (skipInitialFetchRef.current && !refreshChanged) {
+      skipInitialFetchRef.current = false;
+      return;
+    }
+
+    // Refresh signals (e.g. re-clicking 資訊 tab or after publishing) refresh silently without blanking the list
+    if (refreshChanged && lastFetchedAtRef.current > 0) {
+      void loadFeed({ silent: true });
+      return;
+    }
+
+    // Only debounce while typing in search; load immediately on source/page/pageSize change
     const delayMs = search.trim() ? 180 : 0;
     if (delayMs === 0) {
       void loadFeed();
@@ -173,8 +197,20 @@ export function FeedTab({
     return () => clearTimeout(timer);
   }, [loadFeed, refreshSignal, search]);
 
-  // Auto-refresh feed when returning to an idle browser tab (mobile wake / bfcache) or periodically while visible
+  // Silently refresh when switching back to 資訊 from another tab (keeps existing items visible at 0 ms)
   useEffect(() => {
+    const returnedFromOtherTab = isActive && !wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (returnedFromOtherTab) {
+      void loadFeed({ silent: true });
+    }
+  }, [isActive, loadFeed]);
+
+  // Auto-refresh feed when returning to an idle browser tab (mobile wake / bfcache) or periodically
+  // ONLY while 資訊 tab is active (avoids wasted background polling when viewing other tabs)
+  useEffect(() => {
+    if (!isActive) return;
+
     const STALE_RELOAD_MS = 30_000;
     const POLL_INTERVAL_MS = 3 * 60_000;
 
@@ -208,7 +244,7 @@ export function FeedTab({
       window.removeEventListener("pageshow", handlePageShow);
       window.clearInterval(intervalId);
     };
-  }, [loadFeed]);
+  }, [isActive, loadFeed]);
 
   async function handleCrawlNow() {
     setCrawlingAll(true);

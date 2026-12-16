@@ -356,15 +356,184 @@ async function buildSystemStatusFromData(
   };
 }
 
+interface FeedQueryPlan {
+  purgeStmts: D1PreparedStatement[];
+  selectStmts: D1PreparedStatement[];
+  limit: number;
+  offset: number;
+  retentionDays: number;
+}
+
+function buildFeedQueryPlan(
+  db: D1Database,
+  options?: { sourceId?: string; search?: string; limit?: number; offset?: number }
+): FeedQueryPlan {
+  const sourceId = options?.sourceId?.trim() || "";
+  const search = options?.search?.trim() || "";
+  const retentionDays = 1; // Fixed today-only for regular items
+  const limit = Math.min(100, Math.max(5, Number(options?.limit ?? 20) || 20));
+  const offset = Math.max(0, Number(options?.offset ?? 0) || 0);
+
+  const now = new Date();
+  const todayStr = getVancouverDateString(now);
+  const cutoffIso = getVancouverRetentionCutoffIso(1, now);
+  const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
+
+  const purgeStmts = [
+    db
+      .prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND is_event = 0
+           AND (
+             (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
+             OR (published_at IS NOT NULL AND published_at < ?)
+           )`
+      )
+      .bind(cutoffIso, tomorrowStartIso, cutoffIso),
+    db
+      .prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND is_event = 1
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
+      )
+      .bind(todayStr),
+  ];
+
+  const commonWhere: string[] = ["f.is_deleted = 0", "f.status != 'published'"];
+  const commonParams: unknown[] = [];
+
+  if (sourceId) {
+    commonWhere.push("f.source_id = ?");
+    commonParams.push(sourceId);
+  }
+  if (search) {
+    commonWhere.push("(f.title LIKE ? OR f.summary LIKE ? OR COALESCE(f.price_text, '') LIKE ?)");
+    const pattern = `%${search}%`;
+    commonParams.push(pattern, pattern, pattern);
+  }
+
+  const commonSql = commonWhere.join(" AND ");
+  const selectJoin = `SELECT f.*,
+              ds.name AS source_name,
+              ds.type AS source_type,
+              ch.name AS channel_name,
+              ch.icon AS channel_icon,
+              ch.color AS channel_color
+       FROM feed_items f
+       LEFT JOIN data_sources ds ON ds.id = f.source_id
+       LEFT JOIN channels ch ON ch.id = f.channel_id`;
+
+  const mainWhereSql = `${commonSql}
+    AND f.is_event = 0
+    AND f.fetched_at >= ?
+    AND (f.published_at IS NULL OR (f.published_at >= ? AND f.published_at < ?))`;
+  const mainParams = [...commonParams, cutoffIso, cutoffIso, tomorrowStartIso];
+
+  const futureWhereSql = `${commonSql}
+    AND (
+      (f.is_event = 1 AND f.event_start_date IS NOT NULL AND f.event_start_date > ?)
+      OR (f.is_event = 0 AND f.published_at IS NOT NULL AND f.published_at >= ?)
+    )`;
+  const futureParams = [...commonParams, todayStr, tomorrowStartIso];
+
+  const ongoingWhereSql = `${commonSql}
+    AND f.is_event = 1
+    AND (f.event_start_date IS NULL OR f.event_start_date <= ?)
+    AND COALESCE(NULLIF(f.event_end_date, ''), f.event_start_date) > ?`;
+  const ongoingParams = [...commonParams, todayStr, todayStr];
+
+  const selectStmts = [
+    db.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`).bind(...mainParams),
+    db
+      .prepare(
+        `${selectJoin}
+         WHERE ${mainWhereSql}
+         ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .bind(...mainParams, limit, offset),
+    db
+      .prepare(
+        `${selectJoin}
+         WHERE ${futureWhereSql}
+         ORDER BY COALESCE(f.event_start_date, substr(f.published_at, 1, 10)) ASC,
+                  COALESCE(f.published_at, f.fetched_at) ASC
+         LIMIT 100`
+      )
+      .bind(...futureParams),
+    db
+      .prepare(
+        `${selectJoin}
+         WHERE ${ongoingWhereSql}
+         ORDER BY COALESCE(f.event_start_date, '') ASC,
+                  COALESCE(f.published_at, f.fetched_at) ASC
+         LIMIT 100`
+      )
+      .bind(...ongoingParams),
+  ];
+
+  return { purgeStmts, selectStmts, limit, offset, retentionDays };
+}
+
+function formatFeedBatchPayload(
+  results: Array<{ results?: unknown[] }>,
+  plan: Pick<FeedQueryPlan, "limit" | "offset" | "retentionDays">
+) {
+  const [countBatch, mainBatch, futureBatch, ongoingBatch] = results;
+  const totalCount = Number(
+    (countBatch?.results?.[0] as { total?: number } | undefined)?.total ?? 0
+  );
+  return {
+    items: ((mainBatch?.results as unknown as FeedItem[]) ?? []),
+    total: totalCount,
+    futureItems: ((futureBatch?.results as unknown as FeedItem[]) ?? []),
+    ongoingEvents: ((ongoingBatch?.results as unknown as FeedItem[]) ?? []),
+    limit: plan.limit,
+    offset: plan.offset,
+    retentionDays: plan.retentionDays,
+  };
+}
+
+function scheduleBackgroundFeedPurge(
+  c: { env: WorkerEnv; executionCtx: { waitUntil(promise: Promise<unknown>): void } },
+  purgeStmts: D1PreparedStatement[]
+) {
+  try {
+    c.executionCtx.waitUntil(
+      c.env.DB.batch(purgeStmts).catch((err) => {
+        console.error(
+          JSON.stringify({
+            message: "background feed purge failed",
+            error: err instanceof Error ? err.message : String(err),
+          })
+        );
+      })
+    );
+  } catch {
+    // Non-Worker test context without ExecutionContext; SELECT filters already exclude expired rows
+  }
+}
+
 // Single-request dashboard bootstrap: collapses auth check + status + channels + sources
-// into 1 HTTP request and 1 single D1 batch round-trip.
+// (plus optional Page 1 initialFeed on initial open) into 1 HTTP request and 1 read-only D1 batch.
 app.get("/api/bootstrap", async (c) => {
-  const [settingsBatch, channelsBatch, sourcesBatch, publishedBatch] = await c.env.DB.batch([
+  const includeFeed = c.req.query("includeFeed") === "1";
+  const feedPlan = includeFeed ? buildFeedQueryPlan(c.env.DB, { limit: 20, offset: 0 }) : null;
+
+  const baseStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
     c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
     c.env.DB.prepare(`SELECT ds.* FROM data_sources ds ORDER BY ds.enabled DESC, ds.name ASC`),
     c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`),
-  ]);
+  ];
+
+  const batchResults = await c.env.DB.batch(
+    feedPlan ? [...baseStmts, ...feedPlan.selectStmts] : baseStmts
+  );
+  const [settingsBatch, channelsBatch, sourcesBatch, publishedBatch] = batchResults;
 
   const settings = parseSettingsRows(
     (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
@@ -384,12 +553,19 @@ app.get("/api/bootstrap", async (c) => {
     publishedCount
   );
 
+  let initialFeed: ReturnType<typeof formatFeedBatchPayload> | undefined;
+  if (feedPlan) {
+    scheduleBackgroundFeedPurge(c, feedPlan.purgeStmts);
+    initialFeed = formatFeedBatchPayload(batchResults.slice(4), feedPlan);
+  }
+
   return c.json({
     protected: Boolean(c.env.ADMIN_PASSWORD?.trim()),
     authenticated: true,
     status,
     channels,
     sources: attachParsedSourceConfigs(rawSources),
+    ...(initialFeed ? { initialFeed } : {}),
   });
 });
 
@@ -607,124 +783,19 @@ app.post("/api/threads/exchange-short-token", async (c) => {
 app.get("/api/feed", async (c) => {
   const sourceId = c.req.query("sourceId")?.trim();
   const search = c.req.query("search")?.trim();
-  const retentionDays = 1; // Fixed today-only for regular items
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
-  const now = new Date();
-  const todayStr = getVancouverDateString(now);
-  const cutoffIso = getVancouverRetentionCutoffIso(1, now);
-  const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
+  const plan = buildFeedQueryPlan(c.env.DB, { sourceId, search, limit, offset });
 
-  // On unfiltered Page 1 loads, purge past-day regular items and events whose end date has arrived.
-  // Search/filter/page-2 queries skip the write since SELECT clauses already exclude expired items.
+  // Single read-only D1 batch returns immediately; expired-item DELETE runs off the critical path via waitUntil
+  const batchResults = await c.env.DB.batch(plan.selectStmts);
+
   if (!sourceId && !search && offset === 0) {
-    await c.env.DB.batch([
-      c.env.DB.prepare(
-        `DELETE FROM feed_items
-         WHERE is_deleted = 0
-           AND is_event = 0
-           AND (
-             (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
-             OR (published_at IS NOT NULL AND published_at < ?)
-           )`
-      ).bind(cutoffIso, tomorrowStartIso, cutoffIso),
-      c.env.DB.prepare(
-        `DELETE FROM feed_items
-         WHERE is_deleted = 0
-           AND is_event = 1
-           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
-           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
-      ).bind(todayStr),
-    ]);
+    scheduleBackgroundFeedPurge(c, plan.purgeStmts);
   }
 
-  const commonWhere: string[] = ["f.is_deleted = 0", "f.status != 'published'"];
-  const commonParams: unknown[] = [];
-
-  if (sourceId) {
-    commonWhere.push("f.source_id = ?");
-    commonParams.push(sourceId);
-  }
-  if (search) {
-    commonWhere.push("(f.title LIKE ? OR f.summary LIKE ? OR COALESCE(f.price_text, '') LIKE ?)");
-    const pattern = `%${search}%`;
-    commonParams.push(pattern, pattern, pattern);
-  }
-
-  const commonSql = commonWhere.join(" AND ");
-  const selectJoin = `SELECT f.*,
-              ds.name AS source_name,
-              ds.type AS source_type,
-              ch.name AS channel_name,
-              ch.icon AS channel_icon,
-              ch.color AS channel_color
-       FROM feed_items f
-       LEFT JOIN data_sources ds ON ds.id = f.source_id
-       LEFT JOIN channels ch ON ch.id = f.channel_id`;
-
-  // 1. Main feed: non-event items within retention window (up to end of today Vancouver)
-  const mainWhereSql = `${commonSql}
-    AND f.is_event = 0
-    AND f.fetched_at >= ?
-    AND (f.published_at IS NULL OR (f.published_at >= ? AND f.published_at < ?))`;
-  const mainParams = [...commonParams, cutoffIso, cutoffIso, tomorrowStartIso];
-
-  // 2. Future list (頂部「未來」): future events (start > today) + any future-dated items (published_at >= tomorrow), sorted newest-to-oldest
-  const futureWhereSql = `${commonSql}
-    AND (
-      (f.is_event = 1 AND f.event_start_date IS NOT NULL AND f.event_start_date > ?)
-      OR (f.is_event = 0 AND f.published_at IS NOT NULL AND f.published_at >= ?)
-    )`;
-  const futureParams = [...commonParams, todayStr, tomorrowStartIso];
-
-  // 3. Ongoing list (下方「進行中」): events ONLY that have started (<= today) and haven't reached their end date (> today)
-  const ongoingWhereSql = `${commonSql}
-    AND f.is_event = 1
-    AND (f.event_start_date IS NULL OR f.event_start_date <= ?)
-    AND COALESCE(NULLIF(f.event_end_date, ''), f.event_start_date) > ?`;
-  const ongoingParams = [...commonParams, todayStr, todayStr];
-
-  // Pipeline all 4 read queries in ONE single D1 batch RPC
-  const [countBatch, mainBatch, futureBatch, ongoingBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`).bind(
-      ...mainParams
-    ),
-    c.env.DB.prepare(
-      `${selectJoin}
-       WHERE ${mainWhereSql}
-       ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
-       LIMIT ? OFFSET ?`
-    ).bind(...mainParams, limit, offset),
-    c.env.DB.prepare(
-      `${selectJoin}
-       WHERE ${futureWhereSql}
-       ORDER BY COALESCE(f.event_start_date, substr(f.published_at, 1, 10)) ASC,
-                COALESCE(f.published_at, f.fetched_at) ASC
-       LIMIT 100`
-    ).bind(...futureParams),
-    c.env.DB.prepare(
-      `${selectJoin}
-       WHERE ${ongoingWhereSql}
-       ORDER BY COALESCE(f.event_start_date, '') ASC,
-                COALESCE(f.published_at, f.fetched_at) ASC
-       LIMIT 100`
-    ).bind(...ongoingParams),
-  ]);
-
-  const totalCount = Number(
-    (countBatch.results[0] as { total?: number } | undefined)?.total ?? 0
-  );
-
-  return c.json({
-    items: (mainBatch.results as unknown as FeedItem[]) ?? [],
-    total: totalCount,
-    futureItems: (futureBatch.results as unknown as FeedItem[]) ?? [],
-    ongoingEvents: (ongoingBatch.results as unknown as FeedItem[]) ?? [],
-    limit,
-    offset,
-    retentionDays,
-  });
+  return c.json(formatFeedBatchPayload(batchResults, plan));
 });
 
 app.post("/api/feed/prune", async (c) => {

@@ -48,6 +48,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface FeedResponse {
+  items: FeedItem[];
+  total: number;
+  futureItems: FeedItem[];
+  ongoingEvents: FeedItem[];
+  limit: number;
+  offset: number;
+  retentionDays: number;
+}
+
 export const api = {
   // Auth
   getAuthStatus: () => request<{ protected: boolean; authenticated: boolean }>("/api/auth/status"),
@@ -59,14 +69,15 @@ export const api = {
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
   // System Status, Bootstrap & Settings
-  getBootstrap: () =>
+  getBootstrap: (options?: { includeFeed?: boolean }) =>
     request<{
       protected: boolean;
       authenticated: boolean;
       status: SystemStatus;
       channels: Channel[];
       sources: DataSource[];
-    }>("/api/bootstrap"),
+      initialFeed?: FeedResponse;
+    }>(options?.includeFeed ? "/api/bootstrap?includeFeed=1" : "/api/bootstrap"),
   getStatus: () => request<SystemStatus>("/api/status"),
   updateSettings: (payload: Record<string, unknown>) =>
     request<{ ok: boolean }>("/api/settings", {
@@ -112,15 +123,7 @@ export const api = {
     if (params.retentionDays) qs.set("retentionDays", String(params.retentionDays));
     if (params.limit) qs.set("limit", String(params.limit));
     if (params.offset !== undefined) qs.set("offset", String(params.offset));
-    return request<{
-      items: FeedItem[];
-      total: number;
-      futureItems: FeedItem[];
-      ongoingEvents: FeedItem[];
-      limit: number;
-      offset: number;
-      retentionDays: number;
-    }>(`/api/feed?${qs.toString()}`);
+    return request<FeedResponse>(`/api/feed?${qs.toString()}`);
   },
   pruneFeed: () =>
     request<{ ok: boolean; deletedItems: number; deletedTombstones: number; retentionDays: number }>(
