@@ -37,7 +37,9 @@ import {
   buildGeminiSystemInstruction,
   extractGeminiPostText,
   resolveValidThinkingLevel,
+  selectPastThreadsSamples,
 } from "../services/gemini";
+import { parseSettingsRows } from "../lib/settings";
 import {
   extractFirstHttpUrl,
   extractPageContentFromHtml,
@@ -935,6 +937,68 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(computeAlignedNextFetchIso(60, new Date("2026-12-13T22:40:25.000Z"), 2)).toBe(
       "2026-12-14T00:00:00.000Z"
     );
+  });
+
+  it("selects clean past Threads samples prioritizing matching channel and deprioritizing Paid link posts for non-shopping channels", () => {
+    const channelRows = [
+      {
+        id: "p1",
+        channel_id: "ch_news",
+        content: "【時事台】BC 省政府今日宣布新增溫哥華架空列車班次，尖峰時段候車時間縮短。\n\nhttps://news.gov.bc.ca/1",
+      },
+      {
+        id: "p_short",
+        channel_id: "ch_news",
+        content: "【時事台】快看 https://example.com/tiny",
+      },
+    ];
+    const recentRows = [
+      {
+        id: "p1", // duplicate id should be skipped
+        channel_id: "ch_news",
+        content: "【時事台】BC 省政府今日宣布新增溫哥華架空列車班次，尖峰時段候車時間縮短。\n\nhttps://news.gov.bc.ca/1",
+      },
+      {
+        id: "p_paid",
+        channel_id: "ch_shopping",
+        content: "【購物台】Sony 無線耳機限時特價低至 7 折，續航力長達 30 小時！\n\nPaid link: https://amzn.to/abc",
+      },
+      {
+        id: "p_life",
+        channel_id: "ch_lifestyle",
+        content: "【生活台】溫哥華本週末市中心有免費冬季燈飾展，建議搭乘天車前往較方便。",
+      },
+    ];
+
+    const newsSamples = selectPastThreadsSamples(channelRows, recentRows, {
+      limit: 10,
+      allowPaidLinkPriority: false,
+    });
+    // Strips 【XX台】 and URLs, skips short post (<15 chars after strip), puts non-Paid-link posts ahead of Paid link
+    expect(newsSamples).toHaveLength(3);
+    expect(newsSamples[0]).toBe("BC 省政府今日宣布新增溫哥華架空列車班次，尖峰時段候車時間縮短。");
+    expect(newsSamples[1]).toBe("溫哥華本週末市中心有免費冬季燈飾展，建議搭乘天車前往較方便。");
+    expect(newsSamples[2]).toBe("Sony 無線耳機限時特價低至 7 折，續航力長達 30 小時！");
+
+    // Shopping channel keeps Paid link samples in natural recency order
+    const shopSamples = selectPastThreadsSamples([], recentRows, {
+      limit: 10,
+      allowPaidLinkPriority: true,
+    });
+    expect(shopSamples[1]).toBe("Sony 無線耳機限時特價低至 7 折，續航力長達 30 小時！");
+
+    // parseSettingsRows parses D1 settings consistently with defaults & clamps
+    const parsed = parseSettingsRows(
+      [
+        { key: "gemini_use_past_posts", value: "true" },
+        { key: "gemini_past_posts_limit", value: "25" },
+        { key: "max_sources_per_cron", value: "6" },
+      ],
+      {}
+    );
+    expect(parsed.gemini_use_past_posts).toBe(true);
+    expect(parsed.gemini_past_posts_limit).toBe(25);
+    expect(parsed.max_sources_per_cron).toBe(6);
   });
 
   it("blocks SSRF redirect hops pointing to localhost or private IP ranges", async () => {

@@ -102,11 +102,15 @@ export function PostsTab({
   }, [channelId, search, fromDate, toDate, sortBy, page, pageSize, notify]);
 
   useEffect(() => {
+    if (!search.trim()) {
+      void loadPosts();
+      return;
+    }
     const timer = setTimeout(() => {
       void loadPosts();
-    }, 120);
+    }, 180);
     return () => clearTimeout(timer);
-  }, [loadPosts, refreshSignal]);
+  }, [loadPosts, refreshSignal, search]);
 
   async function handleSync(overrideLimit?: number) {
     const targetLimit = normalizeSyncLimit(overrideLimit ?? syncLimit);

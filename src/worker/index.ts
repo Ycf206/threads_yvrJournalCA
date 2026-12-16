@@ -28,8 +28,10 @@ import { pruneExpiredLogs, writeLog } from "./lib/logger";
 import {
   getAllSettings,
   getEffectiveThreadsToken,
+  parseSettingsRows,
   upsertSetting,
   upsertSettingsBatch,
+  type SettingsMap,
 } from "./lib/settings";
 import {
   computeAlignedNextFetchIso,
@@ -229,18 +231,16 @@ app.post("/api/auth/logout", (c) => {
 });
 
 // ========================
-// System Status, Settings & Quota
+// System Status, Bootstrap, Settings & Quota
 // ========================
 
-async function computeCurrentQuota(db: D1Database, env: WorkerEnv) {
-  const [settings, sourcesRes] = await Promise.all([
-    getAllSettings(db, env),
-    db
-      .prepare(`SELECT id, name, type, frequency_minutes, enabled, config_json FROM data_sources`)
-      .all<Pick<DataSource, "id" | "name" | "type" | "frequency_minutes" | "enabled" | "config_json">>(),
-  ]);
+type QuotaSourceRow = Pick<
+  DataSource,
+  "id" | "name" | "type" | "frequency_minutes" | "enabled" | "config_json"
+>;
 
-  const inputs = sourcesRes.results.map((s) => {
+function computeQuotaFromData(settings: SettingsMap, sources: QuotaSourceRow[]) {
+  const inputs = sources.map((s) => {
     let maxItems = 15;
     try {
       const parsed = JSON.parse(s.config_json || "{}") as SourceConfig;
@@ -264,15 +264,52 @@ async function computeCurrentQuota(db: D1Database, env: WorkerEnv) {
   });
 }
 
-app.get("/api/status", async (c) => {
-  const [settings, tokenInfo, quota, publishedRow] = await Promise.all([
-    getAllSettings(c.env.DB, c.env),
-    getEffectiveThreadsToken(c.env.DB, c.env),
-    computeCurrentQuota(c.env.DB, c.env),
-    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`).first<{
-      cnt: number;
-    }>(),
+async function computeCurrentQuota(
+  db: D1Database,
+  env: WorkerEnv,
+  preloaded?: { settings?: SettingsMap; sources?: QuotaSourceRow[] }
+) {
+  if (preloaded?.settings && preloaded?.sources) {
+    return computeQuotaFromData(preloaded.settings, preloaded.sources);
+  }
+  const [settingsBatch, sourcesBatch] = await db.batch([
+    db.prepare(`SELECT key, value FROM system_settings`),
+    db.prepare(
+      `SELECT id, name, type, frequency_minutes, enabled, config_json FROM data_sources`
+    ),
   ]);
+  const settings =
+    preloaded?.settings ??
+    parseSettingsRows(
+      (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
+      env
+    );
+  const sources =
+    preloaded?.sources ?? ((sourcesBatch.results as unknown as QuotaSourceRow[]) ?? []);
+  return computeQuotaFromData(settings, sources);
+}
+
+function attachParsedSourceConfigs(rows: DataSource[]): DataSource[] {
+  return rows.map((s) => {
+    let config: SourceConfig = {};
+    try {
+      config = JSON.parse(s.config_json || "{}") as SourceConfig;
+    } catch {
+      config = {};
+    }
+    return { ...s, config };
+  });
+}
+
+async function buildSystemStatusFromData(
+  db: D1Database,
+  env: WorkerEnv,
+  settings: SettingsMap,
+  sources: QuotaSourceRow[],
+  publishedPostsCount: number
+): Promise<SystemStatus> {
+  const tokenInfo = await getEffectiveThreadsToken(db, env, settings);
+  const quota = computeQuotaFromData(settings, sources);
 
   let daysRemaining: number | null = null;
   if (tokenInfo.expiresAt) {
@@ -280,7 +317,7 @@ app.get("/api/status", async (c) => {
     daysRemaining = Math.max(0, Math.round(diff / (1000 * 60 * 60 * 24)));
   }
 
-  const status: SystemStatus = {
+  return {
     crawlerEnabled: settings.crawler_enabled,
     logRetentionDays: settings.log_retention_days,
     feedRetentionDays: settings.feed_retention_days,
@@ -293,19 +330,19 @@ app.get("/api/status", async (c) => {
     geminiDefaultEmoji: settings.gemini_default_emoji,
     geminiDefaultMaxLength: settings.gemini_default_max_length,
     geminiWritingRules: settings.gemini_writing_rules,
-    publishedPostsCount: Number(publishedRow?.cnt ?? 0),
+    publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
-    authProtected: Boolean(c.env.ADMIN_PASSWORD?.trim()),
+    authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
     secrets: {
-      geminiConfigured: Boolean(c.env.GEMINI_API_KEY?.trim()),
+      geminiConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
       threadsTokenConfigured: Boolean(tokenInfo.token),
-      threadsAppSecretConfigured: Boolean(c.env.THREADS_APP_SECRET?.trim()),
-      threadsUserIdConfigured: Boolean(c.env.THREADS_USER_ID?.trim()),
-      adminPasswordConfigured: Boolean(c.env.ADMIN_PASSWORD?.trim()),
+      threadsAppSecretConfigured: Boolean(env.THREADS_APP_SECRET?.trim()),
+      threadsUserIdConfigured: Boolean(env.THREADS_USER_ID?.trim()),
+      adminPasswordConfigured: Boolean(env.ADMIN_PASSWORD?.trim()),
       r2UploadsConfigured: Boolean(
-        c.env.UPLOADS_BUCKET && normalizeR2PublicBaseUrl(c.env.R2_PUBLIC_BASE_URL)
+        env.UPLOADS_BUCKET && normalizeR2PublicBaseUrl(env.R2_PUBLIC_BASE_URL)
       ),
     },
     threadsToken: {
@@ -317,7 +354,70 @@ app.get("/api/status", async (c) => {
     },
     quota,
   };
+}
 
+// Single-request dashboard bootstrap: collapses auth check + status + channels + sources
+// into 1 HTTP request and 1 single D1 batch round-trip.
+app.get("/api/bootstrap", async (c) => {
+  const [settingsBatch, channelsBatch, sourcesBatch, publishedBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
+    c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
+    c.env.DB.prepare(`SELECT ds.* FROM data_sources ds ORDER BY ds.enabled DESC, ds.name ASC`),
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`),
+  ]);
+
+  const settings = parseSettingsRows(
+    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
+  const channels = (channelsBatch.results as unknown as Channel[]) ?? [];
+  const rawSources = (sourcesBatch.results as unknown as DataSource[]) ?? [];
+  const publishedCount = Number(
+    (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
+  );
+
+  const status = await buildSystemStatusFromData(
+    c.env.DB,
+    c.env,
+    settings,
+    rawSources,
+    publishedCount
+  );
+
+  return c.json({
+    protected: Boolean(c.env.ADMIN_PASSWORD?.trim()),
+    authenticated: true,
+    status,
+    channels,
+    sources: attachParsedSourceConfigs(rawSources),
+  });
+});
+
+app.get("/api/status", async (c) => {
+  const [settingsBatch, sourcesBatch, publishedBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
+    c.env.DB.prepare(
+      `SELECT id, name, type, frequency_minutes, enabled, config_json FROM data_sources`
+    ),
+    c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`),
+  ]);
+
+  const settings = parseSettingsRows(
+    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
+  const sources = (sourcesBatch.results as unknown as QuotaSourceRow[]) ?? [];
+  const publishedCount = Number(
+    (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
+  );
+
+  const status = await buildSystemStatusFromData(
+    c.env.DB,
+    c.env,
+    settings,
+    sources,
+    publishedCount
+  );
   return c.json(status);
 });
 
@@ -585,43 +685,42 @@ app.get("/api/feed", async (c) => {
     AND COALESCE(NULLIF(f.event_end_date, ''), f.event_start_date) > ?`;
   const ongoingParams = [...commonParams, todayStr, todayStr];
 
-  const [countRow, mainRows, futureRows, ongoingRows] = await Promise.all([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`)
-      .bind(...mainParams)
-      .first<{ total: number }>(),
+  // Pipeline all 4 read queries in ONE single D1 batch RPC
+  const [countBatch, mainBatch, futureBatch, ongoingBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`).bind(
+      ...mainParams
+    ),
     c.env.DB.prepare(
       `${selectJoin}
        WHERE ${mainWhereSql}
        ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
        LIMIT ? OFFSET ?`
-    )
-      .bind(...mainParams, limit, offset)
-      .all<FeedItem>(),
+    ).bind(...mainParams, limit, offset),
     c.env.DB.prepare(
       `${selectJoin}
        WHERE ${futureWhereSql}
        ORDER BY COALESCE(f.event_start_date, substr(f.published_at, 1, 10)) ASC,
                 COALESCE(f.published_at, f.fetched_at) ASC
        LIMIT 100`
-    )
-      .bind(...futureParams)
-      .all<FeedItem>(),
+    ).bind(...futureParams),
     c.env.DB.prepare(
       `${selectJoin}
        WHERE ${ongoingWhereSql}
        ORDER BY COALESCE(f.event_start_date, '') ASC,
                 COALESCE(f.published_at, f.fetched_at) ASC
        LIMIT 100`
-    )
-      .bind(...ongoingParams)
-      .all<FeedItem>(),
+    ).bind(...ongoingParams),
   ]);
 
+  const totalCount = Number(
+    (countBatch.results[0] as { total?: number } | undefined)?.total ?? 0
+  );
+
   return c.json({
-    items: mainRows.results,
-    total: countRow?.total ?? 0,
-    futureItems: futureRows.results,
-    ongoingEvents: ongoingRows.results,
+    items: (mainBatch.results as unknown as FeedItem[]) ?? [],
+    total: totalCount,
+    futureItems: (futureBatch.results as unknown as FeedItem[]) ?? [],
+    ongoingEvents: (ongoingBatch.results as unknown as FeedItem[]) ?? [],
     limit,
     offset,
     retentionDays,
@@ -743,29 +842,49 @@ app.post("/api/feed/:id/generate", async (c) => {
     referenceImageKeys?: string[];
   };
 
-  const item = await c.env.DB.prepare(
-    `SELECT f.*, ds.name AS source_name, ds.type AS source_type
-     FROM feed_items f
-     LEFT JOIN data_sources ds ON ds.id = f.source_id
-     WHERE f.id = ? AND f.is_deleted = 0`
-  )
-    .bind(id)
-    .first<FeedItem>();
+  // Batch item + settings + requested channel lookup in parallel with R2 reference image reads
+  const requestedChannelId =
+    body.channelId !== undefined && body.channelId ? body.channelId : null;
+  const preQueries: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `SELECT f.*, ds.name AS source_name, ds.type AS source_type
+       FROM feed_items f
+       LEFT JOIN data_sources ds ON ds.id = f.source_id
+       WHERE f.id = ? AND f.is_deleted = 0`
+    ).bind(id),
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
+  ];
+  if (requestedChannelId) {
+    preQueries.push(c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(requestedChannelId));
+  }
 
+  const [dbBatchRes, refBundle] = await Promise.all([
+    c.env.DB.batch(preQueries),
+    loadManagedReferenceImages(c.env, body.referenceImageKeys),
+  ]);
+
+  const item = (dbBatchRes[0].results[0] as unknown as FeedItem | undefined) ?? null;
   if (!item) {
     return c.json({ error: "找不到指定的資訊項目" }, 404);
   }
 
-  const targetChannelId = body.channelId !== undefined ? body.channelId : item.channel_id;
-  const channel = targetChannelId
-    ? await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
-        .bind(targetChannelId)
-        .first<Channel>()
-    : null;
+  const preloadedSettings = parseSettingsRows(
+    (dbBatchRes[1].results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
+
+  let channel: Channel | null = null;
+  if (requestedChannelId) {
+    channel = (dbBatchRes[2]?.results[0] as unknown as Channel | undefined) ?? null;
+  } else if (body.channelId === undefined && item.channel_id) {
+    channel =
+      (await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
+        .bind(item.channel_id)
+        .first<Channel>()) ?? null;
+  }
 
   try {
     const includeSourceUrl = body.includeSourceUrl ?? Boolean(item.affiliate_url);
-    const refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
 
     let parsedMeta: Record<string, unknown> = {};
     let officialWebsite: string | null = null;
@@ -797,15 +916,15 @@ app.post("/api/feed/:id/generate", async (c) => {
         includeSourceUrl,
         customInstruction: body.customInstruction,
         referenceImages: refBundle.images,
+        preloadedSettings,
       }),
       needsDvLookup
         ? fetchDestinationVancouverOfficialWebsite(item.url)
         : Promise.resolve({ officialWebsite: null, bookingLink: null }),
     ]);
 
-    // Immediately remove temporary Gemini reference images from R2 once post generation completes
-    const cleanedReferenceImages = await cleanupManagedReferenceImages(c.env, refBundle.keys);
-
+    // Run temporary R2 reference cleanup + feed item metadata/channel updates in parallel
+    const postUpdateStmts: D1PreparedStatement[] = [];
     if (dvLookup.officialWebsite) {
       officialWebsite = dvLookup.officialWebsite;
       const updatedMeta = {
@@ -813,16 +932,26 @@ app.post("/api/feed/:id/generate", async (c) => {
         officialWebsite: dvLookup.officialWebsite,
         ...(dvLookup.bookingLink ? { bookingLink: dvLookup.bookingLink } : {}),
       };
-      await c.env.DB.prepare(`UPDATE feed_items SET metadata_json = ? WHERE id = ?`)
-        .bind(JSON.stringify(updatedMeta), item.id)
-        .run();
+      postUpdateStmts.push(
+        c.env.DB.prepare(`UPDATE feed_items SET metadata_json = ? WHERE id = ?`).bind(
+          JSON.stringify(updatedMeta),
+          item.id
+        )
+      );
+    }
+    if (channel?.id && channel.id !== item.channel_id) {
+      postUpdateStmts.push(
+        c.env.DB.prepare(`UPDATE feed_items SET channel_id = ? WHERE id = ?`).bind(
+          channel.id,
+          item.id
+        )
+      );
     }
 
-    if (channel?.id && channel.id !== item.channel_id) {
-      await c.env.DB.prepare(`UPDATE feed_items SET channel_id = ? WHERE id = ?`)
-        .bind(channel.id, item.id)
-        .run();
-    }
+    const [cleanedReferenceImages] = await Promise.all([
+      cleanupManagedReferenceImages(c.env, refBundle.keys),
+      postUpdateStmts.length > 0 ? c.env.DB.batch(postUpdateStmts) : Promise.resolve(),
+    ]);
 
     const draft: PostComposeDraft = {
       feed_item_id: item.id,
@@ -859,28 +988,20 @@ app.post("/api/feed/:id/generate", async (c) => {
 // ========================
 
 app.get("/api/sources", async (c) => {
-  const [rows, quota, settings] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT ds.*
-       FROM data_sources ds
-       ORDER BY ds.enabled DESC, ds.name ASC`
-    ).all<DataSource>(),
-    computeCurrentQuota(c.env.DB, c.env),
-    getAllSettings(c.env.DB, c.env),
+  const [sourcesBatch, settingsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT ds.* FROM data_sources ds ORDER BY ds.enabled DESC, ds.name ASC`),
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
   ]);
 
-  const sources = rows.results.map((s) => {
-    let config: SourceConfig = {};
-    try {
-      config = JSON.parse(s.config_json || "{}") as SourceConfig;
-    } catch {
-      config = {};
-    }
-    return { ...s, config };
-  });
+  const rawSources = (sourcesBatch.results as unknown as DataSource[]) ?? [];
+  const settings = parseSettingsRows(
+    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
+  const quota = computeQuotaFromData(settings, rawSources);
 
   return c.json({
-    sources,
+    sources: attachParsedSourceConfigs(rawSources),
     crawlerEnabled: settings.crawler_enabled,
     quota,
   });
@@ -1081,10 +1202,8 @@ app.get("/api/posts", async (c) => {
 
   const whereSql = where.join(" AND ");
 
-  const [countRow, rows] = await Promise.all([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p WHERE ${whereSql}`)
-      .bind(...params)
-      .first<{ total: number }>(),
+  const [countBatch, rowsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p WHERE ${whereSql}`).bind(...params),
     c.env.DB.prepare(
       `SELECT p.*,
               ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
@@ -1095,14 +1214,12 @@ app.get("/api/posts", async (c) => {
        WHERE ${whereSql}
        ORDER BY ${orderBySql}
        LIMIT ? OFFSET ?`
-    )
-      .bind(...params, limit, offset)
-      .all<Post>(),
+    ).bind(...params, limit, offset),
   ]);
 
   return c.json({
-    posts: rows.results,
-    total: countRow?.total ?? 0,
+    posts: (rowsBatch.results as unknown as Post[]) ?? [],
+    total: Number((countBatch.results[0] as { total?: number } | undefined)?.total ?? 0),
     limit,
     offset,
   });
@@ -1205,14 +1322,14 @@ app.post("/api/posts/generate-from-url", async (c) => {
     return c.json({ error: "請輸入資訊詳情內容或上傳參考圖片再由 Gemini 生成" }, 400);
   }
 
-  const channel = body.channelId
-    ? await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
-        .bind(body.channelId)
-        .first<Channel>()
-    : null;
-
   try {
     const nowIso = new Date().toISOString();
+    const preStmts: D1PreparedStatement[] = [
+      c.env.DB.prepare(`SELECT key, value FROM system_settings`),
+    ];
+    if (body.channelId) {
+      preStmts.push(c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(body.channelId));
+    }
 
     let syntheticItem: FeedItem;
     let pageInfo: {
@@ -1221,10 +1338,24 @@ app.post("/api/posts/generate-from-url", async (c) => {
       siteName: string;
       imageUrl: string | null;
     } | null = null;
+    let preloadedSettings: SettingsMap;
+    let channel: Channel | null = null;
+    let refBundle: { keys: string[]; images: GeminiReferenceImage[] };
 
     if (useUrl) {
-      // Fetch target page BEFORE reading R2 reference images so WAF/403 pages don't waste R2 reads
-      const page = await fetchPageContentForGemini(rawUrl);
+      // Fetch target page & DB settings/channel in parallel; read R2 ref images only after page fetch succeeds
+      const [dbPreRes, page] = await Promise.all([
+        c.env.DB.batch(preStmts),
+        fetchPageContentForGemini(rawUrl),
+      ]);
+      preloadedSettings = parseSettingsRows(
+        (dbPreRes[0].results as unknown as Array<{ key: string; value: string }>) ?? [],
+        c.env
+      );
+      channel = body.channelId
+        ? ((dbPreRes[1]?.results[0] as unknown as Channel | undefined) ?? null)
+        : null;
+      refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
       pageInfo = {
         url: page.url,
         title: page.title,
@@ -1253,6 +1384,22 @@ app.post("/api/posts/generate-from-url", async (c) => {
         is_deleted: 0,
       };
     } else {
+      const [dbPreRes, loadedRefs] = await Promise.all([
+        c.env.DB.batch(preStmts),
+        loadManagedReferenceImages(c.env, body.referenceImageKeys),
+      ]);
+      preloadedSettings = parseSettingsRows(
+        (dbPreRes[0].results as unknown as Array<{ key: string; value: string }>) ?? [],
+        c.env
+      );
+      channel = body.channelId
+        ? ((dbPreRes[1]?.results[0] as unknown as Channel | undefined) ?? null)
+        : null;
+      refBundle = loadedRefs;
+      if (!rawSourceText && refBundle.images.length === 0) {
+        return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
+      }
+
       const firstLine =
         rawSourceText
           .split(/\r?\n/)
@@ -1290,11 +1437,6 @@ app.post("/api/posts/generate-from-url", async (c) => {
       };
     }
 
-    const refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
-    if (!useUrl && !rawSourceText && refBundle.images.length === 0) {
-      return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
-    }
-
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
       item: syntheticItem,
       channel,
@@ -1303,6 +1445,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
       includeSourceUrl: body.includeSourceUrl ?? Boolean(rawUrl),
       customInstruction: body.customInstruction,
       referenceImages: refBundle.images,
+      preloadedSettings,
     });
 
     // Immediately remove temporary Gemini reference images from R2 once post generation completes
@@ -1886,21 +2029,22 @@ app.get("/api/logs", async (c) => {
   }
 
   const whereSql = where.join(" AND ");
-  const [countRow, logsRes, settings] = await Promise.all([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM system_logs WHERE ${whereSql}`)
-      .bind(...params)
-      .first<{ total: number }>(),
+  const [countBatch, logsBatch, settingsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM system_logs WHERE ${whereSql}`).bind(...params),
     c.env.DB.prepare(
       `SELECT * FROM system_logs WHERE ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`
-    )
-      .bind(...params, limit, offset)
-      .all<SystemLog>(),
-    getAllSettings(c.env.DB, c.env),
+    ).bind(...params, limit, offset),
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
   ]);
 
+  const settings = parseSettingsRows(
+    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
+
   return c.json({
-    logs: logsRes.results,
-    total: countRow?.total ?? 0,
+    logs: (logsBatch.results as unknown as SystemLog[]) ?? [],
+    total: Number((countBatch.results[0] as { total?: number } | undefined)?.total ?? 0),
     retentionDays: settings.log_retention_days,
     limit,
     offset,
@@ -2009,7 +2153,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   }
 
   // 4. Sync Threads account insights, past posts, and per-post metrics daily
-  const tokenInfo = await getEffectiveThreadsToken(env.DB, env);
+  const tokenInfo = await getEffectiveThreadsToken(env.DB, env, settings);
   if (tokenInfo.token) {
     try {
       await syncThreadsAnalytics(env.DB, env, { skipCooldown: true });

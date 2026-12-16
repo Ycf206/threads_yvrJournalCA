@@ -75,13 +75,12 @@ function parseWritingRules(rawJson: string | undefined, legacyInstruction: strin
   return base;
 }
 
-export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<SettingsMap> {
-  const { results } = await db
-    .prepare(`SELECT key, value FROM system_settings`)
-    .all<{ key: string; value: string }>();
-
+export function parseSettingsRows(
+  rows: Array<{ key: string; value: string }>,
+  env: Partial<Pick<WorkerEnv, "GEMINI_DEFAULT_MODEL" | "GEMINI_DEFAULT_THINKING_LEVEL">>
+): SettingsMap {
   const raw = new Map<string, string>();
-  for (const row of results) {
+  for (const row of rows) {
     raw.set(row.key, row.value);
   }
 
@@ -127,6 +126,14 @@ export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<Se
   };
 }
 
+export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<SettingsMap> {
+  const { results } = await db
+    .prepare(`SELECT key, value FROM system_settings`)
+    .all<{ key: string; value: string }>();
+
+  return parseSettingsRows(results, env);
+}
+
 export async function upsertSetting(db: D1Database, key: string, value: string): Promise<void> {
   const now = new Date().toISOString();
   await db
@@ -159,7 +166,8 @@ export function getMasterEncryptionSecret(env: WorkerEnv): string {
 
 export async function getEffectiveThreadsToken(
   db: D1Database,
-  env: WorkerEnv
+  env: WorkerEnv,
+  preloadedSettings?: SettingsMap
 ): Promise<{
   token: string | null;
   source: "d1_refreshed" | "env_seed" | "missing";
@@ -167,7 +175,7 @@ export async function getEffectiveThreadsToken(
   expiresAt: string | null;
   username: string | null;
 }> {
-  const settings = await getAllSettings(db, env);
+  const settings = preloadedSettings ?? (await getAllSettings(db, env));
   const masterKey = getMasterEncryptionSecret(env);
   const envToken = env.THREADS_ACCESS_TOKEN?.trim() || "";
   const envTokenHash = envToken ? await sha256Hex(envToken) : null;

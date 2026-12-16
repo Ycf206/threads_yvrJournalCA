@@ -10,7 +10,7 @@ import {
 } from "../../shared/types";
 import { FREE_TIER_LIMITS } from "../../shared/quota";
 import { writeLog } from "../lib/logger";
-import { getAllSettings } from "../lib/settings";
+import { getAllSettings, type SettingsMap } from "../lib/settings";
 import type { WorkerEnv } from "../types";
 
 export interface GeminiReferenceImage {
@@ -167,66 +167,115 @@ export function extractGeminiPostText(rawText: string): string {
   return cleaned;
 }
 
+export interface PastPostSampleRow {
+  id: string;
+  content: string;
+  channel_id?: string | null;
+}
+
+/**
+ * Cleans and selects authentic past Threads posts for Gemini style imitation:
+ * - Strips 【XX台】 prefixes, trailing Paid link / URLs, and skips media-only or short (< 15 char) bodies
+ * - Deduplicates identical cleaned bodies
+ * - Deprioritizes Amazon `Paid link:` posts when generating non-shopping content
+ */
+export function selectPastThreadsSamples(
+  channelRows: PastPostSampleRow[],
+  recentRows: PastPostSampleRow[],
+  options: { limit: number; allowPaidLinkPriority?: boolean }
+): string[] {
+  const capped = Math.max(10, Math.min(100, options.limit));
+  const preferNonAffiliate = !options.allowPaidLinkPriority;
+
+  const normalizeSample = (raw: string): { clean: string; isPaidLink: boolean } => {
+    const isPaidLink = /\bPaid\s+link\s*:/i.test(raw);
+    const clean = raw
+      .trim()
+      .replace(/^【[^】]{1,16}】\s*/, "")
+      .replace(/\s*(?:Paid\s+link\s*:\s*)?https?:\/\/\S+\s*$/gi, "")
+      .trim()
+      .slice(0, 500);
+    return { clean, isPaidLink };
+  };
+
+  const samples: string[] = [];
+  const deferredPaidSamples: string[] = [];
+  const seenIds = new Set<string>();
+  const seenBodies = new Set<string>();
+
+  const consume = (rows: PastPostSampleRow[]) => {
+    for (const row of rows) {
+      if (samples.length >= capped) break;
+      if (!row?.id || seenIds.has(row.id)) continue;
+      seenIds.add(row.id);
+
+      const { clean, isPaidLink } = normalizeSample(row.content ?? "");
+      if (!clean || clean === "(媒體帖文)" || clean.length < 15) continue;
+      if (seenBodies.has(clean)) continue;
+      seenBodies.add(clean);
+
+      if (preferNonAffiliate && isPaidLink) {
+        deferredPaidSamples.push(clean);
+      } else {
+        samples.push(clean);
+      }
+    }
+  };
+
+  consume(channelRows);
+  consume(recentRows);
+
+  for (const fallback of deferredPaidSamples) {
+    if (samples.length >= capped) break;
+    samples.push(fallback);
+  }
+
+  return samples;
+}
+
 async function loadPastThreadsSamples(
   db: D1Database,
-  channelId: string | null,
+  channel: Channel | null,
   limit: number
 ): Promise<string[]> {
   const capped = Math.max(10, Math.min(100, limit));
-  const samples: string[] = [];
-  const seenIds = new Set<string>();
+  const channelId = channel?.id ?? null;
+  const allowPaidLinkPriority = Boolean(
+    channel &&
+      /shopping|deal|購物|優惠/i.test(`${channel.slug ?? ""} ${channel.name ?? ""}`)
+  );
 
-  const normalizeSample = (raw: string): string => {
-    // Strip leading 【XX台】 and bare trailing URLs so Gemini learns pure body structure without duplicating prefixes/links
-    return raw
-      .trim()
-      .replace(/^【[^】]{1,16}】\s*/, "")
-      .replace(/\s*https?:\/\/\S+\s*$/g, "")
-      .trim()
-      .slice(0, 500);
-  };
+  // Run channel-specific + recent fallback lookups in a SINGLE D1 batch round-trip
+  // backed by idx_posts_status_channel_published and idx_posts_status_published.
+  const recentStmt = db
+    .prepare(
+      `SELECT id, channel_id, content FROM posts
+       WHERE status = 'published' AND LENGTH(TRIM(content)) >= 15
+       ORDER BY published_at DESC
+       LIMIT ?`
+    )
+    .bind(capped + 25);
 
   if (channelId) {
-    const { results: channelRows } = await db
+    const channelStmt = db
       .prepare(
-        `SELECT id, content FROM posts
+        `SELECT id, channel_id, content FROM posts
          WHERE status = 'published' AND channel_id = ? AND LENGTH(TRIM(content)) >= 15
          ORDER BY published_at DESC
          LIMIT ?`
       )
-      .bind(channelId, capped)
-      .all<{ id: string; content: string }>();
+      .bind(channelId, capped + 10);
 
-    for (const row of channelRows) {
-      const clean = normalizeSample(row.content);
-      if (!clean || clean === "(媒體帖文)") continue;
-      seenIds.add(row.id);
-      samples.push(clean);
-    }
+    const [channelRes, recentRes] = await db.batch([channelStmt, recentStmt]);
+    return selectPastThreadsSamples(
+      (channelRes.results as unknown as PastPostSampleRow[]) ?? [],
+      (recentRes.results as unknown as PastPostSampleRow[]) ?? [],
+      { limit: capped, allowPaidLinkPriority }
+    );
   }
 
-  if (samples.length < capped) {
-    const { results: recentRows } = await db
-      .prepare(
-        `SELECT id, content FROM posts
-         WHERE status = 'published' AND LENGTH(TRIM(content)) >= 15
-         ORDER BY published_at DESC
-         LIMIT ?`
-      )
-      .bind(capped + 15)
-      .all<{ id: string; content: string }>();
-
-    for (const row of recentRows) {
-      if (samples.length >= capped) break;
-      if (seenIds.has(row.id)) continue;
-      const clean = normalizeSample(row.content);
-      if (!clean || clean === "(媒體帖文)") continue;
-      seenIds.add(row.id);
-      samples.push(clean);
-    }
-  }
-
-  return samples;
+  const { results: recentRows } = await recentStmt.all<PastPostSampleRow>();
+  return selectPastThreadsSamples([], recentRows, { limit: capped, allowPaidLinkPriority });
 }
 
 export async function generateThreadsPostWithGemini(
@@ -240,13 +289,14 @@ export async function generateThreadsPostWithGemini(
     includeSourceUrl?: boolean;
     customInstruction?: string;
     referenceImages?: GeminiReferenceImage[];
+    preloadedSettings?: SettingsMap;
   }
 ): Promise<GeneratedPostResult> {
   if (!env.GEMINI_API_KEY) {
     throw new Error("尚未設定 GEMINI_API_KEY，請於 Cloudflare Workers Secrets 或 .dev.vars 中加入。");
   }
 
-  const settings = await getAllSettings(db, env);
+  const settings = params.preloadedSettings ?? (await getAllSettings(db, env));
   const model = settings.gemini_model || "gemini-4-hydrogen";
   const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
   const tone: PostTone = params.tone || settings.gemini_default_tone || "casual";
@@ -264,7 +314,7 @@ export async function generateThreadsPostWithGemini(
   const maxBodyLength = Math.max(100, configuredMax - prefixReserve - urlReserve);
 
   const pastPosts = settings.gemini_use_past_posts
-    ? await loadPastThreadsSamples(db, params.channel?.id ?? null, settings.gemini_past_posts_limit)
+    ? await loadPastThreadsSamples(db, params.channel, settings.gemini_past_posts_limit)
     : [];
 
   const systemInstruction = buildGeminiSystemInstruction({

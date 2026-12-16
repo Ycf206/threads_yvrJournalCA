@@ -58,7 +58,15 @@ export const api = {
     }),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
-  // System Status & Settings
+  // System Status, Bootstrap & Settings
+  getBootstrap: () =>
+    request<{
+      protected: boolean;
+      authenticated: boolean;
+      status: SystemStatus;
+      channels: Channel[];
+      sources: DataSource[];
+    }>("/api/bootstrap"),
   getStatus: () => request<SystemStatus>("/api/status"),
   updateSettings: (payload: Record<string, unknown>) =>
     request<{ ok: boolean }>("/api/settings", {

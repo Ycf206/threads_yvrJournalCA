@@ -74,11 +74,15 @@ export function LogsTab({ notify }: LogsTabProps) {
   }, [level, category, search, fromDate, toDate, offset, notify]);
 
   useEffect(() => {
+    if (!search.trim()) {
+      void loadLogs();
+      return;
+    }
     const timer = setTimeout(() => {
       void loadLogs();
-    }, 150);
+    }, 180);
     return () => clearTimeout(timer);
-  }, [loadLogs]);
+  }, [loadLogs, search]);
 
   async function handleClearAll() {
     if (!confirm("確定要清空所有系統日誌？")) return;

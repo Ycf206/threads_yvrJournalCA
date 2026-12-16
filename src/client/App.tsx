@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   FileText,
@@ -13,15 +13,31 @@ import {
 } from "lucide-react";
 import type { Channel, DataSource, PostComposeDraft, SystemStatus } from "../shared/types";
 import { api, ApiError } from "./api";
-import { PostEditorModal } from "./components/PostEditorModal";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { FeedTab } from "./tabs/FeedTab";
-import { SourcesTab } from "./tabs/SourcesTab";
-import { AmazonTab } from "./tabs/AmazonTab";
-import { PostsTab } from "./tabs/PostsTab";
-import { AnalyticsTab } from "./tabs/AnalyticsTab";
-import { SettingsTab } from "./tabs/SettingsTab";
-import { LogsTab } from "./tabs/LogsTab";
+
+// Lazy-load secondary tabs & editor modal so Tab 1 (資訊) boots with a minimal initial JS bundle
+const PostEditorModal = lazy(() =>
+  import("./components/PostEditorModal").then((m) => ({ default: m.PostEditorModal }))
+);
+const SourcesTab = lazy(() =>
+  import("./tabs/SourcesTab").then((m) => ({ default: m.SourcesTab }))
+);
+const AmazonTab = lazy(() =>
+  import("./tabs/AmazonTab").then((m) => ({ default: m.AmazonTab }))
+);
+const PostsTab = lazy(() =>
+  import("./tabs/PostsTab").then((m) => ({ default: m.PostsTab }))
+);
+const AnalyticsTab = lazy(() =>
+  import("./tabs/AnalyticsTab").then((m) => ({ default: m.AnalyticsTab }))
+);
+const SettingsTab = lazy(() =>
+  import("./tabs/SettingsTab").then((m) => ({ default: m.SettingsTab }))
+);
+const LogsTab = lazy(() =>
+  import("./tabs/LogsTab").then((m) => ({ default: m.LogsTab }))
+);
 
 type TabId = "feed" | "sources" | "amazon" | "posts" | "analytics" | "settings" | "logs";
 
@@ -64,18 +80,21 @@ export function App() {
         setLoadingBootstrap(true);
       }
       try {
-        const [statusRes, chRes, srcRes] = await Promise.all([
-          api.getStatus(),
-          api.getChannels(),
-          api.getSources(),
-        ]);
+        const res = await api.getBootstrap();
         lastBootstrapAtRef.current = Date.now();
-        setStatus(statusRes);
-        setChannels(chRes.channels);
-        setSources(srcRes.sources);
+        setAuthProtected(res.protected);
+        setAuthenticated(res.authenticated);
+        setStatus(res.status);
+        setChannels(res.channels);
+        setSources(res.sources);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
+          setAuthProtected(true);
           setAuthenticated(false);
+          return;
+        }
+        if (err instanceof ApiError && err.status === 403 && err.code === "ACCESS_DENIED") {
+          setAccessDeniedError(err.message);
           return;
         }
         if (!silent) {
@@ -89,6 +108,17 @@ export function App() {
     },
     [notify]
   );
+
+  // Single-request startup: /api/bootstrap checks Access + session auth and returns status/channels/sources at once
+  useEffect(() => {
+    void (async () => {
+      try {
+        await loadBootstrap();
+      } finally {
+        setAuthChecked(true);
+      }
+    })();
+  }, [loadBootstrap]);
 
   // Keep shared sources & system status fresh when returning to an idle browser tab
   useEffect(() => {
@@ -119,27 +149,6 @@ export function App() {
       void loadBootstrap({ silent: true });
     }
   }
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const auth = await api.getAuthStatus();
-        setAuthProtected(auth.protected);
-        setAuthenticated(auth.authenticated);
-        if (auth.authenticated) {
-          await loadBootstrap();
-        }
-      } catch (err) {
-        if (err instanceof ApiError && err.status === 403 && err.code === "ACCESS_DENIED") {
-          setAccessDeniedError(err.message);
-        } else {
-          notify("error", err instanceof Error ? err.message : "無法連線至 Worker API");
-        }
-      } finally {
-        setAuthChecked(true);
-      }
-    })();
-  }, [loadBootstrap, notify]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -331,82 +340,99 @@ export function App() {
                 refreshSignal={refreshSignal}
                 onOpenPostComposer={(draft) => openPostComposer(draft)}
                 onDataMutated={() => {
-                  void loadBootstrap();
+                  void loadBootstrap({ silent: true });
                   setRefreshSignal((s) => s + 1);
                 }}
                 notify={notify}
               />
             )}
 
-            {activeTab === "sources" && status && (
-              <SourcesTab
-                sources={sources}
-                crawlerEnabled={status.crawlerEnabled}
-                onRefresh={loadBootstrap}
-                notify={notify}
-              />
-            )}
+            {activeTab !== "feed" && status && (
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center py-20 text-xs text-slate-500">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin" /> 載入分頁中...
+                  </div>
+                }
+              >
+                {activeTab === "sources" && (
+                  <SourcesTab
+                    sources={sources}
+                    crawlerEnabled={status.crawlerEnabled}
+                    onRefresh={loadBootstrap}
+                    notify={notify}
+                  />
+                )}
 
-            {activeTab === "amazon" && status && (
-              <AmazonTab
-                channels={channels}
-                initialStyleReference={status.amazonStyleReference}
-                defaultEmoji={status.geminiDefaultEmoji}
-                username={status.threadsToken.username ?? "yvr_journal.ca"}
-                r2UploadsConfigured={status.secrets.r2UploadsConfigured}
-                onPublished={() => {
-                  void loadBootstrap();
-                  setRefreshSignal((s) => s + 1);
-                }}
-                notify={notify}
-              />
-            )}
+                {activeTab === "amazon" && (
+                  <AmazonTab
+                    channels={channels}
+                    initialStyleReference={status.amazonStyleReference}
+                    defaultEmoji={status.geminiDefaultEmoji}
+                    username={status.threadsToken.username ?? "yvr_journal.ca"}
+                    r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+                    onPublished={() => {
+                      void loadBootstrap({ silent: true });
+                      setRefreshSignal((s) => s + 1);
+                    }}
+                    notify={notify}
+                  />
+                )}
 
-            {activeTab === "posts" && status && (
-              <PostsTab
-                channels={channels}
-                defaultSyncLimit={status.threadsSyncLimit}
-                refreshSignal={refreshSignal}
-                onOpenComposer={() => openPostComposer(null)}
-                notify={notify}
-              />
-            )}
+                {activeTab === "posts" && (
+                  <PostsTab
+                    channels={channels}
+                    defaultSyncLimit={status.threadsSyncLimit}
+                    refreshSignal={refreshSignal}
+                    onOpenComposer={() => openPostComposer(null)}
+                    notify={notify}
+                  />
+                )}
 
-            {activeTab === "analytics" && status && (
-              <AnalyticsTab notify={notify} />
-            )}
+                {activeTab === "analytics" && <AnalyticsTab notify={notify} />}
 
-            {activeTab === "settings" && status && (
-              <SettingsTab
-                channels={channels}
-                status={status}
-                onRefresh={loadBootstrap}
-                notify={notify}
-              />
-            )}
+                {activeTab === "settings" && (
+                  <SettingsTab
+                    channels={channels}
+                    status={status}
+                    onRefresh={loadBootstrap}
+                    notify={notify}
+                  />
+                )}
 
-            {activeTab === "logs" && status && (
-              <LogsTab notify={notify} />
+                {activeTab === "logs" && <LogsTab notify={notify} />}
+              </Suspense>
             )}
           </>
         )}
       </main>
 
       {editorOpen && status && (
-        <PostEditorModal
-          draft={editorDraft}
-          channels={channels}
-          defaultTone={status.geminiDefaultTone}
-          defaultEmoji={status.geminiDefaultEmoji}
-          username={status.threadsToken.username ?? "yvr_journal.ca"}
-          r2UploadsConfigured={status.secrets.r2UploadsConfigured}
-          onClose={() => setEditorOpen(false)}
-          onPublished={() => {
-            void loadBootstrap();
-            setRefreshSignal((s) => s + 1);
-          }}
-          notify={notify}
-        />
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+              <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                載入編輯器中...
+              </div>
+            </div>
+          }
+        >
+          <PostEditorModal
+            draft={editorDraft}
+            channels={channels}
+            defaultTone={status.geminiDefaultTone}
+            defaultEmoji={status.geminiDefaultEmoji}
+            username={status.threadsToken.username ?? "yvr_journal.ca"}
+            r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+            onClose={() => setEditorOpen(false)}
+            onPublished={() => {
+              void loadBootstrap({ silent: true });
+              setRefreshSignal((s) => s + 1);
+            }}
+            notify={notify}
+          />
+        </Suspense>
       )}
 
       <ToastContainer

@@ -26,6 +26,43 @@ import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
 
+/**
+ * Matches a source's category (e.g. 時事 / 餐飲 / 購物 / 活動 / 交通) to the most relevant
+ * Threads channel so one-click Gemini generation packs matching past-post style samples immediately.
+ */
+function inferDefaultChannelIdForSource(
+  sourceCategory: string | undefined,
+  channels: Channel[]
+): string | null {
+  if (channels.length === 0) return null;
+  const cat = (sourceCategory ?? "").trim();
+  if (!cat) return channels[0]?.id ?? null;
+
+  const patternsByCategory: Record<string, RegExp> = {
+    時事: /時事|新聞|news/i,
+    餐飲: /飲食|美食|餐飲|food/i,
+    購物: /購物|優惠|deal|shopping/i,
+    活動: /活動|生活|event|lifestyle/i,
+    交通: /交通|生活|transit|lifestyle/i,
+    影視: /影視|娛樂|entertainment/i,
+    遊戲: /遊戲|gaming/i,
+    財經: /財經|經濟|finance/i,
+  };
+
+  const direct = channels.find(
+    (c) => c.name.includes(cat) || cat.includes(c.name.replace(/台$/, ""))
+  );
+  if (direct) return direct.id;
+
+  const re = patternsByCategory[cat];
+  if (re) {
+    const matched = channels.find((c) => re.test(`${c.name} ${c.slug}`));
+    if (matched) return matched.id;
+  }
+
+  return channels[0]?.id ?? null;
+}
+
 interface FeedTabProps {
   channels: Channel[];
   sources: DataSource[];
@@ -124,11 +161,17 @@ export function FeedTab({
   );
 
   useEffect(() => {
+    // Only debounce while typing in search; load immediately on mount, source switch, page switch, or refresh
+    const delayMs = search.trim() ? 180 : 0;
+    if (delayMs === 0) {
+      void loadFeed();
+      return;
+    }
     const timer = setTimeout(() => {
       void loadFeed();
-    }, 150);
+    }, delayMs);
     return () => clearTimeout(timer);
-  }, [loadFeed, refreshSignal]);
+  }, [loadFeed, refreshSignal, search]);
 
   // Auto-refresh feed when returning to an idle browser tab (mobile wake / bfcache) or periodically while visible
   useEffect(() => {
@@ -188,13 +231,20 @@ export function FeedTab({
   async function handleGenerate(item: FeedItem) {
     setGeneratingId(item.id);
     try {
-      const targetChannelId = item.channel_id || channels[0]?.id || null;
+      const src = sources.find((s) => s.id === item.source_id);
+      const targetChannelId =
+        item.channel_id || inferDefaultChannelIdForSource(src?.category, channels);
       const res = await api.generatePostFromFeed(item.id, {
         channelId: targetChannelId,
         tone: selectedTone,
         includeSourceUrl: Boolean(item.affiliate_url),
       });
-      notify("success", "已由 Gemini 生成帖文");
+      notify(
+        "success",
+        res.pastPostsUsed > 0
+          ? `已由 Gemini 生成帖文（參考 ${res.pastPostsUsed} 篇過往帖文）`
+          : "已由 Gemini 生成帖文"
+      );
       onOpenPostComposer(res.draft);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");

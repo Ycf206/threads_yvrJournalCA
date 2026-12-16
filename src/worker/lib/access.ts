@@ -1,6 +1,16 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+// Cache public Cloudflare Access JWKS & imported read-only RS256 CryptoKeys per teamDomain
+// (5 min TTL, automatically bypassed on unknown `kid` rotation). Never stores user/request state.
+const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+interface CachedTeamJwks {
+  expiresAt: number;
+  keys: JwkKey[];
+  imported: Map<string, CryptoKey>;
+}
+const teamJwksCache = new Map<string, CachedTeamJwks>();
+
 export interface AccessJwtPayload {
   aud?: string | string[];
   email?: string;
@@ -66,6 +76,33 @@ export interface JwkKey extends JsonWebKey {
   use?: string;
 }
 
+async function getImportedRsaKey(
+  jwk: JwkKey,
+  cacheMap?: Map<string, CryptoKey>
+): Promise<CryptoKey | null> {
+  if (jwk.kty !== "RSA") return null;
+  const cacheKey = jwk.kid || (jwk.n ? `n:${jwk.n.slice(0, 24)}` : "");
+  if (cacheMap && cacheKey) {
+    const existing = cacheMap.get(cacheKey);
+    if (existing) return existing;
+  }
+  try {
+    const imported = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    if (cacheMap && cacheKey) {
+      cacheMap.set(cacheKey, imported);
+    }
+    return imported;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Verifies a Cloudflare Access RS256 JWT against a provided set of JWKs.
  * Exported separately so unit tests can verify cryptographic signatures offline.
@@ -74,7 +111,8 @@ export async function verifyAccessJwtWithJwks(
   token: string,
   jwks: JwkKey[],
   config: AccessVerifyConfig,
-  nowSec: number = Math.floor(Date.now() / 1000)
+  nowSec: number = Math.floor(Date.now() / 1000),
+  importedKeyCache?: Map<string, CryptoKey>
 ): Promise<AccessVerifyResult> {
   const parts = token.trim().split(".");
   if (parts.length !== 3) {
@@ -152,15 +190,9 @@ export async function verifyAccessJwtWithJwks(
   const signingInput = encoder.encode(`${headerSeg}.${payloadSeg}`);
 
   for (const jwk of candidateKeys) {
-    if (jwk.kty !== "RSA") continue;
+    const cryptoKey = await getImportedRsaKey(jwk, importedKeyCache);
+    if (!cryptoKey) continue;
     try {
-      const cryptoKey = await crypto.subtle.importKey(
-        "jwk",
-        jwk,
-        { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-        false,
-        ["verify"]
-      );
       const valid = await crypto.subtle.verify(
         "RSASSA-PKCS1-v1_5",
         cryptoKey,
@@ -182,30 +214,9 @@ export async function verifyAccessJwtWithJwks(
   return { ok: false, error: "Cloudflare Access JWT 簽章驗證失敗" };
 }
 
-/**
- * Fetches Cloudflare Access public JWKS from `<teamDomain>/cdn-cgi/access/certs`
- * (using edge caching without module-level mutable state) and verifies the request's JWT.
- */
-export async function verifyCloudflareAccessRequest(
-  request: Request,
-  config: AccessVerifyConfig,
-  cookieToken?: string
-): Promise<AccessVerifyResult> {
-  const headerToken = request.headers.get("cf-access-jwt-assertion")?.trim();
-  const token = headerToken || cookieToken?.trim();
-
-  if (!token) {
-    return {
-      ok: false,
-      error: "缺少 Cloudflare Access 驗證標頭 (Cf-Access-Jwt-Assertion)，請透過 Cloudflare Access 登入。",
-    };
-  }
-
-  const teamDomain = normalizeAccessTeamDomain(config.teamDomain);
-  if (!teamDomain) {
-    return { ok: false, error: "CF_ACCESS_TEAM_DOMAIN 設定無效" };
-  }
-
+async function fetchTeamJwks(
+  teamDomain: string
+): Promise<{ ok: true; entry: CachedTeamJwks } | { ok: false; error: string }> {
   const certsUrl = `${teamDomain}/cdn-cgi/access/certs`;
   let resp: Response;
   try {
@@ -235,5 +246,59 @@ export async function verifyCloudflareAccessRequest(
   } catch {
     return { ok: false, error: "Cloudflare Access 公鑰回應格式無效" };
   }
-  return verifyAccessJwtWithJwks(token, keys, config);
+
+  const entry: CachedTeamJwks = {
+    expiresAt: Date.now() + JWKS_CACHE_TTL_MS,
+    keys,
+    imported: new Map(),
+  };
+  teamJwksCache.set(teamDomain, entry);
+  return { ok: true, entry };
+}
+
+/**
+ * Fetches Cloudflare Access public JWKS from `<teamDomain>/cdn-cgi/access/certs`
+ * (cached per teamDomain with automatic refresh on key rotation) and verifies the request's JWT.
+ */
+export async function verifyCloudflareAccessRequest(
+  request: Request,
+  config: AccessVerifyConfig,
+  cookieToken?: string
+): Promise<AccessVerifyResult> {
+  const headerToken = request.headers.get("cf-access-jwt-assertion")?.trim();
+  const token = headerToken || cookieToken?.trim();
+
+  if (!token) {
+    return {
+      ok: false,
+      error: "缺少 Cloudflare Access 驗證標頭 (Cf-Access-Jwt-Assertion)，請透過 Cloudflare Access 登入。",
+    };
+  }
+
+  const teamDomain = normalizeAccessTeamDomain(config.teamDomain);
+  if (!teamDomain) {
+    return { ok: false, error: "CF_ACCESS_TEAM_DOMAIN 設定無效" };
+  }
+
+  // Peek JWT header `kid` to detect key rotation immediately without waiting for TTL expiry
+  const headerSeg = token.split(".")[0] ?? "";
+  const tokenKid = headerSeg
+    ? decodeBase64UrlJson<{ kid?: string }>(headerSeg)?.kid
+    : undefined;
+
+  let cached = teamJwksCache.get(teamDomain);
+  const cacheHit =
+    cached &&
+    Date.now() < cached.expiresAt &&
+    (!tokenKid || cached.keys.some((k) => k.kid === tokenKid));
+
+  if (!cacheHit) {
+    const fetched = await fetchTeamJwks(teamDomain);
+    if (!fetched.ok) {
+      return { ok: false, error: fetched.error };
+    }
+    cached = fetched.entry;
+  }
+
+  return verifyAccessJwtWithJwks(token, cached!.keys, config, undefined, cached!.imported);
 }

@@ -1529,7 +1529,7 @@ export async function crawlSingleSource(
       freshCandidates.push(candidate);
     }
 
-    // Deduplicate within batch and compute SHA-256 keys
+    // Deduplicate within batch and compute SHA-256 keys in parallel via WebCrypto
     const prepared: Array<{
       candidate: CrawledItemCandidate;
       canonicalUrl: string;
@@ -1540,12 +1540,15 @@ export async function crawlSingleSource(
     const batchTitles = new Set<string>();
     const batchExternalIds = new Set<string>();
 
-    for (const candidate of freshCandidates) {
-      const keys = await computeDedupeKeys(
-        candidate.url,
-        candidate.title,
-        candidate.externalId
-      );
+    const computedKeys = await Promise.all(
+      freshCandidates.map((candidate) =>
+        computeDedupeKeys(candidate.url, candidate.title, candidate.externalId)
+      )
+    );
+
+    for (let idx = 0; idx < freshCandidates.length; idx++) {
+      const candidate = freshCandidates[idx];
+      const keys = computedKeys[idx];
       const extId = candidate.externalId?.trim() || null;
       if (
         batchHashes.has(keys.dedupeHash) ||
@@ -1926,21 +1929,35 @@ export async function runScheduledCrawl(
     return { skipped: false, results: [] };
   }
 
-  const results: CrawlSourceResult[] = [];
+  // Pre-compute gentle slot staggers for non-10m sources during manual crawl-all
+  // so they don't all pile onto the exact same top-of-hour Cron tick.
   let nonTenMinCounter = 0;
-  for (const source of dueSources) {
-    // Spread non-10m sources across consecutive 10-min slots during manual crawl-all
-    // so they don't all pile onto the exact same top-of-hour Cron tick.
-    const staggerSlots =
+  const tasks = dueSources.map((source) => ({
+    source,
+    staggerSlots:
       options?.ignoreSchedule && source.frequency_minutes >= 60
         ? Math.floor(nonTenMinCounter++ / 3) % 6
-        : 0;
-    const res = await crawlSingleSource(db, env, source, {
-      manual: options?.manual,
-      staggerSlots,
-    });
-    results.push(res);
-  }
+        : 0,
+  }));
+
+  // Run with bounded 3-way concurrency: cuts Cron & crawl-all wall time ~3x while staying
+  // safely below Cloudflare Workers' 6 simultaneous outbound connection limit.
+  const results = new Array<CrawlSourceResult>(tasks.length);
+  const concurrency = Math.min(3, tasks.length);
+  let cursor = 0;
+
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (cursor < tasks.length) {
+      const idx = cursor++;
+      const task = tasks[idx];
+      results[idx] = await crawlSingleSource(db, env, task.source, {
+        manual: options?.manual,
+        staggerSlots: task.staggerSlots,
+      });
+    }
+  });
+
+  await Promise.all(workers);
 
   return { skipped: false, results };
 }
