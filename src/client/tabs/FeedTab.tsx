@@ -67,51 +67,61 @@ export function FeedTab({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const fetchSeqRef = useRef(0);
   const deletedIdsRef = useRef<Set<string>>(new Set());
+  const lastFetchedAtRef = useRef<number>(0);
 
   useEffect(() => {
     setSelectedTone(defaultTone);
   }, [defaultTone]);
 
-  const loadFeed = useCallback(async () => {
-    const seq = ++fetchSeqRef.current;
-    setLoading(true);
-    let clampingPage = false;
-    try {
-      const res = await api.getFeed({
-        sourceId: sourceId || undefined,
-        search: search.trim() || undefined,
-        retentionDays: 1,
-        limit: pageSize,
-        offset: (page - 1) * pageSize,
-      });
-      // Ignore stale in-flight responses if a newer fetch or delete already happened
-      if (seq !== fetchSeqRef.current) return;
+  const loadFeed = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const seq = ++fetchSeqRef.current;
+      if (!silent) {
+        setLoading(true);
+      }
+      let clampingPage = false;
+      try {
+        const res = await api.getFeed({
+          sourceId: sourceId || undefined,
+          search: search.trim() || undefined,
+          retentionDays: 1,
+          limit: pageSize,
+          offset: (page - 1) * pageSize,
+        });
+        // Ignore stale in-flight responses if a newer fetch or delete already happened
+        if (seq !== fetchSeqRef.current) return;
+        lastFetchedAtRef.current = Date.now();
 
-      const filterDeleted = (list: FeedItem[]) =>
-        list.filter((it) => !deletedIdsRef.current.has(it.id));
+        const filterDeleted = (list: FeedItem[]) =>
+          list.filter((it) => !deletedIdsRef.current.has(it.id));
 
-      const maxValidPage = Math.max(1, Math.ceil(res.total / pageSize));
-      if (res.items.length === 0 && res.total > 0 && page > maxValidPage) {
-        clampingPage = true;
-        setTotal(res.total);
+        const maxValidPage = Math.max(1, Math.ceil(res.total / pageSize));
+        if (res.items.length === 0 && res.total > 0 && page > maxValidPage) {
+          clampingPage = true;
+          setTotal(res.total);
+          setFutureItems(filterDeleted(res.futureItems ?? []));
+          setOngoingEvents(filterDeleted(res.ongoingEvents ?? []));
+          setPage(maxValidPage);
+          return;
+        }
+        setItems(filterDeleted(res.items));
         setFutureItems(filterDeleted(res.futureItems ?? []));
         setOngoingEvents(filterDeleted(res.ongoingEvents ?? []));
-        setPage(maxValidPage);
-        return;
+        setTotal(res.total);
+      } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
+        if (!silent) {
+          notify("error", err instanceof Error ? err.message : "載入資訊失敗");
+        }
+      } finally {
+        if (!silent && !clampingPage && seq === fetchSeqRef.current) {
+          setLoading(false);
+        }
       }
-      setItems(filterDeleted(res.items));
-      setFutureItems(filterDeleted(res.futureItems ?? []));
-      setOngoingEvents(filterDeleted(res.ongoingEvents ?? []));
-      setTotal(res.total);
-    } catch (err) {
-      if (seq !== fetchSeqRef.current) return;
-      notify("error", err instanceof Error ? err.message : "載入資訊失敗");
-    } finally {
-      if (!clampingPage && seq === fetchSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [sourceId, search, page, pageSize, notify]);
+    },
+    [sourceId, search, page, pageSize, notify]
+  );
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -119,6 +129,43 @@ export function FeedTab({
     }, 150);
     return () => clearTimeout(timer);
   }, [loadFeed, refreshSignal]);
+
+  // Auto-refresh feed when returning to an idle browser tab (mobile wake / bfcache) or periodically while visible
+  useEffect(() => {
+    const STALE_RELOAD_MS = 30_000;
+    const POLL_INTERVAL_MS = 3 * 60_000;
+
+    const refreshIfStale = (force = false) => {
+      if (document.visibilityState !== "visible") return;
+      if (force || Date.now() - lastFetchedAtRef.current >= STALE_RELOAD_MS) {
+        void loadFeed({ silent: true });
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshIfStale(false);
+      }
+    };
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      refreshIfStale(event.persisted);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("pageshow", handlePageShow);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadFeed({ silent: true });
+      }
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("pageshow", handlePageShow);
+      window.clearInterval(intervalId);
+    };
+  }, [loadFeed]);
 
   async function handleCrawlNow() {
     setCrawlingAll(true);

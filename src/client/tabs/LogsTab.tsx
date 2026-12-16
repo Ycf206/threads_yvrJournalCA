@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronLeft,
@@ -45,8 +45,10 @@ export function LogsTab({ notify }: LogsTabProps) {
   const limit = 50;
 
   const [pruning, setPruning] = useState(false);
+  const fetchSeqRef = useRef(0);
 
   const loadLogs = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     try {
       const res = await api.getLogs({
@@ -58,12 +60,16 @@ export function LogsTab({ notify }: LogsTabProps) {
         limit,
         offset,
       });
+      if (seq !== fetchSeqRef.current) return;
       setLogs(res.logs);
       setTotal(res.total);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       notify("error", err instanceof Error ? err.message : "載入系統日誌失敗");
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [level, category, search, fromDate, toDate, offset, notify]);
 

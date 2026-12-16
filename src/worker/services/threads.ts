@@ -19,8 +19,8 @@ const FOLLOWERS_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min short-term cache for foll
 const RANGE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min short-term cache per (fromDate, toDate) range
 const MANUAL_SYNC_COOLDOWN_MS = 10 * 1000; // 10s anti-double-click guard only
 const TRANSIENT_BACKOFF_MS = 30 * 1000; // 30s brief outage shield (bypassed on manual sync)
-const FIRST_PASS_POST_METRICS_LIMIT = 30; // Fits safely under Workers 50-subrequest cap alongside account sync
-const BATCH_POST_METRICS_LIMIT = 35; // Dedicated per-post metrics batch cap (< 50 subrequests)
+const FIRST_PASS_POST_METRICS_LIMIT = 20; // Safe under 50-subrequest cap even with retries alongside account sync
+const BATCH_POST_METRICS_LIMIT = 25; // Dedicated per-post metrics batch cap (< 50 subrequests even on retries)
 const MAX_CACHED_RANGES = 8;
 const MAX_INSIGHTS_RANGE_DAYS = 90;
 
@@ -874,15 +874,17 @@ async function persistDailySnapshotsFromInsights(
   }
 }
 
+const BACKOFF_CLOCK_FMT = new Intl.DateTimeFormat("zh-Hant-CA", {
+  timeZone: "America/Vancouver",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
 function formatBackoffClock(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "";
-  return new Intl.DateTimeFormat("zh-Hant-CA", {
-    timeZone: "America/Vancouver",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  }).format(d);
+  return BACKOFF_CLOCK_FMT.format(d);
 }
 
 /**

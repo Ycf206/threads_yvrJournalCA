@@ -322,7 +322,7 @@ app.get("/api/status", async (c) => {
 });
 
 app.put("/api/settings", async (c) => {
-  const body = (await c.req.json()) as Partial<{
+  const body = (await c.req.json().catch(() => null)) as Partial<{
     crawlerEnabled: boolean;
     logRetentionDays: number;
     feedRetentionDays: number;
@@ -338,7 +338,10 @@ app.put("/api/settings", async (c) => {
     amazonStyleReference: string;
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
-  }>;
+  }> | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
 
   const updates: Array<[string, string]> = [];
   if (typeof body.crawlerEnabled === "boolean") {
@@ -513,25 +516,28 @@ app.get("/api/feed", async (c) => {
   const cutoffIso = getVancouverRetentionCutoffIso(1, now);
   const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
 
-  // Immediately purge (1) past-day regular items and (2) events whose end date has arrived (完結當日自動刪除)
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `DELETE FROM feed_items
-       WHERE is_deleted = 0
-         AND is_event = 0
-         AND (
-           (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
-           OR (published_at IS NOT NULL AND published_at < ?)
-         )`
-    ).bind(cutoffIso, tomorrowStartIso, cutoffIso),
-    c.env.DB.prepare(
-      `DELETE FROM feed_items
-       WHERE is_deleted = 0
-         AND is_event = 1
-         AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
-         AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
-    ).bind(todayStr),
-  ]);
+  // On unfiltered Page 1 loads, purge past-day regular items and events whose end date has arrived.
+  // Search/filter/page-2 queries skip the write since SELECT clauses already exclude expired items.
+  if (!sourceId && !search && offset === 0) {
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND is_event = 0
+           AND (
+             (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
+             OR (published_at IS NOT NULL AND published_at < ?)
+           )`
+      ).bind(cutoffIso, tomorrowStartIso, cutoffIso),
+      c.env.DB.prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND is_event = 1
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
+      ).bind(todayStr),
+    ]);
+  }
 
   const commonWhere: string[] = ["f.is_deleted = 0", "f.status != 'published'"];
   const commonParams: unknown[] = [];
@@ -635,10 +641,13 @@ app.post("/api/feed/prune", async (c) => {
 
 app.patch("/api/feed/:id", async (c) => {
   const id = c.req.param("id");
-  const body = (await c.req.json()) as Partial<{
+  const body = (await c.req.json().catch(() => null)) as Partial<{
     channel_id: string | null;
     status: "new" | "drafted" | "published" | "archived";
-  }>;
+  }> | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
 
   const sets: string[] = [];
   const params: unknown[] = [];
@@ -878,7 +887,10 @@ app.get("/api/sources", async (c) => {
 });
 
 app.post("/api/sources/crawler-toggle", async (c) => {
-  const body = (await c.req.json()) as { enabled?: boolean };
+  const body = (await c.req.json().catch(() => null)) as { enabled?: boolean } | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
   const enabled = Boolean(body.enabled);
   await upsertSetting(c.env.DB, "crawler_enabled", String(enabled));
   await writeLog(
@@ -901,11 +913,14 @@ app.put("/api/sources/:id", async (c) => {
     return c.json({ error: "找不到該資料來源" }, 404);
   }
 
-  const body = (await c.req.json()) as Partial<{
+  const body = (await c.req.json().catch(() => null)) as Partial<{
     frequency_minutes: FrequencyMinutes;
     enabled: boolean | number;
     category: string;
-  }>;
+  }> | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
 
   const freq = (body.frequency_minutes ?? existing.frequency_minutes) as FrequencyMinutes;
   const enabled =
@@ -996,7 +1011,7 @@ app.post("/api/sources/:id/crawl", async (c) => {
 app.post("/api/sources/crawl-all", async (c) => {
   const run = await runScheduledCrawl(c.env.DB, c.env, {
     ignoreSchedule: true,
-    maxBatch: 16,
+    maxBatch: 25,
     manual: false, // Respect Friday-only schedule on batch crawl
   });
   return c.json({
@@ -1105,7 +1120,6 @@ app.get("/api/link-preview", async (c) => {
 
   try {
     const preview = await fetchLinkPreview(rawUrl);
-    c.header("Cache-Control", "private, max-age=300");
     return c.json({ ok: true, preview });
   } catch (err) {
     return c.json(
@@ -1199,10 +1213,6 @@ app.post("/api/posts/generate-from-url", async (c) => {
 
   try {
     const nowIso = new Date().toISOString();
-    const refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
-    if (!useUrl && !rawSourceText && refBundle.images.length === 0) {
-      return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
-    }
 
     let syntheticItem: FeedItem;
     let pageInfo: {
@@ -1213,6 +1223,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
     } | null = null;
 
     if (useUrl) {
+      // Fetch target page BEFORE reading R2 reference images so WAF/403 pages don't waste R2 reads
       const page = await fetchPageContentForGemini(rawUrl);
       pageInfo = {
         url: page.url,
@@ -1277,6 +1288,11 @@ app.post("/api/posts/generate-from-url", async (c) => {
         status: "new",
         is_deleted: 0,
       };
+    }
+
+    const refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
+    if (!useUrl && !rawSourceText && refBundle.images.length === 0) {
+      return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
     }
 
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
@@ -1368,7 +1384,7 @@ app.post("/api/amazon/generate", async (c) => {
 
 // Direct publish to Threads (no approval step; supports TEXT, single IMAGE, and 2-20 IMAGE CAROUSEL)
 app.post("/api/posts/publish", async (c) => {
-  const body = (await c.req.json()) as {
+  const body = (await c.req.json().catch(() => null)) as {
     content?: string;
     channel_id?: string | null;
     feed_item_id?: string | null;
@@ -1380,7 +1396,10 @@ app.post("/api/posts/publish", async (c) => {
     source_url?: string | null;
     include_source_url?: boolean;
     source_url_prefix?: string | null;
-  };
+  } | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
 
   const rawBody = body.content?.trim() ?? "";
   if (!rawBody) {
@@ -1552,7 +1571,7 @@ app.get("/api/analytics", async (c) => {
   const safeTo = toDate >= fromDate ? toDate : fromDate;
   const forceRefresh = c.req.query("force") === "1";
 
-  const [byChannelRes, snapshotsRes, insightsRes] = await Promise.all([
+  const [byChannelRes, snapshotsRes, latestFollowersRow, insightsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT
         p.channel_id,
@@ -1579,6 +1598,12 @@ app.get("/api/analytics", async (c) => {
     )
       .bind(safeFrom, safeTo)
       .all<AnalyticsSummary["snapshots"][number] & { synced_at: string }>(),
+    c.env.DB.prepare(
+      `SELECT followers_count FROM account_insights_snapshots
+       WHERE followers_count > 0
+       ORDER BY snapshot_date DESC
+       LIMIT 1`
+    ).first<{ followers_count: number }>(),
     fetchThreadsAccountInsightsRange(c.env.DB, c.env, safeFrom, safeTo, {
       force: forceRefresh,
     }).catch(() => null),
@@ -1624,7 +1649,7 @@ app.get("/api/analytics", async (c) => {
 
   const acctFollowers = insightsRes?.followersCount
     ? insightsRes.followersCount
-    : Number(latestSnapRow?.followers_count ?? 0);
+    : Number(latestSnapRow?.followers_count || latestFollowersRow?.followers_count || 0);
   const acctViews = insightsRes?.ok
     ? insightsRes.views
     : mergedSnapshots.reduce((s, r) => s + r.views, 0);
@@ -1739,7 +1764,10 @@ app.get("/api/channels", async (c) => {
 });
 
 app.post("/api/channels", async (c) => {
-  const body = (await c.req.json()) as Partial<Channel>;
+  const body = (await c.req.json().catch(() => null)) as Partial<Channel> | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
   const name = body.name?.trim();
   if (!name) return c.json({ error: "請輸入分台名稱" }, 400);
 
@@ -1779,7 +1807,10 @@ app.put("/api/channels/:id", async (c) => {
     .first<Channel>();
   if (!existing) return c.json({ error: "找不到該分台" }, 404);
 
-  const body = (await c.req.json()) as Partial<Channel>;
+  const body = (await c.req.json().catch(() => null)) as Partial<Channel> | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
@@ -1837,13 +1868,21 @@ app.get("/api/logs", async (c) => {
     where.push("(message LIKE ? OR metadata_json LIKE ?)");
     params.push(`%${search}%`, `%${search}%`);
   }
+  const logDateRe = /^\d{4}-\d{2}-\d{2}$/;
   if (from) {
     where.push("created_at >= ?");
-    params.push(from);
+    params.push(logDateRe.test(from) ? getVancouverDayStartUtcIso(from) : from);
   }
   if (to) {
-    where.push("created_at <= ?");
-    params.push(to.length === 10 ? `${to}T23:59:59.999Z` : to);
+    if (logDateRe.test(to)) {
+      const [y, m, d] = to.split("-").map(Number);
+      const nextDay = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0)).toISOString().slice(0, 10);
+      where.push("created_at < ?");
+      params.push(getVancouverDayStartUtcIso(nextDay));
+    } else {
+      where.push("created_at <= ?");
+      params.push(to);
+    }
   }
 
   const whereSql = where.join(" AND ");

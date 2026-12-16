@@ -28,33 +28,55 @@ const LARGE_HTML_MAX_RESPONSE_BYTES = 1800 * 1024; // 1.8 MB cap for JSON-LD / N
 const CRON_SLOT_MS = 10 * 60 * 1000; // Cloudflare Cron runs every 10 minutes (:00, :10, :20, :30, :40, :50)
 const CRON_DUE_GRACE_MS = 90 * 1000; // 90s tolerance so execution seconds never skip a 10-min tick
 
+// Cache Intl.DateTimeFormat instances at module scope to avoid expensive ICU allocations inside Cron loops
+const VANCOUVER_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Vancouver",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const VANCOUVER_WEEKDAY_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Vancouver",
+  weekday: "short",
+});
+
+const VANCOUVER_PARTS_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Vancouver",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
 /**
  * Aligns `next_fetch_at` to the 10-minute Cron boundary anchored to the current slot,
  * preventing seconds-level drift (e.g. finishing at :40:12 -> next_fetch_at :50:12 -> skipped at :50:00).
+ * Optional `staggerSlots` gently spreads manual crawl-all sources across consecutive 10-minute Cron ticks
+ * so hourly/6h/12h/24h sources do not all become due on the exact same minute.
  */
 export function computeAlignedNextFetchIso(
   frequencyMinutes: number,
-  now: Date = new Date()
+  now: Date = new Date(),
+  staggerSlots = 0
 ): string {
-  const safeFreqMs = Math.max(10, Math.floor(frequencyMinutes)) * 60 * 1000;
+  const safeFreqMin = Math.max(10, Math.floor(frequencyMinutes));
+  const safeFreqMs = safeFreqMin * 60 * 1000;
   const currentSlotMs = Math.floor(now.getTime() / CRON_SLOT_MS) * CRON_SLOT_MS;
-  return new Date(currentSlotMs + safeFreqMs).toISOString();
+  const maxStaggerSlots = safeFreqMin >= 60 ? Math.min(5, Math.floor(safeFreqMin / 10) - 1) : 0;
+  const effectiveStagger = Math.max(0, Math.min(maxStaggerSlots, Math.floor(staggerSlots)));
+  return new Date(currentSlotMs + safeFreqMs + effectiveStagger * CRON_SLOT_MS).toISOString();
 }
 
 export function getVancouverDateString(date: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Vancouver",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  return VANCOUVER_DATE_FMT.format(date);
 }
 
 export function getVancouverWeekday(date: Date = new Date()): string {
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Vancouver",
-    weekday: "short",
-  }).format(date);
+  return VANCOUVER_WEEKDAY_FMT.format(date);
 }
 
 export function getVancouverDayStartUtcIso(dateStr: string): string {
@@ -63,16 +85,7 @@ export function getVancouverDayStartUtcIso(dateStr: string): string {
   let guessMs = Date.UTC(y, m - 1, d, 8, 0, 0);
 
   for (let i = 0; i < 2; i++) {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "America/Vancouver",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-      hour12: false,
-    }).formatToParts(new Date(guessMs));
+    const parts = VANCOUVER_PARTS_FMT.formatToParts(new Date(guessMs));
     const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
     const hr = Number(map.hour) === 24 ? 0 : Number(map.hour);
     const actualLocalAsUtcMs = Date.UTC(
@@ -1304,7 +1317,7 @@ async function fetchUrlCandidates(
       "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
     },
     redirect: "follow",
-    signal: AbortSignal.timeout(14_000),
+    signal: AbortSignal.timeout(12_000),
   });
 
   if (!response.ok) {
@@ -1414,7 +1427,7 @@ export async function crawlSingleSource(
   db: D1Database,
   env: WorkerEnv,
   source: DataSource,
-  options?: { manual?: boolean }
+  options?: { manual?: boolean; staggerSlots?: number }
 ): Promise<CrawlSourceResult> {
   let config: SourceConfig = {};
   try {
@@ -1425,7 +1438,11 @@ export async function crawlSingleSource(
 
   const now = new Date();
   const nowIso = now.toISOString();
-  const nextFetchIso = computeAlignedNextFetchIso(source.frequency_minutes, now);
+  const nextFetchIso = computeAlignedNextFetchIso(
+    source.frequency_minutes,
+    now,
+    options?.staggerSlots ?? 0
+  );
 
   // Friday-only schedule guard (e.g., T&T weekly eFlyers on Vancouver Friday)
   if (config.fridayOnly && !options?.manual && getVancouverWeekday(now) !== "Fri") {
@@ -1621,6 +1638,27 @@ export async function crawlSingleSource(
       }
     }
 
+    // For Friday-only sources (e.g., T&T eFlyer), if Friday morning hasn't posted new flyers yet,
+    // check again in 3 hours; once captured, wait 24 hours so it runs once per Friday.
+    const effectiveNextFetchIso =
+      config.fridayOnly && !options?.manual && toInsert.length === 0
+        ? new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString()
+        : nextFetchIso;
+
+    const skippedDuplicates = freshCandidates.length - toInsert.length;
+    const logMessage = `抓取「${source.name}」完成：新增 ${toInsert.length} 則（重複 ${skippedDuplicates}、過期略過 ${skippedOutdated}）`;
+    const logMeta = {
+      sourceId: source.id,
+      fetchedCount: candidates.length,
+      insertedCount: toInsert.length,
+      skippedDuplicates,
+      skippedOutdated,
+    };
+
+    // Combine inserts, source schedule update, and system log into ONE D1 batch call
+    // to stay well under Cloudflare Workers Free Tier's 50 D1 queries/invocation cap.
+    const writeBatch: D1PreparedStatement[] = [];
+
     if (toInsert.length > 0) {
       const insertStmt = db.prepare(
         `INSERT OR IGNORE INTO feed_items (
@@ -1631,22 +1669,22 @@ export async function crawlSingleSource(
         ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0, ?, ?, ?)`
       );
 
-      await db.batch(
-        toInsert.map((entry) => {
-          const isEvent =
-            entry.candidate.isEvent || Boolean(entry.candidate.metadata?.isUpcomingEvent) ? 1 : 0;
-          const eventStartDate =
-            entry.candidate.eventStartDate ||
-            (typeof entry.candidate.metadata?.startDate === "string"
-              ? entry.candidate.metadata.startDate.slice(0, 10) || null
-              : null);
-          const eventEndDate =
-            entry.candidate.eventEndDate ||
-            (typeof entry.candidate.metadata?.endDate === "string"
-              ? entry.candidate.metadata.endDate.slice(0, 10) || null
-              : null) ||
-            eventStartDate;
-          return insertStmt.bind(
+      for (const entry of toInsert) {
+        const isEvent =
+          entry.candidate.isEvent || Boolean(entry.candidate.metadata?.isUpcomingEvent) ? 1 : 0;
+        const eventStartDate =
+          entry.candidate.eventStartDate ||
+          (typeof entry.candidate.metadata?.startDate === "string"
+            ? entry.candidate.metadata.startDate.slice(0, 10) || null
+            : null);
+        const eventEndDate =
+          entry.candidate.eventEndDate ||
+          (typeof entry.candidate.metadata?.endDate === "string"
+            ? entry.candidate.metadata.endDate.slice(0, 10) || null
+            : null) ||
+          eventStartDate;
+        writeBatch.push(
+          insertStmt.bind(
             `item_${crypto.randomUUID()}`,
             source.id,
             entry.candidate.externalId,
@@ -1665,47 +1703,43 @@ export async function crawlSingleSource(
             isEvent,
             eventStartDate,
             eventEndDate
-          );
-        })
-      );
+          )
+        );
+      }
     }
 
-    // For Friday-only sources (e.g., T&T eFlyer), if Friday morning hasn't posted new flyers yet,
-    // check again in 3 hours; once captured, wait 24 hours so it runs once per Friday.
-    const effectiveNextFetchIso =
-      config.fridayOnly && !options?.manual && toInsert.length === 0
-        ? new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString()
-        : nextFetchIso;
+    writeBatch.push(
+      db
+        .prepare(
+          `UPDATE data_sources
+           SET last_fetched_at = ?,
+               next_fetch_at = ?,
+               last_status = 'ok',
+               last_error = NULL,
+               last_new_count = ?,
+               total_fetched_count = total_fetched_count + ?,
+               updated_at = ?
+           WHERE id = ?`
+        )
+        .bind(nowIso, effectiveNextFetchIso, toInsert.length, toInsert.length, nowIso, source.id),
+      db
+        .prepare(
+          `INSERT INTO system_logs (id, level, category, message, metadata_json, created_at)
+           VALUES (?, 'success', 'crawler', ?, ?, ?)`
+        )
+        .bind(`log_${crypto.randomUUID()}`, logMessage, JSON.stringify(logMeta), nowIso)
+    );
 
-    await db
-      .prepare(
-        `UPDATE data_sources
-         SET last_fetched_at = ?,
-             next_fetch_at = ?,
-             last_status = 'ok',
-             last_error = NULL,
-             last_new_count = ?,
-             total_fetched_count = total_fetched_count + ?,
-             updated_at = ?
-         WHERE id = ?`
-      )
-      .bind(nowIso, effectiveNextFetchIso, toInsert.length, toInsert.length, nowIso, source.id)
-      .run();
+    await db.batch(writeBatch);
 
-    const skippedDuplicates = freshCandidates.length - toInsert.length;
-
-    await writeLog(
-      db,
-      "success",
-      "crawler",
-      `抓取「${source.name}」完成：新增 ${toInsert.length} 則（重複 ${skippedDuplicates}、過期略過 ${skippedOutdated}）`,
-      {
-        sourceId: source.id,
-        fetchedCount: candidates.length,
-        insertedCount: toInsert.length,
-        skippedDuplicates,
-        skippedOutdated,
-      }
+    console.log(
+      JSON.stringify({
+        level: "success",
+        category: "crawler",
+        message: logMessage,
+        ...logMeta,
+        timestamp: nowIso,
+      })
     );
 
     return {
@@ -1719,24 +1753,44 @@ export async function crawlSingleSource(
     };
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
-    await db
-      .prepare(
-        `UPDATE data_sources
-         SET last_fetched_at = ?,
-             next_fetch_at = ?,
-             last_status = 'error',
-             last_error = ?,
-             last_new_count = 0,
-             updated_at = ?
-         WHERE id = ?`
-      )
-      .bind(nowIso, nextFetchIso, errMessage.slice(0, 500), nowIso, source.id)
-      .run();
+    const errLogMessage = `抓取「${source.name}」失敗：${errMessage}`;
+    const errLogMeta = { sourceId: source.id, url: source.url };
 
-    await writeLog(db, "error", "crawler", `抓取「${source.name}」失敗：${errMessage}`, {
-      sourceId: source.id,
-      url: source.url,
-    });
+    console.error(
+      JSON.stringify({
+        level: "error",
+        category: "crawler",
+        message: errLogMessage,
+        ...errLogMeta,
+        timestamp: nowIso,
+      })
+    );
+
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `UPDATE data_sources
+             SET last_fetched_at = ?,
+                 next_fetch_at = ?,
+                 last_status = 'error',
+                 last_error = ?,
+                 last_new_count = 0,
+                 updated_at = ?
+             WHERE id = ?`
+          )
+          .bind(nowIso, nextFetchIso, errMessage.slice(0, 500), nowIso, source.id),
+        db
+          .prepare(
+            `INSERT INTO system_logs (id, level, category, message, metadata_json, created_at)
+             VALUES (?, 'error', 'crawler', ?, ?, ?)`
+          )
+          .bind(`log_${crypto.randomUUID()}`, errLogMessage, JSON.stringify(errLogMeta), nowIso),
+      ]);
+    } catch {
+      // Fallback: log separately if batch fails
+      await writeLog(db, "error", "crawler", errLogMessage, errLogMeta);
+    }
 
     return {
       sourceId: source.id,
@@ -1845,17 +1899,21 @@ export async function runScheduledCrawl(
   }
 
   const maxBatch = Math.min(
-    18,
+    25,
     Math.max(1, options?.maxBatch ?? settings.max_sources_per_cron ?? 6)
   );
   // Add 90s grace window so slight clock jitter or legacy unaligned timestamps never miss a 10-min Cron tick
   const dueThresholdIso = new Date(Date.now() + CRON_DUE_GRACE_MS).toISOString();
 
+  // Scheduled runs prioritize the MOST OVERDUE sources first (NULL or oldest next_fetch_at)
+  // so 10-minute sources can never starve 1h / 6h / 12h / 24h sources at top-of-hour peaks.
   const query = options?.ignoreSchedule
     ? `SELECT * FROM data_sources WHERE enabled = 1 ORDER BY frequency_minutes ASC, COALESCE(last_fetched_at, '') ASC LIMIT ?`
     : `SELECT * FROM data_sources
        WHERE enabled = 1 AND (next_fetch_at IS NULL OR next_fetch_at <= ?)
-       ORDER BY frequency_minutes ASC, COALESCE(next_fetch_at, '') ASC
+       ORDER BY CASE WHEN next_fetch_at IS NULL THEN 0 ELSE 1 END ASC,
+                next_fetch_at ASC,
+                frequency_minutes ASC
        LIMIT ?`;
 
   const stmt = options?.ignoreSchedule
@@ -1869,8 +1927,18 @@ export async function runScheduledCrawl(
   }
 
   const results: CrawlSourceResult[] = [];
+  let nonTenMinCounter = 0;
   for (const source of dueSources) {
-    const res = await crawlSingleSource(db, env, source, { manual: options?.manual });
+    // Spread non-10m sources across consecutive 10-min slots during manual crawl-all
+    // so they don't all pile onto the exact same top-of-hour Cron tick.
+    const staggerSlots =
+      options?.ignoreSchedule && source.frequency_minutes >= 60
+        ? Math.floor(nonTenMinCounter++ / 3) % 6
+        : 0;
+    const res = await crawlSingleSource(db, env, source, {
+      manual: options?.manual,
+      staggerSlots,
+    });
     results.push(res);
   }
 

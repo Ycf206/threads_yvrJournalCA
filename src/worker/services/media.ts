@@ -153,7 +153,7 @@ export async function deleteManagedR2Image(env: WorkerEnv, key: string): Promise
 const MAX_GEMINI_REF_IMAGE_BYTES = 5 * 1024 * 1024; // Keep multimodal payload fast & lean
 
 function uint8ArrayToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000;
+  const chunkSize = 0x2000;
   let binary = "";
   for (let i = 0; i < bytes.length; i += chunkSize) {
     const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
@@ -206,12 +206,23 @@ export async function pruneOrphanedR2Uploads(
 ): Promise<number> {
   if (!bucket) return 0;
   const cutoffMs = Date.now() - Math.max(1, maxAgeHours) * 60 * 60 * 1000;
-  const listed = await bucket.list({ prefix: R2_UPLOAD_PREFIX, limit: 200 });
-  const staleKeys = listed.objects
-    .filter((obj) => isSafeManagedUploadKey(obj.key) && obj.uploaded.getTime() < cutoffMs)
-    .map((obj) => obj.key);
+  let cursor: string | undefined;
+  let totalDeleted = 0;
 
-  if (staleKeys.length === 0) return 0;
-  await bucket.delete(staleKeys);
-  return staleKeys.length;
+  for (let page = 0; page < 3; page++) {
+    const listed = await bucket.list({ prefix: R2_UPLOAD_PREFIX, limit: 200, cursor });
+    const staleKeys = listed.objects
+      .filter((obj) => isSafeManagedUploadKey(obj.key) && obj.uploaded.getTime() < cutoffMs)
+      .map((obj) => obj.key);
+
+    if (staleKeys.length > 0) {
+      await bucket.delete(staleKeys);
+      totalDeleted += staleKeys.length;
+    }
+
+    if (!listed.truncated) break;
+    cursor = listed.cursor;
+  }
+
+  return totalDeleted;
 }

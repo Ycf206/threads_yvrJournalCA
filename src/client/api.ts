@@ -29,6 +29,7 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     credentials: "same-origin",
+    cache: "no-store",
     ...init,
     headers: {
       "Content-Type": "application/json",
@@ -289,6 +290,7 @@ export const api = {
     const res = await fetch("/api/media/upload", {
       method: "POST",
       credentials: "same-origin",
+      cache: "no-store",
       body: form,
     });
     const data = (await res.json().catch(() => ({}))) as {

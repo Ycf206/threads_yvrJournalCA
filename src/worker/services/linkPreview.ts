@@ -412,21 +412,70 @@ export function extractPageContentFromHtml(html: string, finalUrl: string): Extr
   };
 }
 
+const MAX_REDIRECT_HOPS = 4;
+
+/**
+ * Fetches a public HTTP(S) URL while manually validating every redirect hop
+ * against SSRF rules so redirects can never reach localhost or private networks.
+ */
+async function fetchSafePublicUrl(
+  rawUrl: string,
+  headers: Record<string, string>,
+  timeoutMs: number
+): Promise<{ response: Response; finalUrl: string }> {
+  let currentUrl = new URL(rawUrl.trim()).toString();
+  const deadline = Date.now() + timeoutMs;
+
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    if (!isSafePublicPreviewUrl(currentUrl)) {
+      throw new Error("目標網址或轉址位址不在允許的公開網路範圍內");
+    }
+    const remainingMs = Math.max(1_500, deadline - Date.now());
+    const resp = await fetch(currentUrl, {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(remainingMs),
+    });
+
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get("location")?.trim();
+      await resp.body?.cancel().catch(() => undefined);
+      if (!location || hop === MAX_REDIRECT_HOPS) {
+        return { response: resp, finalUrl: currentUrl };
+      }
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(location, currentUrl).toString();
+      } catch {
+        throw new Error("目標網址轉址格式無效");
+      }
+      if (!isSafePublicPreviewUrl(nextUrl)) {
+        throw new Error("不支援存取重導向至內部或非公開網段的連結");
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+
+    return { response: resp, finalUrl: currentUrl };
+  }
+
+  throw new Error("網頁轉址次數過多，無法讀取內容");
+}
+
 export async function fetchPageContentForGemini(rawUrl: string): Promise<ExtractedPageContent> {
   if (!isSafePublicPreviewUrl(rawUrl)) {
     throw new Error("請輸入有效的公開網頁連結（https://...）");
   }
 
-  const targetUrl = new URL(rawUrl.trim()).toString();
-  const resp = await fetch(targetUrl, {
-    headers: {
+  const { response: resp, finalUrl } = await fetchSafePublicUrl(
+    rawUrl,
+    {
       "User-Agent": USER_AGENT,
       Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
       "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
     },
-    redirect: "follow",
-    signal: AbortSignal.timeout(12_000),
-  });
+    12_000
+  );
 
   if (resp.status === 401 || resp.status === 403 || resp.status === 429) {
     throw new Error(
@@ -437,7 +486,6 @@ export async function fetchPageContentForGemini(rawUrl: string): Promise<Extract
     throw new Error(`無法開啟此連結（HTTP ${resp.status}），請確認網址是否正確。`);
   }
 
-  const finalUrl = resp.url && isSafePublicPreviewUrl(resp.url) ? resp.url : targetUrl;
   const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
 
   if (contentType.includes("text/plain")) {
@@ -517,17 +565,16 @@ export async function fetchLinkPreview(rawUrl: string): Promise<LinkPreviewData>
   const fallbackDomain = fallbackParsed.hostname.replace(/^www\./i, "");
 
   try {
-    const resp = await fetch(fallbackParsed.toString(), {
-      headers: {
+    const { response: resp, finalUrl } = await fetchSafePublicUrl(
+      fallbackParsed.toString(),
+      {
         "User-Agent": USER_AGENT,
         Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
       },
-      redirect: "follow",
-      signal: AbortSignal.timeout(8_000),
-    });
+      8_000
+    );
 
-    const finalUrl = resp.url && isSafePublicPreviewUrl(resp.url) ? resp.url : fallbackParsed.toString();
     const contentType = (resp.headers.get("content-type") ?? "").toLowerCase();
 
     if (!resp.ok || (!contentType.includes("text/html") && !contentType.includes("xhtml"))) {

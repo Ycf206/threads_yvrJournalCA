@@ -207,11 +207,19 @@ export async function verifyCloudflareAccessRequest(
   }
 
   const certsUrl = `${teamDomain}/cdn-cgi/access/certs`;
-  const resp = await fetch(certsUrl, {
-    headers: { Accept: "application/json" },
-    cf: { cacheTtl: 300, cacheEverything: true },
-    signal: AbortSignal.timeout(8_000),
-  } as RequestInit);
+  let resp: Response;
+  try {
+    resp = await fetch(certsUrl, {
+      headers: { Accept: "application/json" },
+      cf: { cacheTtl: 300, cacheEverything: true },
+      signal: AbortSignal.timeout(8_000),
+    } as RequestInit);
+  } catch (err) {
+    return {
+      ok: false,
+      error: `無法連線至 Cloudflare Access 公鑰服務：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 
   if (!resp.ok) {
     return {
@@ -220,7 +228,12 @@ export async function verifyCloudflareAccessRequest(
     };
   }
 
-  const json = (await resp.json()) as { keys?: JwkKey[] };
-  const keys = Array.isArray(json.keys) ? json.keys : [];
+  let keys: JwkKey[] = [];
+  try {
+    const json = (await resp.json()) as { keys?: JwkKey[] };
+    keys = Array.isArray(json.keys) ? json.keys : [];
+  } catch {
+    return { ok: false, error: "Cloudflare Access 公鑰回應格式無效" };
+  }
   return verifyAccessJwtWithJwks(token, keys, config);
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { estimateFreeTierQuota } from "../../shared/quota";
 import {
   normalizeAccessTeamDomain,
@@ -41,6 +41,7 @@ import {
 import {
   extractFirstHttpUrl,
   extractPageContentFromHtml,
+  fetchPageContentForGemini,
   isSafePublicPreviewUrl,
   parseLinkPreviewHtml,
 } from "../services/linkPreview";
@@ -918,18 +919,38 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(items[1].imageUrl).toBeNull();
   });
 
-  it("aligns next_fetch_at onto exact 10-minute Cron boundaries to prevent missed ticks", () => {
+  it("aligns next_fetch_at onto exact 10-minute Cron boundaries and staggers manual crawl-all slots", () => {
     // Finishing a 10-min crawl at 15:40:14 must schedule 15:50:00 (not 15:50:14)
     expect(computeAlignedNextFetchIso(10, new Date("2026-12-13T22:40:14.450Z"))).toBe(
       "2026-12-13T22:50:00.000Z"
     );
-    // Manual crawl at 15:53:20 with 10-min frequency snaps to 16:00:00
-    expect(computeAlignedNextFetchIso(10, new Date("2026-12-13T22:53:20.000Z"))).toBe(
+    // Manual crawl at 15:53:20 with 10-min frequency snaps to 16:00:00 and ignores stagger
+    expect(computeAlignedNextFetchIso(10, new Date("2026-12-13T22:53:20.000Z"), 3)).toBe(
       "2026-12-13T23:00:00.000Z"
     );
-    // Hourly crawl at 15:40:25 schedules 16:40:00
+    // Hourly crawl at 15:40:25 schedules 16:40:00 (and staggers +20m to 17:00:00 when staggerSlots=2)
     expect(computeAlignedNextFetchIso(60, new Date("2026-12-13T22:40:25.000Z"))).toBe(
       "2026-12-13T23:40:00.000Z"
     );
+    expect(computeAlignedNextFetchIso(60, new Date("2026-12-13T22:40:25.000Z"), 2)).toBe(
+      "2026-12-14T00:00:00.000Z"
+    );
+  });
+
+  it("blocks SSRF redirect hops pointing to localhost or private IP ranges", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(null, {
+        status: 302,
+        headers: { location: "http://127.0.0.1/internal-secret" },
+      })
+    );
+    try {
+      await expect(fetchPageContentForGemini("https://example.com/redirect")).rejects.toThrow(
+        /內部|非公開/
+      );
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

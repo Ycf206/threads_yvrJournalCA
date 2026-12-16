@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpDown,
   Calendar,
@@ -61,12 +61,14 @@ export function PostsTab({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [syncLimit, setSyncLimit] = useState<number>(() => normalizeSyncLimit(defaultSyncLimit));
+  const fetchSeqRef = useRef(0);
 
   useEffect(() => {
     if (defaultSyncLimit) setSyncLimit(normalizeSyncLimit(defaultSyncLimit));
   }, [defaultSyncLimit]);
 
   const loadPosts = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoading(true);
     let clampingPage = false;
     try {
@@ -79,6 +81,7 @@ export function PostsTab({
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
+      if (seq !== fetchSeqRef.current) return;
       const maxValidPage = Math.max(1, Math.ceil(res.total / pageSize));
       if (res.posts.length === 0 && res.total > 0 && page > maxValidPage) {
         clampingPage = true;
@@ -89,9 +92,10 @@ export function PostsTab({
       setPosts(res.posts);
       setTotal(res.total);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       notify("error", err instanceof Error ? err.message : "載入帳號帖文失敗");
     } finally {
-      if (!clampingPage) {
+      if (!clampingPage && seq === fetchSeqRef.current) {
         setLoading(false);
       }
     }
@@ -124,11 +128,13 @@ export function PostsTab({
 
       // For 50 / 100 post syncs, automatically chain lightweight per-post metrics batches
       // so ALL newest targetLimit posts get fresh likes/views/replies without hitting Worker subrequest limits
-      while (hasMore && nextOffset < targetLimit) {
+      let batchCount = 0;
+      while (hasMore && nextOffset < targetLimit && batchCount < 6) {
+        batchCount++;
         const remaining = targetLimit - nextOffset;
         const batch = await api.syncPostMetrics({
           offset: nextOffset,
-          limit: Math.min(35, remaining),
+          limit: Math.min(25, remaining),
         });
         totalSyncedMetrics += batch.syncedPosts;
         if (batch.errors.length > 0) {

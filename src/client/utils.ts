@@ -1,29 +1,33 @@
 import type { LogCategory, LogLevel } from "../shared/types";
 
+const VANCOUVER_TIME_FMT = new Intl.DateTimeFormat("zh-Hant-CA", {
+  timeZone: "America/Vancouver",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+const VANCOUVER_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Vancouver",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
 export function formatVancouverTime(iso: string | null | undefined): string {
   if (!iso) return "—";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("zh-Hant-CA", {
-    timeZone: "America/Vancouver",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(date);
+  return VANCOUVER_TIME_FMT.format(date);
 }
 
 export function formatVancouverDate(iso: string | null | undefined): string {
   if (!iso) return "—";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Vancouver",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(date);
+  return VANCOUVER_DATE_FMT.format(date);
 }
 
 export function formatRelativeTime(iso: string | null | undefined): string {

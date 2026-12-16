@@ -112,6 +112,26 @@ export function PostEditorModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
   const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
+  const imagesRef = useRef<ComposerImageItem[]>([]);
+  const geminiRefImagesRef = useRef<ComposerImageItem[]>([]);
+  const cleanedUpOnExitRef = useRef(false);
+  imagesRef.current = images;
+  geminiRefImagesRef.current = geminiRefImages;
+
+  // Safety cleanup of any abandoned temporary R2 images if modal unmounts unexpectedly
+  useEffect(() => {
+    return () => {
+      if (cleanedUpOnExitRef.current) return;
+      const keys = [
+        ...imagesRef.current.map((img) => img.r2Key),
+        ...geminiRefImagesRef.current.map((img) => img.r2Key),
+      ];
+      for (const key of keys) {
+        if (!key) continue;
+        void api.deleteUploadedImage({ key }).catch(() => undefined);
+      }
+    };
+  }, []);
 
   const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
 
@@ -223,6 +243,7 @@ export function PostEditorModal({
   }
 
   function handleCloseModal() {
+    cleanedUpOnExitRef.current = true;
     // Delete all abandoned temporary R2 images (both post attachments & Gemini reference images)
     cleanupTempUploadKeys([
       ...images.map((img) => img.r2Key),
@@ -230,6 +251,28 @@ export function PostEditorModal({
     ]);
     onClose();
   }
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.key === "Escape" &&
+        !topicMenuOpen &&
+        !publishing &&
+        !regenerating &&
+        !uploadingImage &&
+        !uploadingRefImage
+      ) {
+        cleanedUpOnExitRef.current = true;
+        cleanupTempUploadKeys([
+          ...imagesRef.current.map((img) => img.r2Key),
+          ...geminiRefImagesRef.current.map((img) => img.r2Key),
+        ]);
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [topicMenuOpen, publishing, regenerating, uploadingImage, uploadingRefImage, onClose]);
 
   async function handleRefImageFilesSelected(fileList: FileList | File[] | null | undefined) {
     if (!fileList || fileList.length === 0) return;
@@ -557,14 +600,17 @@ export function PostEditorModal({
         include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
       });
       // If user uploaded temp R2 images but switched back to TEXT before publishing, clean them up
+      cleanedUpOnExitRef.current = true;
       if (finalMediaType !== "IMAGE") {
         cleanupTempUploadKeys(images.map((img) => img.r2Key));
       }
       if (geminiRefImages.length > 0) {
         cleanupTempUploadKeys(geminiRefImages.map((img) => img.r2Key));
         setGeminiRefImages([]);
+        geminiRefImagesRef.current = [];
       }
       setImages([]);
+      imagesRef.current = [];
       notify(
         "success",
         finalUrls.length >= 2
@@ -953,7 +999,7 @@ export function PostEditorModal({
                 placeholder={
                   isFeedMode
                     ? "輸入或由 Gemini 生成 Threads 帖文內容（亦可直接貼上截圖）..."
-                    : "貼上上方連結將自動生成帖文，或直接手動撰寫內容（亦可貼上截圖）..."
+                    : "點擊上方 ✨ 由 Gemini 生成帖文，或直接手動撰寫內容（亦可貼上截圖）..."
                 }
                 className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
                   isOverLimit
@@ -1324,7 +1370,7 @@ export function PostEditorModal({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <span className="shrink-0 text-xs font-semibold text-slate-900">
-                        {username ? `@${username}` : "yvrjournalca"}
+                        {username ? `@${username}` : "@yvr_journal.ca"}
                       </span>
                       {topicTag.trim() && (
                         <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">

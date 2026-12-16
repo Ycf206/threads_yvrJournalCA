@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
   FileText,
@@ -55,27 +55,70 @@ export function App() {
     }, 4500);
   }, []);
 
-  const loadBootstrap = useCallback(async () => {
-    setLoadingBootstrap(true);
-    try {
-      const [statusRes, chRes, srcRes] = await Promise.all([
-        api.getStatus(),
-        api.getChannels(),
-        api.getSources(),
-      ]);
-      setStatus(statusRes);
-      setChannels(chRes.channels);
-      setSources(srcRes.sources);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setAuthenticated(false);
-        return;
+  const lastBootstrapAtRef = useRef(0);
+
+  const loadBootstrap = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setLoadingBootstrap(true);
       }
-      notify("error", err instanceof Error ? err.message : "無法載入系統狀態");
-    } finally {
-      setLoadingBootstrap(false);
+      try {
+        const [statusRes, chRes, srcRes] = await Promise.all([
+          api.getStatus(),
+          api.getChannels(),
+          api.getSources(),
+        ]);
+        lastBootstrapAtRef.current = Date.now();
+        setStatus(statusRes);
+        setChannels(chRes.channels);
+        setSources(srcRes.sources);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setAuthenticated(false);
+          return;
+        }
+        if (!silent) {
+          notify("error", err instanceof Error ? err.message : "無法載入系統狀態");
+        }
+      } finally {
+        if (!silent) {
+          setLoadingBootstrap(false);
+        }
+      }
+    },
+    [notify]
+  );
+
+  // Keep shared sources & system status fresh when returning to an idle browser tab
+  useEffect(() => {
+    if (!authenticated) return;
+    const handleVisible = () => {
+      if (
+        document.visibilityState === "visible" &&
+        Date.now() - lastBootstrapAtRef.current >= 60_000
+      ) {
+        void loadBootstrap({ silent: true });
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisible);
+    return () => document.removeEventListener("visibilitychange", handleVisible);
+  }, [authenticated, loadBootstrap]);
+
+  function handleSelectTab(tabId: TabId) {
+    if (tabId === activeTab) {
+      if (tabId === "feed" || tabId === "posts") {
+        setRefreshSignal((s) => s + 1);
+      } else if (tabId === "sources" || tabId === "settings") {
+        void loadBootstrap({ silent: true });
+      }
+      return;
     }
-  }, [notify]);
+    setActiveTab(tabId);
+    if (tabId === "sources" || tabId === "settings") {
+      void loadBootstrap({ silent: true });
+    }
+  }
 
   useEffect(() => {
     void (async () => {
@@ -214,7 +257,7 @@ export function App() {
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
-                onClick={() => setActiveTab("feed")}
+                onClick={() => handleSelectTab("feed")}
                 title="返回資訊頁"
                 aria-label="返回資訊頁"
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-950 text-sm font-black text-white transition hover:bg-slate-800"
@@ -257,7 +300,7 @@ export function App() {
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => handleSelectTab(tab.id)}
                   className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 sm:px-3.5 py-2.5 text-xs sm:text-sm font-medium transition ${
                     active
                       ? "border-slate-900 text-slate-900"

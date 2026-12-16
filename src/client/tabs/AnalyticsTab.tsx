@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BarChart3,
@@ -44,17 +44,23 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
 
   // Daily views line chart hover state
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const fetchSeqRef = useRef(0);
 
   const loadAnalytics = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     setLoadingAnalytics(true);
     try {
       const res = await api.getAnalytics({ from: fromDate, to: toDate });
+      if (seq !== fetchSeqRef.current) return;
       setAnalytics(res);
       setSyncWarnings(res.errors ?? []);
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       notify("error", err instanceof Error ? err.message : "載入帳號數據失敗");
     } finally {
-      setLoadingAnalytics(false);
+      if (seq === fetchSeqRef.current) {
+        setLoadingAnalytics(false);
+      }
     }
   }, [fromDate, toDate, notify]);
 
