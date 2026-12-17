@@ -309,12 +309,59 @@ function shouldFixCtvBogusMinus0400(
   return monthUtc >= 11 || monthUtc <= 2;
 }
 
-function resolveUrl(href: string, baseUrl: string): string | null {
+function isInternalServiceHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().trim();
+  if (!host) return true;
+  if (
+    !host.includes(".") ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".svc") ||
+    host.endsWith(".cluster.local") ||
+    host.includes(":")
+  ) {
+    return true;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveUrl(href: string, baseUrl: string): string | null {
   const trimmed = decodeHtmlEntities(href.trim());
   if (!trimmed) return null;
   try {
     const resolved = new URL(trimmed, baseUrl);
     if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
+    const base = new URL(baseUrl);
+    // Rewrite internal container/reverse-proxy hostnames (e.g. CFIA Drupal's http://rsams-drupal-nginx/en/alert-recall/...)
+    // back to the feed's public origin while keeping the full article path, query, and hash intact.
+    if (isInternalServiceHostname(resolved.hostname) && !isInternalServiceHostname(base.hostname)) {
+      resolved.protocol = base.protocol;
+      resolved.hostname = base.hostname;
+      resolved.port = base.port;
+    } else if (
+      resolved.hostname.toLowerCase() === base.hostname.toLowerCase() &&
+      resolved.protocol === "http:" &&
+      base.protocol === "https:"
+    ) {
+      resolved.protocol = "https:";
+    }
     return resolved.toString();
   } catch {
     return null;

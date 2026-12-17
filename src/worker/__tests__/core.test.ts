@@ -29,6 +29,7 @@ import {
   parseTntEflyersJson,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
+  resolveUrl,
 } from "../services/crawler";
 import { app } from "../index";
 import {
@@ -1060,5 +1061,38 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(res.headers.get("pragma")).toBe("no-cache");
     expect(res.headers.get("expires")).toBe("0");
     expect(res.headers.get("vary")).toBe("Cookie");
+  });
+
+  it("rewrites CFIA Drupal internal proxy hostnames back to the public feed origin", () => {
+    const cfiaFeed = "https://recalls-rappels.canada.ca/en/feed/cfia-alerts-recalls";
+    expect(
+      resolveUrl(
+        "http://rsams-drupal-nginx/en/alert-recall/president-s-choice-brand-gluten-free-chicken-strips-gluten-free-chicken-burgers-and",
+        cfiaFeed
+      )
+    ).toBe(
+      "https://recalls-rappels.canada.ca/en/alert-recall/president-s-choice-brand-gluten-free-chicken-strips-gluten-free-chicken-burgers-and"
+    );
+
+    expect(
+      resolveUrl("http://recalls-rappels.canada.ca/en/alert-recall/sample", cfiaFeed)
+    ).toBe("https://recalls-rappels.canada.ca/en/alert-recall/sample");
+
+    // Legitimate external public links from other feeds remain untouched
+    expect(resolveUrl("https://www.costco.ca/deal-123", "https://smartcanucks.ca/feed/")).toBe(
+      "https://www.costco.ca/deal-123"
+    );
+
+    const xml = `<?xml version="1.0" encoding="utf-8"?>
+      <rss version="2.0"><channel><item>
+        <title>Dal &amp; Chal brand Butter Chicken Curry recalled</title>
+        <link>http://rsams-drupal-nginx/en/alert-recall/dal-chal-brand-butter-chicken-curry-recalled-due-undeclared-peanut-and-mustard</link>
+        <guid isPermaLink="false">83125</guid>
+      </item></channel></rss>`;
+    const parsed = parseRssOrAtomXml(xml, cfiaFeed, 10);
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].url).toBe(
+      "https://recalls-rappels.canada.ca/en/alert-recall/dal-chal-brand-butter-chicken-curry-recalled-due-undeclared-peanut-and-mustard"
+    );
   });
 });

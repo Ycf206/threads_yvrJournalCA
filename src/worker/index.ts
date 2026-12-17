@@ -42,6 +42,7 @@ import {
   getVancouverRetentionCutoffIso,
   getVancouverTomorrowStartUtcIso,
   pruneExpiredFeedItems,
+  resolveUrl,
   runScheduledCrawl,
 } from "./services/crawler";
 import { computeDedupeKeys } from "./services/dedupe";
@@ -968,7 +969,7 @@ app.post("/api/feed/:id/generate", async (c) => {
     body.channelId !== undefined && body.channelId ? body.channelId : null;
   const preQueries: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `SELECT f.*, ds.name AS source_name, ds.type AS source_type
+      `SELECT f.*, ds.name AS source_name, ds.type AS source_type, ds.url AS source_feed_url
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        WHERE f.id = ? AND f.is_deleted = 0`
@@ -984,10 +985,20 @@ app.post("/api/feed/:id/generate", async (c) => {
     loadManagedReferenceImages(c.env, body.referenceImageKeys),
   ]);
 
-  const item = (dbBatchRes[0].results[0] as unknown as FeedItem | undefined) ?? null;
-  if (!item) {
+  const rawItem =
+    (dbBatchRes[0].results[0] as unknown as (FeedItem & { source_feed_url?: string | null }) | undefined) ??
+    null;
+  if (!rawItem) {
     return c.json({ error: "找不到指定的資訊項目" }, 404);
   }
+  const normalizedItemUrl =
+    rawItem.source_feed_url && rawItem.url
+      ? resolveUrl(rawItem.url, rawItem.source_feed_url) ?? rawItem.url
+      : rawItem.url;
+  const item: FeedItem = {
+    ...rawItem,
+    url: normalizedItemUrl,
+  };
 
   const preloadedSettings = parseSettingsRows(
     (dbBatchRes[1].results as unknown as Array<{ key: string; value: string }>) ?? [],
@@ -1433,14 +1444,15 @@ app.post("/api/posts/generate-from-url", async (c) => {
   const useUrl = body.useUrl !== false;
   const rawUrl = body.url?.trim() ?? "";
   const rawSourceText = body.sourceText?.trim() ?? "";
+  const rawCustomInstruction = body.customInstruction?.trim() ?? "";
   const hasRefKeys = Array.isArray(body.referenceImageKeys) && body.referenceImageKeys.length > 0;
 
   if (useUrl) {
     if (!rawUrl || !isSafePublicPreviewUrl(rawUrl)) {
       return c.json({ error: "請輸入有效的公開網頁連結（https://...）" }, 400);
     }
-  } else if (!rawSourceText && !hasRefKeys) {
-    return c.json({ error: "請輸入資訊詳情內容或上傳參考圖片再由 Gemini 生成" }, 400);
+  } else if (!rawSourceText && !rawCustomInstruction && !hasRefKeys) {
+    return c.json({ error: "請輸入文字內容、指令或上傳參考圖片再由 Gemini 生成" }, 400);
   }
 
   try {
@@ -1517,12 +1529,13 @@ app.post("/api/posts/generate-from-url", async (c) => {
         ? ((dbPreRes[1]?.results[0] as unknown as Channel | undefined) ?? null)
         : null;
       refBundle = loadedRefs;
-      if (!rawSourceText && refBundle.images.length === 0) {
+      if (!rawSourceText && !rawCustomInstruction && refBundle.images.length === 0) {
         return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
       }
 
+      const primaryText = rawSourceText || rawCustomInstruction;
       const firstLine =
-        rawSourceText
+        primaryText
           .split(/\r?\n/)
           .map((l) => l.trim())
           .find(Boolean)
@@ -1544,7 +1557,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
         dedupe_hash: "",
         title_fingerprint: "",
         title: firstLine,
-        summary: rawSourceText.slice(0, 4000),
+        summary: rawSourceText ? rawSourceText.slice(0, 4000) : "",
         url: rawUrl,
         affiliate_url: null,
         image_url: null,
