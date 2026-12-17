@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   ExternalLink,
   Globe,
   Image as ImageIcon,
@@ -94,6 +95,7 @@ export function PostEditorModal({
   const [manualSourceText, setManualSourceText] = useState("");
   const [fetchedPageTitle, setFetchedPageTitle] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
 
   const isFeedMode = Boolean(draft?.feed_item_id);
   const uploadingImage = uploadingCount > 0;
@@ -115,12 +117,16 @@ export function PostEditorModal({
   const imagesRef = useRef<ComposerImageItem[]>([]);
   const geminiRefImagesRef = useRef<ComposerImageItem[]>([]);
   const cleanedUpOnExitRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
   imagesRef.current = images;
   geminiRefImagesRef.current = geminiRefImages;
 
-  // Safety cleanup of any abandoned temporary R2 images if modal unmounts unexpectedly
+  // Safety cleanup of any abandoned temporary R2 images & copy timer if modal unmounts unexpectedly
   useEffect(() => {
     return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
       if (cleanedUpOnExitRef.current) return;
       const keys = [
         ...imagesRef.current.map((img) => img.r2Key),
@@ -132,6 +138,34 @@ export function PostEditorModal({
       }
     };
   }, []);
+
+  async function handleCopySourceUrl() {
+    if (!trimmedSourceUrl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(trimmedSourceUrl);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = trimmedSourceUrl;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+      setCopiedSourceUrl(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedSourceUrl(false);
+      }, 1500);
+      notify("success", "已複製連結");
+    } catch {
+      notify("error", "複製連結失敗，請手動複製");
+    }
+  }
 
   const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
 
@@ -1033,17 +1067,34 @@ export function PostEditorModal({
                     <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
                     <span className="font-medium">於帖文最後附上連結</span>
                   </label>
-                  {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                    <a
-                      href={trimmedSourceUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="開啟連結"
-                      aria-label="開啟連結"
-                      className="shrink-0 rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
+                  {trimmedSourceUrl && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopySourceUrl()}
+                        title={copiedSourceUrl ? "已複製連結" : "複製連結"}
+                        aria-label="複製連結"
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                      >
+                        {copiedSourceUrl ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                        <a
+                          href={trimmedSourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="開啟連結"
+                          aria-label="開啟連結"
+                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                    </div>
                   )}
                 </div>
                 <div className="relative flex items-center">
