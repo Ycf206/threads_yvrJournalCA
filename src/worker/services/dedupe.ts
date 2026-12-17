@@ -20,13 +20,23 @@ const TRACKING_PARAMS = new Set([
   "dib_tag",
   "keywords",
   "psc",
+  "aff",
+  "keep_tld",
+  "ebis",
+  "erelext",
+  "rec",
 ]);
+
+// Preserve synthetic item fragments generated for multi-item JSON/API sources (TransLink alerts/banners, T&T eFlyers)
+const SYNTHETIC_ITEM_FRAGMENT_RE = /^#(?:alert|banner|eflyer)-/i;
 
 export function normalizeCanonicalUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   try {
     const parsed = new URL(trimmed);
-    parsed.hash = "";
+    if (!SYNTHETIC_ITEM_FRAGMENT_RE.test(parsed.hash)) {
+      parsed.hash = "";
+    }
     parsed.hostname = parsed.hostname.toLowerCase();
 
     // Canonicalize Amazon product URLs down to /dp/ASIN so affiliate/tracking variants dedupe cleanly
@@ -51,6 +61,39 @@ export function normalizeCanonicalUrl(rawUrl: string): string {
   } catch {
     return trimmed.toLowerCase();
   }
+}
+
+/**
+ * Extracts a stable site-specific external ID for sources whose URL slugs or titles
+ * change after posting (e.g., RedFlagDeals forum threads & Eventbrite ticket listings)
+ * so deleted or published items never resurrect on subsequent crawls.
+ */
+export function extractStableExternalId(
+  url: string,
+  rawExternalId?: string | null
+): string | null {
+  const trimmedUrl = url.trim();
+  try {
+    const parsed = new URL(trimmedUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "forums.redflagdeals.com" || host.endsWith(".redflagdeals.com")) {
+      const rfdMatch = parsed.pathname.match(/-(\d{6,})\/?$/);
+      if (rfdMatch?.[1]) {
+        return `rfd-topic:${rfdMatch[1]}`;
+      }
+    }
+    if (host.includes("eventbrite.")) {
+      const ebMatch = parsed.pathname.match(/\/e\/[^/]*?-(\d{8,})\/?$/i);
+      if (ebMatch?.[1]) {
+        return `eventbrite:${ebMatch[1]}`;
+      }
+    }
+  } catch {
+    // Fall back to rawExternalId
+  }
+
+  const trimmedExt = rawExternalId?.trim() || "";
+  return trimmedExt || null;
 }
 
 export function normalizeTitleForFingerprint(title: string): string {

@@ -57,6 +57,14 @@ export function App() {
   const [initialFeed, setInitialFeed] = useState<FeedResponse | null>(null);
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [removedFeedNotice, setRemovedFeedNotice] = useState<{ seq: number; ids: string[] }>({
+    seq: 0,
+    ids: [],
+  });
+
+  const handleInitialFeedConsumed = useCallback(() => {
+    setInitialFeed(null);
+  }, []);
 
   // Post Composer modal
   const [editorOpen, setEditorOpen] = useState(false);
@@ -124,19 +132,23 @@ export function App() {
     })();
   }, [loadBootstrap]);
 
-  // Keep shared sources & system status fresh when returning to an idle browser tab
+  // Keep shared sources & system status fresh when returning to the browser tab or window
   useEffect(() => {
     if (!authenticated) return;
-    const handleVisible = () => {
+    const refreshBootstrapIfVisible = () => {
       if (
         document.visibilityState === "visible" &&
-        Date.now() - lastBootstrapAtRef.current >= 60_000
+        Date.now() - lastBootstrapAtRef.current >= 15_000
       ) {
         void loadBootstrap({ silent: true });
       }
     };
-    document.addEventListener("visibilitychange", handleVisible);
-    return () => document.removeEventListener("visibilitychange", handleVisible);
+    document.addEventListener("visibilitychange", refreshBootstrapIfVisible);
+    window.addEventListener("focus", refreshBootstrapIfVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", refreshBootstrapIfVisible);
+      window.removeEventListener("focus", refreshBootstrapIfVisible);
+    };
   }, [authenticated, loadBootstrap]);
 
   function handleSelectTab(tabId: TabId) {
@@ -338,16 +350,18 @@ export function App() {
           </div>
         ) : (
           <>
-            {/* Keep FeedTab mounted across tab switches (hidden via CSS) so returning to 資訊 is instant (0 ms) */}
+            {/* Keep FeedTab mounted across tab switches while always syncing live D1 data with zero caching */}
             {status && (
               <div className={activeTab === "feed" ? undefined : "hidden"}>
                 <FeedTab
                   isActive={activeTab === "feed"}
                   initialFeed={initialFeed}
+                  onInitialFeedConsumed={handleInitialFeedConsumed}
                   channels={channels}
                   sources={sources}
                   defaultTone={status.geminiDefaultTone}
                   refreshSignal={refreshSignal}
+                  removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={(draft) => openPostComposer(draft)}
                   onDataMutated={() => {
                     void loadBootstrap({ silent: true });
@@ -370,7 +384,10 @@ export function App() {
                   <SourcesTab
                     sources={sources}
                     crawlerEnabled={status.crawlerEnabled}
-                    onRefresh={loadBootstrap}
+                    onRefresh={async () => {
+                      await loadBootstrap({ silent: true });
+                      setRefreshSignal((s) => s + 1);
+                    }}
                     notify={notify}
                   />
                 )}
@@ -430,6 +447,7 @@ export function App() {
           }
         >
           <PostEditorModal
+            key={editorDraft?.feed_item_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
             defaultTone={status.geminiDefaultTone}
@@ -437,7 +455,11 @@ export function App() {
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             onClose={() => setEditorOpen(false)}
-            onPublished={() => {
+            onPublished={(info) => {
+              const ids = info?.publishedFeedItemIds ?? [];
+              if (ids.length > 0) {
+                setRemovedFeedNotice((prev) => ({ seq: prev.seq + 1, ids }));
+              }
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);
             }}

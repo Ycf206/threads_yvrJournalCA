@@ -2,7 +2,7 @@ import type { DataSource, SourceConfig } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { getAllSettings } from "../lib/settings";
 import type { WorkerEnv } from "../types";
-import { computeDedupeKeys } from "./dedupe";
+import { computeDedupeKeys, extractStableExternalId } from "./dedupe";
 
 export interface CrawledItemCandidate {
   externalId: string | null;
@@ -404,7 +404,7 @@ export function parseRssOrAtomXml(
     const imageUrl = extractFirstImageUrl(block, rawSummary);
 
     candidates.push({
-      externalId: guid,
+      externalId: extractStableExternalId(url, guid),
       title: title.slice(0, 260),
       summary,
       url,
@@ -633,7 +633,7 @@ export function parseEventbriteJsonLd(
         if (desc) summaryParts.push(desc);
 
         candidates.push({
-          externalId: null,
+          externalId: extractStableExternalId(url, null),
           title: title.slice(0, 260),
           summary: summaryParts.join("\n").slice(0, 600),
           url,
@@ -1267,7 +1267,7 @@ export function parseHtmlListings(
     seenUrls.add(url);
 
     candidates.push({
-      externalId: null,
+      externalId: extractStableExternalId(url, null),
       title: text,
       summary: "",
       url,
@@ -1315,10 +1315,13 @@ async function fetchUrlCandidates(
           ? "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
           : "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
       "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
+      "Cache-Control": "no-cache",
+      Pragma: "no-cache",
     },
     redirect: "follow",
+    cf: { cacheTtl: 0, cacheEverything: false },
     signal: AbortSignal.timeout(12_000),
-  });
+  } as RequestInit);
 
   if (!response.ok) {
     if (response.status === 403) {
@@ -1831,6 +1834,7 @@ export async function pruneExpiredFeedItems(
       .prepare(
         `DELETE FROM feed_items
          WHERE is_deleted = 0
+           AND status != 'published'
            AND is_event = 0
            AND (
              (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
@@ -1842,6 +1846,7 @@ export async function pruneExpiredFeedItems(
       .prepare(
         `DELETE FROM feed_items
          WHERE is_deleted = 0
+           AND status != 'published'
            AND is_event = 1
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
@@ -1851,17 +1856,18 @@ export async function pruneExpiredFeedItems(
       .prepare(
         `DELETE FROM feed_items
          WHERE is_deleted = 0
+           AND status != 'published'
            AND is_event = 1
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NULL
            AND fetched_at < ?`
       )
       .bind(activeCutoffIso),
-    // Retain regular tombstones for 14 days, and NEVER prune deleted event tombstones
-    // until AFTER the event's end date has passed (prevents deleted future/ongoing events from resurrecting!)
+    // Retain regular deleted/published tombstones for 14 days, and NEVER prune deleted/published event tombstones
+    // until AFTER the event's end date has passed (prevents deleted or published items from resurrecting!)
     db
       .prepare(
         `DELETE FROM feed_items
-         WHERE is_deleted = 1
+         WHERE (is_deleted = 1 OR status = 'published')
            AND (
              (is_event = 0 AND COALESCE(deleted_at, fetched_at) < ?)
              OR (
@@ -1940,10 +1946,11 @@ export async function runScheduledCrawl(
         : 0,
   }));
 
-  // Run with bounded 3-way concurrency: cuts Cron & crawl-all wall time ~3x while staying
-  // safely below Cloudflare Workers' 6 simultaneous outbound connection limit.
+  // Scheduled Cron runs sequentially (concurrency = 1) so each source commits to D1 immediately
+  // and peak memory / 10ms Free Tier CPU budget stays safe even when parsing large HTML/RSS sources.
+  // Manual crawl-all uses bounded 3-way concurrency for fast interactive feedback.
   const results = new Array<CrawlSourceResult>(tasks.length);
-  const concurrency = Math.min(3, tasks.length);
+  const concurrency = options?.ignoreSchedule ? Math.min(3, tasks.length) : 1;
   let cursor = 0;
 
   const workers = Array.from({ length: concurrency }, async () => {

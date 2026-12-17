@@ -44,6 +44,7 @@ import {
   pruneExpiredFeedItems,
   runScheduledCrawl,
 } from "./services/crawler";
+import { computeDedupeKeys } from "./services/dedupe";
 import {
   buildFinalThreadsContent,
   generateAmazonPostWithGemini,
@@ -81,6 +82,15 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 const app = new Hono<{ Bindings: WorkerEnv }>();
 
+function applyNoStoreHeaders(c: { header: (name: string, value: string) => void }) {
+  c.header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+  c.header("CDN-Cache-Control", "no-store");
+  c.header("Cloudflare-CDN-Cache-Control", "no-store");
+  c.header("Pragma", "no-cache");
+  c.header("Expires", "0");
+  c.header("Vary", "Cookie");
+}
+
 app.onError((err, c) => {
   const message = err instanceof Error ? err.message : "未知伺服器錯誤";
   console.error(
@@ -91,13 +101,16 @@ app.onError((err, c) => {
       error: message,
     })
   );
+  applyNoStoreHeaders(c);
   return c.json({ error: message }, 500);
 });
 
-// Ensure API responses are never cached by browsers or intermediaries (prevents deleted feed items reappearing on reload)
+// Ensure API responses are NEVER cached by browsers, Cloudflare CDN, or proxies
+// (prevents stale feed listings or deleted/published items reappearing on reload)
 app.use("/api/*", async (c, next) => {
+  applyNoStoreHeaders(c);
   await next();
-  c.header("Cache-Control", "no-store, no-cache, must-revalidate");
+  applyNoStoreHeaders(c);
 });
 
 // 1. Optional Cloudflare Access JWT verification (defense-in-depth for /api/*)
@@ -384,6 +397,7 @@ function buildFeedQueryPlan(
       .prepare(
         `DELETE FROM feed_items
          WHERE is_deleted = 0
+           AND status != 'published'
            AND is_event = 0
            AND (
              (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
@@ -395,6 +409,7 @@ function buildFeedQueryPlan(
       .prepare(
         `DELETE FROM feed_items
          WHERE is_deleted = 0
+           AND status != 'published'
            AND is_event = 1
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
@@ -842,27 +857,62 @@ app.patch("/api/feed/:id", async (c) => {
   return c.json({ ok: true });
 });
 
-// Soft-delete feed item: hides from list while retaining dedupe_hash tombstone
+// Soft-delete feed item AND any sibling duplicates sharing the same dedupe_hash, title_fingerprint,
+// or (source_id, external_id) so deleted items never reappear on reload or subsequent crawls.
 app.delete("/api/feed/:id", async (c) => {
   const id = c.req.param("id");
   const now = new Date().toISOString();
-  const existing = await c.env.DB.prepare(`SELECT title FROM feed_items WHERE id = ?`)
+  const existing = await c.env.DB.prepare(
+    `SELECT id, title, source_id, external_id, dedupe_hash, title_fingerprint
+     FROM feed_items
+     WHERE id = ?`
+  )
     .bind(id)
-    .first<{ title: string }>();
+    .first<{
+      id: string;
+      title: string;
+      source_id: string;
+      external_id: string | null;
+      dedupe_hash: string;
+      title_fingerprint: string;
+    }>();
 
   if (!existing) {
     return c.json({ error: "找不到該資訊項目" }, 404);
   }
 
-  await c.env.DB.prepare(`UPDATE feed_items SET is_deleted = 1, deleted_at = ? WHERE id = ?`)
-    .bind(now, id)
-    .run();
+  const extId = existing.external_id?.trim() || "";
+  const matchSql = extId
+    ? `id = ? OR dedupe_hash = ? OR title_fingerprint = ? OR (source_id = ? AND external_id = ?)`
+    : `id = ? OR dedupe_hash = ? OR title_fingerprint = ?`;
+  const matchParams: unknown[] = extId
+    ? [existing.id, existing.dedupe_hash, existing.title_fingerprint, existing.source_id, extId]
+    : [existing.id, existing.dedupe_hash, existing.title_fingerprint];
+
+  const [matchingBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT id FROM feed_items WHERE ${matchSql}`).bind(...matchParams),
+    c.env.DB.prepare(
+      `UPDATE feed_items
+       SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
+       WHERE ${matchSql}`
+    ).bind(now, ...matchParams),
+  ]);
+
+  const deletedIds = [
+    ...new Set([
+      existing.id,
+      ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
+        .map((r) => r.id)
+        .filter((v): v is string => Boolean(v))),
+    ]),
+  ];
 
   await writeLog(c.env.DB, "info", "crawler", `已移除資訊並記錄防重複：${existing.title.slice(0, 60)}`, {
     itemId: id,
+    deletedCount: deletedIds.length,
   });
 
-  return c.json({ ok: true });
+  return c.json({ ok: true, deletedIds });
 });
 
 async function loadManagedReferenceImages(
@@ -1690,6 +1740,66 @@ app.post("/api/posts/publish", async (c) => {
 
     const postId = `th_${published.threadsPostId}`;
     const now = new Date().toISOString();
+    const requestedFeedItemId = body.feed_item_id?.trim() || null;
+    const trimmedSourceUrl = body.source_url?.trim() || null;
+
+    // Resolve the exact feed_item (guarding against FK failure if it was pruned while composing)
+    // AND match any sibling duplicate feed_items (by dedupe_hash, title_fingerprint, external_id, or source_url)
+    // so publishing ALWAYS hides every matching entry in「資訊」and preserves dedupe tombstones.
+    let validFeedItemId: string | null = null;
+    const matchedFeedIds = new Set<string>();
+
+    if (requestedFeedItemId) {
+      const targetItem = await c.env.DB.prepare(
+        `SELECT id, source_id, external_id, dedupe_hash, title_fingerprint
+         FROM feed_items
+         WHERE id = ?`
+      )
+        .bind(requestedFeedItemId)
+        .first<{
+          id: string;
+          source_id: string;
+          external_id: string | null;
+          dedupe_hash: string;
+          title_fingerprint: string;
+        }>();
+
+      if (targetItem) {
+        validFeedItemId = targetItem.id;
+        matchedFeedIds.add(targetItem.id);
+        const extId = targetItem.external_id?.trim() || "";
+        const siblingSql = extId
+          ? `SELECT id FROM feed_items
+             WHERE id = ? OR dedupe_hash = ? OR title_fingerprint = ? OR (source_id = ? AND external_id = ?)`
+          : `SELECT id FROM feed_items
+             WHERE id = ? OR dedupe_hash = ? OR title_fingerprint = ?`;
+        const siblingParams: unknown[] = extId
+          ? [targetItem.id, targetItem.dedupe_hash, targetItem.title_fingerprint, targetItem.source_id, extId]
+          : [targetItem.id, targetItem.dedupe_hash, targetItem.title_fingerprint];
+        const { results: siblings } = await c.env.DB.prepare(siblingSql)
+          .bind(...siblingParams)
+          .all<{ id: string }>();
+        for (const row of siblings) {
+          if (row.id) matchedFeedIds.add(row.id);
+        }
+      }
+    }
+
+    if (trimmedSourceUrl && /^https?:\/\//i.test(trimmedSourceUrl)) {
+      const urlKeys = await computeDedupeKeys(trimmedSourceUrl, "");
+      const { results: urlMatches } = await c.env.DB.prepare(
+        `SELECT id FROM feed_items
+         WHERE dedupe_hash = ? OR url = ? OR affiliate_url = ?`
+      )
+        .bind(urlKeys.dedupeHash, urlKeys.canonicalUrl, trimmedSourceUrl)
+        .all<{ id: string }>();
+      for (const row of urlMatches) {
+        if (row.id) matchedFeedIds.add(row.id);
+      }
+    }
+
+    const publishedFeedItemIds = [...matchedFeedIds];
+
     const batch: D1PreparedStatement[] = [
       c.env.DB.prepare(
         `INSERT INTO posts (
@@ -1707,13 +1817,13 @@ app.post("/api/posts/publish", async (c) => {
           updated_at = excluded.updated_at`
       ).bind(
         postId,
-        body.feed_item_id ?? null,
+        validFeedItemId,
         channel?.id ?? null,
         finalText,
         mediaType,
         persistedImageUrl,
         topicTag,
-        body.source_url?.trim() || null,
+        trimmedSourceUrl,
         published.containerId,
         published.threadsPostId,
         published.permalink,
@@ -1723,11 +1833,14 @@ app.post("/api/posts/publish", async (c) => {
       ),
     ];
 
-    if (body.feed_item_id) {
+    if (publishedFeedItemIds.length > 0) {
+      const placeholders = publishedFeedItemIds.map(() => "?").join(",");
       batch.push(
-        c.env.DB.prepare(`UPDATE feed_items SET status = 'published' WHERE id = ?`).bind(
-          body.feed_item_id
-        )
+        c.env.DB.prepare(
+          `UPDATE feed_items
+           SET status = 'published', deleted_at = COALESCE(deleted_at, ?)
+           WHERE id IN (${placeholders})`
+        ).bind(now, ...publishedFeedItemIds)
       );
     }
 
@@ -1747,6 +1860,7 @@ app.post("/api/posts/publish", async (c) => {
         channel: channel?.name ?? null,
         imageCount: published.imageCount,
         cleanedTempCount,
+        publishedFeedItemIds,
       }
     );
 
@@ -1759,7 +1873,7 @@ app.post("/api/posts/publish", async (c) => {
       .bind(published.threadsPostId)
       .first<Post>();
 
-    return c.json({ ok: true, post: saved }, 201);
+    return c.json({ ok: true, post: saved, publishedFeedItemIds }, 201);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     await writeLog(c.env.DB, "error", "threads", `發佈帖文至 Threads 失敗：${errMsg}`);
@@ -2238,6 +2352,8 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     }
   }
 }
+
+export { app };
 
 export default {
   async fetch(request: Request, env: WorkerEnv, ctx: ExecutionContext): Promise<Response> {

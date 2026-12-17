@@ -30,7 +30,12 @@ import {
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
 } from "../services/crawler";
-import { computeDedupeKeys, normalizeCanonicalUrl } from "../services/dedupe";
+import { app } from "../index";
+import {
+  computeDedupeKeys,
+  extractStableExternalId,
+  normalizeCanonicalUrl,
+} from "../services/dedupe";
 import {
   buildAmazonGeminiSystemInstruction,
   buildFinalThreadsContent,
@@ -1016,5 +1021,44 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     } finally {
       fetchSpy.mockRestore();
     }
+  });
+
+  it("preserves synthetic alert/eflyer fragments, strips Eventbrite tracking params, and extracts stable IDs", async () => {
+    // Synthetic item fragments must stay distinct so TransLink alerts & T&T eFlyers never collide
+    const a1 = await computeDedupeKeys("https://www.translink.ca/alerts#alert-1001", "Expo Line delay");
+    const a2 = await computeDedupeKeys("https://www.translink.ca/alerts#alert-1002", "Canada Line delay");
+    expect(a1.canonicalUrl).toBe("https://www.translink.ca/alerts#alert-1001");
+    expect(a1.dedupeHash).not.toBe(a2.dedupeHash);
+
+    const f1 = await computeDedupeKeys("https://www.tntsupermarket.com/cht/#eflyer-p1.jpg", "T&T Page 1");
+    const f2 = await computeDedupeKeys("https://www.tntsupermarket.com/cht/#eflyer-p2.jpg", "T&T Page 2");
+    expect(f1.dedupeHash).not.toBe(f2.dedupeHash);
+
+    // Ordinary page anchors & Eventbrite aff/keep_tld tracking params are stripped cleanly
+    expect(
+      normalizeCanonicalUrl("https://www.eventbrite.ca/e/winter-market-tickets-123456789012?aff=ebdssbdestsearch&keep_tld=1#tickets")
+    ).toBe("https://www.eventbrite.ca/e/winter-market-tickets-123456789012");
+
+    // Stable external IDs survive RedFlagDeals title/slug edits and Eventbrite tracking param churn
+    expect(
+      extractStableExternalId("https://forums.redflagdeals.com/costco-old-title-2745123/", "old-guid")
+    ).toBe("rfd-topic:2745123");
+    expect(
+      extractStableExternalId("https://forums.redflagdeals.com/costco-edited-new-title-2745123/", "new-guid")
+    ).toBe("rfd-topic:2745123");
+    expect(
+      extractStableExternalId("https://www.eventbrite.ca/e/vancouver-festival-tickets-987654321098?aff=abc", null)
+    ).toBe("eventbrite:987654321098");
+  });
+
+  it("emits strict zero-cache HTTP & CDN headers on /api/* responses", async () => {
+    const res = await app.fetch(new Request("https://example.workers.dev/api/health"), {} as never);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store, no-cache, must-revalidate, max-age=0");
+    expect(res.headers.get("cdn-cache-control")).toBe("no-store");
+    expect(res.headers.get("cloudflare-cdn-cache-control")).toBe("no-store");
+    expect(res.headers.get("pragma")).toBe("no-cache");
+    expect(res.headers.get("expires")).toBe("0");
+    expect(res.headers.get("vary")).toBe("Cookie");
   });
 });

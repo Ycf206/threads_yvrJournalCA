@@ -27,12 +27,20 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isGet = method === "GET";
+  const finalPath = isGet
+    ? `${path}${path.includes("?") ? "&" : "?"}_ts=${Date.now()}`
+    : path;
+
+  const res = await fetch(finalPath, {
     credentials: "same-origin",
     cache: "no-store",
     ...init,
     headers: {
       "Content-Type": "application/json",
+      "Cache-Control": "no-cache",
+      Pragma: "no-cache",
       ...(init?.headers ?? {}),
     },
   });
@@ -136,8 +144,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteFeedItem: (id: string) =>
-    request<{ ok: boolean }>(`/api/feed/${encodeURIComponent(id)}`, {
+    request<{ ok: boolean; deletedIds?: string[] }>(`/api/feed/${encodeURIComponent(id)}`, {
       method: "DELETE",
+      keepalive: true,
     }),
   generatePostFromFeed: (
     id: string,
@@ -274,7 +283,7 @@ export const api = {
     include_source_url: boolean;
     source_url_prefix?: string | null;
   }) =>
-    request<{ ok: boolean; post: Post }>("/api/posts/publish", {
+    request<{ ok: boolean; post: Post; publishedFeedItemIds?: string[] }>("/api/posts/publish", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

@@ -47,7 +47,7 @@ interface PostEditorModalProps {
   username: string | null;
   r2UploadsConfigured: boolean;
   onClose: () => void;
-  onPublished: () => void;
+  onPublished: (info?: { feedItemId?: string | null; publishedFeedItemIds?: string[] }) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -587,7 +587,7 @@ export function PostEditorModal({
     try {
       const finalMediaType = mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? images.map((img) => img.url) : [];
-      await api.publishDirectPost({
+      const publishRes = await api.publishDirectPost({
         content,
         channel_id: channelId || null,
         feed_item_id: draft?.feed_item_id ?? null,
@@ -617,7 +617,16 @@ export function PostEditorModal({
           ? `已發佈多圖輪播帖文（${finalUrls.length} 張）至 Threads！`
           : "已發佈至 Threads！"
       );
-      onPublished();
+      const publishedIds = [
+        ...new Set([
+          ...(draft?.feed_item_id ? [draft.feed_item_id] : []),
+          ...(publishRes.publishedFeedItemIds ?? []),
+        ]),
+      ];
+      onPublished({
+        feedItemId: draft?.feed_item_id ?? null,
+        publishedFeedItemIds: publishedIds,
+      });
       onClose();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "發佈至 Threads 失敗");

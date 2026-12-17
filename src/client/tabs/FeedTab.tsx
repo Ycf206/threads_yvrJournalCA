@@ -21,7 +21,7 @@ import {
   type PostComposeDraft,
   type PostTone,
 } from "../../shared/types";
-import { api, type FeedResponse } from "../api";
+import { api, ApiError, type FeedResponse } from "../api";
 import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
@@ -66,10 +66,12 @@ function inferDefaultChannelIdForSource(
 interface FeedTabProps {
   isActive: boolean;
   initialFeed?: FeedResponse | null;
+  onInitialFeedConsumed?: () => void;
   channels: Channel[];
   sources: DataSource[];
   defaultTone: PostTone;
   refreshSignal: number;
+  removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -78,10 +80,12 @@ interface FeedTabProps {
 export function FeedTab({
   isActive,
   initialFeed,
+  onInitialFeedConsumed,
   channels,
   sources,
   defaultTone,
   refreshSignal,
+  removedFeedNotice,
   onOpenPostComposer,
   onDataMutated,
   notify,
@@ -93,6 +97,7 @@ export function FeedTab({
   );
   const [total, setTotal] = useState(() => initialFeed?.total ?? 0);
   const [loading, setLoading] = useState(() => !initialFeed);
+  const [syncing, setSyncing] = useState(false);
   const [crawlingAll, setCrawlingAll] = useState(false);
 
   // Collapsible Ongoing (top) & Future (second) sections — hidden by default
@@ -107,13 +112,27 @@ export function FeedTab({
   const [pageSize, setPageSize] = useState(20);
 
   const [generatingId, setGeneratingId] = useState<string | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const fetchSeqRef = useRef(0);
-  const deletedIdsRef = useRef<Set<string>>(new Set());
+  // Tracks deleted & published feed_item IDs in this session so in-flight GETs can never resurrect them
+  const hiddenIdsRef = useRef<Set<string>>(new Set());
   const lastFetchedAtRef = useRef<number>(initialFeed ? Date.now() : 0);
   const skipInitialFetchRef = useRef<boolean>(Boolean(initialFeed));
   const prevRefreshSignalRef = useRef<number>(refreshSignal);
+  const prevRemovedSeqRef = useRef<number>(removedFeedNotice?.seq ?? 0);
   const wasActiveRef = useRef<boolean>(isActive);
+  const itemsRef = useRef<FeedItem[]>(items);
+  const totalRef = useRef<number>(total);
+  const pageRef = useRef<number>(page);
+  itemsRef.current = items;
+  totalRef.current = total;
+  pageRef.current = page;
+
+  useEffect(() => {
+    if (initialFeed) {
+      onInitialFeedConsumed?.();
+    }
+  }, [initialFeed, onInitialFeedConsumed]);
 
   useEffect(() => {
     setSelectedTone(defaultTone);
@@ -123,7 +142,9 @@ export function FeedTab({
     async (options?: { silent?: boolean }) => {
       const silent = Boolean(options?.silent);
       const seq = ++fetchSeqRef.current;
-      if (!silent) {
+      if (silent) {
+        setSyncing(true);
+      } else {
         setLoading(true);
       }
       let clampingPage = false;
@@ -135,51 +156,81 @@ export function FeedTab({
           limit: pageSize,
           offset: (page - 1) * pageSize,
         });
-        // Ignore stale in-flight responses if a newer fetch or delete already happened
+        // Ignore stale in-flight responses if a newer fetch, delete, or publish already happened
         if (seq !== fetchSeqRef.current) return;
         lastFetchedAtRef.current = Date.now();
 
-        const filterDeleted = (list: FeedItem[]) =>
-          list.filter((it) => !deletedIdsRef.current.has(it.id));
+        const filterHidden = (list: FeedItem[]) =>
+          list.filter((it) => !hiddenIdsRef.current.has(it.id));
 
         const maxValidPage = Math.max(1, Math.ceil(res.total / pageSize));
         if (res.items.length === 0 && res.total > 0 && page > maxValidPage) {
           clampingPage = true;
           setTotal(res.total);
-          setFutureItems(filterDeleted(res.futureItems ?? []));
-          setOngoingEvents(filterDeleted(res.ongoingEvents ?? []));
+          setFutureItems(filterHidden(res.futureItems ?? []));
+          setOngoingEvents(filterHidden(res.ongoingEvents ?? []));
           setPage(maxValidPage);
           return;
         }
-        setItems(filterDeleted(res.items));
-        setFutureItems(filterDeleted(res.futureItems ?? []));
-        setOngoingEvents(filterDeleted(res.ongoingEvents ?? []));
+        setItems(filterHidden(res.items));
+        setFutureItems(filterHidden(res.futureItems ?? []));
+        setOngoingEvents(filterHidden(res.ongoingEvents ?? []));
         setTotal(res.total);
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        if (!silent) {
+        if (!silent || (err instanceof ApiError && (err.status === 401 || err.status === 403))) {
           notify("error", err instanceof Error ? err.message : "載入資訊失敗");
         }
       } finally {
-        if (!silent && !clampingPage && seq === fetchSeqRef.current) {
-          setLoading(false);
+        if (seq === fetchSeqRef.current) {
+          setSyncing(false);
+          if (!silent && !clampingPage) {
+            setLoading(false);
+          }
         }
       }
     },
     [sourceId, search, page, pageSize, notify]
   );
 
+  // Immediately remove published feed items at 0 ms (before the follow-up live GET /api/feed finishes)
+  useEffect(() => {
+    if (!removedFeedNotice || removedFeedNotice.seq === prevRemovedSeqRef.current) return;
+    prevRemovedSeqRef.current = removedFeedNotice.seq;
+    if (removedFeedNotice.ids.length === 0) return;
+
+    fetchSeqRef.current++;
+    const idSet = new Set(removedFeedNotice.ids);
+    for (const id of idSet) {
+      hiddenIdsRef.current.add(id);
+    }
+
+    const removedMainCount = itemsRef.current.filter((it) => idSet.has(it.id)).length;
+    setItems((prev) => prev.filter((it) => !idSet.has(it.id)));
+    setFutureItems((prev) => prev.filter((it) => !idSet.has(it.id)));
+    setOngoingEvents((prev) => prev.filter((it) => !idSet.has(it.id)));
+
+    if (removedMainCount > 0) {
+      const nextTotal = Math.max(0, totalRef.current - removedMainCount);
+      const nextTotalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
+      setTotal(nextTotal);
+      if (pageRef.current > nextTotalPages) {
+        setPage(nextTotalPages);
+      }
+    }
+  }, [removedFeedNotice, pageSize]);
+
   useEffect(() => {
     const refreshChanged = refreshSignal !== prevRefreshSignalRef.current;
     prevRefreshSignalRef.current = refreshSignal;
 
-    // Skip redundant initial GET /api/feed when /api/bootstrap already hydrated Page 1
+    // Skip redundant initial GET /api/feed when /api/bootstrap already returned live Page 1 data
     if (skipInitialFetchRef.current && !refreshChanged) {
       skipInitialFetchRef.current = false;
       return;
     }
 
-    // Refresh signals (e.g. re-clicking 資訊 tab or after publishing) refresh silently without blanking the list
+    // Refresh signals (e.g. re-clicking 資訊 tab, crawling in Sources, or publishing) always fetch live D1 data
     if (refreshChanged && lastFetchedAtRef.current > 0) {
       void loadFeed({ silent: true });
       return;
@@ -197,7 +248,7 @@ export function FeedTab({
     return () => clearTimeout(timer);
   }, [loadFeed, refreshSignal, search]);
 
-  // Silently refresh when switching back to 資訊 from another tab (keeps existing items visible at 0 ms)
+  // Always fetch live uncached D1 data when switching back to 資訊 from another tab
   useEffect(() => {
     const returnedFromOtherTab = isActive && !wasActiveRef.current;
     wasActiveRef.current = isActive;
@@ -206,32 +257,37 @@ export function FeedTab({
     }
   }, [isActive, loadFeed]);
 
-  // Auto-refresh feed when returning to an idle browser tab (mobile wake / bfcache) or periodically
-  // ONLY while 資訊 tab is active (avoids wasted background polling when viewing other tabs)
+  // Zero-cache live sync: immediately fetch fresh D1 data on tab wake, window focus, bfcache restore,
+  // and every 60s while 資訊 tab is visible (tiny 1.5s burst guard prevents visibilitychange+focus double fire)
   useEffect(() => {
     if (!isActive) return;
 
-    const STALE_RELOAD_MS = 30_000;
-    const POLL_INTERVAL_MS = 3 * 60_000;
+    const MIN_BURST_MS = 1_500;
+    const POLL_INTERVAL_MS = 60_000;
 
-    const refreshIfStale = (force = false) => {
+    const refreshLive = (force = false) => {
       if (document.visibilityState !== "visible") return;
-      if (force || Date.now() - lastFetchedAtRef.current >= STALE_RELOAD_MS) {
+      if (force || Date.now() - lastFetchedAtRef.current >= MIN_BURST_MS) {
         void loadFeed({ silent: true });
       }
     };
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === "visible") {
-        refreshIfStale(false);
+        refreshLive(false);
       }
     };
 
+    const handleWindowFocus = () => {
+      refreshLive(false);
+    };
+
     const handlePageShow = (event: PageTransitionEvent) => {
-      refreshIfStale(event.persisted);
+      refreshLive(event.persisted);
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("focus", handleWindowFocus);
     window.addEventListener("pageshow", handlePageShow);
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -241,6 +297,7 @@ export function FeedTab({
 
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("focus", handleWindowFocus);
       window.removeEventListener("pageshow", handlePageShow);
       window.clearInterval(intervalId);
     };
@@ -289,42 +346,52 @@ export function FeedTab({
     }
   }
 
-  async function handleDeleteItem(item: FeedItem, bucket: "main" | "future" | "ongoing") {
-    setDeletingId(item.id);
+  async function handleDeleteItem(item: FeedItem, _bucket: "main" | "future" | "ongoing") {
+    setDeletingIds((prev) => ({ ...prev, [item.id]: true }));
     // Invalidate any in-flight GET /api/feed so it cannot resurrect this deleted item
     fetchSeqRef.current++;
-    deletedIdsRef.current.add(item.id);
+    hiddenIdsRef.current.add(item.id);
     try {
-      await api.deleteFeedItem(item.id);
-      if (bucket === "main") {
-        const nextTotal = Math.max(0, total - 1);
+      const res = await api.deleteFeedItem(item.id);
+      const removedIds = new Set<string>([item.id, ...(res.deletedIds ?? [])]);
+      for (const id of removedIds) {
+        hiddenIdsRef.current.add(id);
+      }
+
+      const removedFromMain = itemsRef.current.filter((it) => removedIds.has(it.id)).length;
+      const remainingMainCount = itemsRef.current.length - removedFromMain;
+
+      setItems((prev) => prev.filter((it) => !removedIds.has(it.id)));
+      setFutureItems((prev) => prev.filter((it) => !removedIds.has(it.id)));
+      setOngoingEvents((prev) => prev.filter((it) => !removedIds.has(it.id)));
+
+      if (removedFromMain > 0) {
+        const nextTotal = Math.max(0, totalRef.current - removedFromMain);
         const nextTotalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
-        const remaining = items.filter((it) => it.id !== item.id);
-        setItems(remaining);
         setTotal(nextTotal);
-        if (page > nextTotalPages) {
+        if (pageRef.current > nextTotalPages) {
           setLoading(true);
           setPage(nextTotalPages);
-        } else if (remaining.length === 0 && nextTotal > 0) {
+        } else if (remainingMainCount <= 0 && nextTotal > 0) {
           setLoading(true);
           void loadFeed();
         }
-      } else if (bucket === "future") {
-        setFutureItems((prev) => prev.filter((it) => it.id !== item.id));
-      } else {
-        setOngoingEvents((prev) => prev.filter((it) => it.id !== item.id));
       }
     } catch (err) {
-      deletedIdsRef.current.delete(item.id);
+      hiddenIdsRef.current.delete(item.id);
       notify("error", err instanceof Error ? err.message : "刪除失敗");
     } finally {
-      setDeletingId(null);
+      setDeletingIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
     }
   }
 
   function renderFeedItemRow(item: FeedItem, bucket: "main" | "future" | "ongoing") {
     const isGenerating = generatingId === item.id;
-    const isDeleting = deletingId === item.id;
+    const isDeleting = Boolean(deletingIds[item.id]);
     const displayTime = item.published_at || item.fetched_at;
     const timeTooltip = item.published_at
       ? `發佈時間：${formatVancouverTime(item.published_at)}｜抓取時間：${formatVancouverTime(item.fetched_at)}`
@@ -477,7 +544,7 @@ export function FeedTab({
             aria-label="立即手動抓取"
             className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-4 w-4 ${crawlingAll || syncing ? "animate-spin" : ""}`} />
           </button>
 
           <button
@@ -536,7 +603,7 @@ export function FeedTab({
             aria-label="立即手動抓取"
             className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
-            <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-4 w-4 ${crawlingAll || syncing ? "animate-spin" : ""}`} />
           </button>
 
           <button
