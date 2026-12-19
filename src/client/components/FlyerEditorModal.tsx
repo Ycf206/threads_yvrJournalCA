@@ -36,7 +36,35 @@ import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from 
 
 type QuickPickMode = "cover" | "discount" | "lowest_price" | "random";
 
-const QUICK_PICK_COUNT = 5;
+const DEFAULT_QUICK_PICK_COUNT = 5;
+const MIN_QUICK_PICK_COUNT = 1;
+const MAX_QUICK_PICK_COUNT = 20;
+const QUICK_PICK_STORAGE_KEY = "yvr_flyer_quick_pick_count";
+
+function clampQuickPickCount(n: number): number {
+  if (!Number.isFinite(n)) return DEFAULT_QUICK_PICK_COUNT;
+  return Math.max(MIN_QUICK_PICK_COUNT, Math.min(MAX_QUICK_PICK_COUNT, Math.floor(n)));
+}
+
+function readStoredQuickPickCount(): string {
+  try {
+    const raw = window.localStorage.getItem(QUICK_PICK_STORAGE_KEY);
+    if (raw) {
+      const parsed = Number.parseInt(raw, 10);
+      if (Number.isFinite(parsed)) {
+        return String(clampQuickPickCount(parsed));
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return String(DEFAULT_QUICK_PICK_COUNT);
+}
+
+function resolveQuickPickCount(rawInput: string): number {
+  const parsed = Number.parseInt(rawInput.trim(), 10);
+  return Number.isFinite(parsed) ? clampQuickPickCount(parsed) : DEFAULT_QUICK_PICK_COUNT;
+}
 
 function resolveShoppingChannel(channels: Channel[]): Channel | null {
   return (
@@ -67,7 +95,7 @@ function formatDateRangePeriod(startDate: string, endDate: string): string {
 function pickQuickFlyerItems(
   items: FlippFlyerItem[],
   mode: QuickPickMode,
-  count = QUICK_PICK_COUNT
+  count = DEFAULT_QUICK_PICK_COUNT
 ): FlippFlyerItem[] {
   const candidates = items.filter((i) => i.priceDisplay);
   const pool = candidates.length > 0 ? candidates : items;
@@ -151,6 +179,9 @@ export function FlyerEditorModal({
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [quickPickOpen, setQuickPickOpen] = useState(false);
+  const [quickPickCountInput, setQuickPickCountInput] = useState<string>(() =>
+    readStoredQuickPickCount()
+  );
 
   const [content, setContent] = useState("");
   const [sourceUrl, setSourceUrl] = useState(flyer.flyer_url);
@@ -353,9 +384,23 @@ export function FlyerEditorModal({
     });
   }
 
+  const effectiveQuickPickCount = resolveQuickPickCount(quickPickCountInput);
+
+  function commitQuickPickCount(): number {
+    const clamped = resolveQuickPickCount(quickPickCountInput);
+    setQuickPickCountInput(String(clamped));
+    try {
+      window.localStorage.setItem(QUICK_PICK_STORAGE_KEY, String(clamped));
+    } catch {
+      // Ignore storage access errors
+    }
+    return clamped;
+  }
+
   function handleQuickPick(mode: QuickPickMode) {
+    const targetCount = commitQuickPickCount();
     setQuickPickOpen(false);
-    const picked = pickQuickFlyerItems(items, mode, QUICK_PICK_COUNT);
+    const picked = pickQuickFlyerItems(items, mode, targetCount);
     if (picked.length === 0) {
       notify(
         "info",
@@ -624,7 +669,33 @@ export function FlyerEditorModal({
                       </button>
 
                       {quickPickOpen && (
-                        <div className="absolute right-0 z-20 mt-1 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                        <div className="absolute right-0 z-20 mt-1 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white pb-1 shadow-lg">
+                          <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3 py-2">
+                            <span className="text-[11px] font-medium text-slate-600">勾選數量</span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                aria-label="快速勾選數量"
+                                value={quickPickCountInput}
+                                onChange={(e) =>
+                                  setQuickPickCountInput(
+                                    e.target.value.replace(/\D/g, "").slice(0, 2)
+                                  )
+                                }
+                                onBlur={commitQuickPickCount}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.currentTarget.blur();
+                                  }
+                                }}
+                                placeholder={String(DEFAULT_QUICK_PICK_COUNT)}
+                                className="w-12 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-center font-mono text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:outline-none"
+                              />
+                              <span className="text-[11px] text-slate-500">項</span>
+                            </div>
+                          </div>
+
                           <button
                             type="button"
                             onClick={() => handleQuickPick("cover")}
@@ -634,7 +705,7 @@ export function FlyerEditorModal({
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900">封面主打</p>
                               <p className="text-[10px] text-slate-500">
-                                傳單頭版大圖主打前 {QUICK_PICK_COUNT} 項
+                                傳單頭版大圖主打前 {effectiveQuickPickCount} 項
                               </p>
                             </div>
                           </button>
@@ -657,7 +728,7 @@ export function FlyerEditorModal({
                               </p>
                               <p className="text-[10px] text-slate-500">
                                 {discountItemCount > 0
-                                  ? `折扣 % 最高前 ${Math.min(QUICK_PICK_COUNT, discountItemCount)} 項`
+                                  ? `折扣 % 最高前 ${Math.min(effectiveQuickPickCount, discountItemCount)} 項`
                                   : "此傳單未標示折扣 %"}
                               </p>
                             </div>
@@ -673,7 +744,7 @@ export function FlyerEditorModal({
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900">超值低價</p>
                               <p className="text-[10px] text-slate-500">
-                                特價金額最低前 {QUICK_PICK_COUNT} 項
+                                特價金額最低前 {effectiveQuickPickCount} 項
                               </p>
                             </div>
                           </button>
@@ -687,7 +758,7 @@ export function FlyerEditorModal({
                             <div className="min-w-0">
                               <p className="font-semibold text-slate-900">隨機挑選</p>
                               <p className="text-[10px] text-slate-500">
-                                隨機抽取 {QUICK_PICK_COUNT} 項特價產品
+                                隨機抽取 {effectiveQuickPickCount} 項特價產品
                               </p>
                             </div>
                           </button>
