@@ -1761,7 +1761,6 @@ app.post("/api/amazon/generate", async (c) => {
 
 app.get("/api/flyers", async (c) => {
   const search = c.req.query("search")?.trim() || "";
-  const todayOnly = c.req.query("todayOnly") === "1";
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
@@ -1791,55 +1790,52 @@ app.get("/api/flyers", async (c) => {
     }
   }
 
-  const baseWhere: string[] = ["is_deleted = 0", "status != 'published'", "valid_to >= ?"];
-  const baseParams: unknown[] = [todayDate];
+  const commonWhere: string[] = ["is_deleted = 0", "status != 'published'", "valid_to >= ?"];
+  const commonParams: unknown[] = [todayDate];
 
-  const filterWhere = [...baseWhere];
-  const filterParams: unknown[] = [...baseParams];
-
-  if (todayOnly) {
-    filterWhere.push("valid_from = ?");
-    filterParams.push(todayDate);
-  }
   if (search) {
-    filterWhere.push("(merchant LIKE ? OR name LIKE ?)");
+    commonWhere.push("(merchant LIKE ? OR name LIKE ?)");
     const pattern = `%${search}%`;
-    filterParams.push(pattern, pattern);
+    commonParams.push(pattern, pattern);
   }
 
-  const filterSql = filterWhere.join(" AND ");
-  const baseSql = baseWhere.join(" AND ");
+  const commonSql = commonWhere.join(" AND ");
+  const cols = `id, flipp_id, merchant, merchant_logo, name, categories_json,
+                valid_from, valid_to, thumbnail_url, flyer_url, items_summary,
+                status, is_deleted, fetched_at, updated_at`;
 
-  const [countBatch, listBatch, todayBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM flipp_flyers WHERE ${filterSql}`).bind(
-      ...filterParams
-    ),
+  const [todayCountBatch, todayListBatch, ongoingListBatch] = await c.env.DB.batch([
     c.env.DB.prepare(
-      `SELECT id, flipp_id, merchant, merchant_logo, name, categories_json,
-              valid_from, valid_to, thumbnail_url, flyer_url, items_summary,
-              status, is_deleted, fetched_at, updated_at
+      `SELECT COUNT(*) AS total FROM flipp_flyers WHERE ${commonSql} AND valid_from = ?`
+    ).bind(...commonParams, todayDate),
+    c.env.DB.prepare(
+      `SELECT ${cols}
        FROM flipp_flyers
-       WHERE ${filterSql}
-       ORDER BY valid_from DESC, merchant ASC, name ASC
+       WHERE ${commonSql} AND valid_from = ?
+       ORDER BY merchant ASC, name ASC
        LIMIT ? OFFSET ?`
-    ).bind(...filterParams, limit, offset),
+    ).bind(...commonParams, todayDate, limit, offset),
     c.env.DB.prepare(
-      `SELECT COUNT(*) AS cnt FROM flipp_flyers WHERE ${baseSql} AND valid_from = ?`
-    ).bind(...baseParams, todayDate),
+      `SELECT ${cols}
+       FROM flipp_flyers
+       WHERE ${commonSql} AND valid_from < ?
+       ORDER BY valid_from DESC, merchant ASC, name ASC
+       LIMIT 100`
+    ).bind(...commonParams, todayDate),
   ]);
 
   const total = Number(
-    (countBatch.results[0] as { total?: number } | undefined)?.total ?? 0
+    (todayCountBatch.results[0] as { total?: number } | undefined)?.total ?? 0
   );
-  const todayCount = Number(
-    (todayBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
+  const flyers = ((todayListBatch.results as unknown as FlippFlyerRow[]) ?? []).map(mapFlippFlyerRow);
+  const ongoingFlyers = ((ongoingListBatch.results as unknown as FlippFlyerRow[]) ?? []).map(
+    mapFlippFlyerRow
   );
-  const flyers = ((listBatch.results as unknown as FlippFlyerRow[]) ?? []).map(mapFlippFlyerRow);
 
   return c.json({
     flyers,
+    ongoingFlyers,
     total,
-    todayCount,
     lastSyncedAt,
     todayDate,
     limit,

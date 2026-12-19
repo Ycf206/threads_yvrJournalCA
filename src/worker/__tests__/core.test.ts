@@ -50,6 +50,7 @@ import {
   buildThreadsUserPrompt,
   computeSafeBodyTargets,
   extractGeminiPostText,
+  formatPeriodOmittingCurrentYear,
   resolveValidThinkingLevel,
   selectPastThreadsSamples,
   trimContentToCompleteBoundary,
@@ -1295,17 +1296,39 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(trimmedPara).not.toMatch(/\.{3}|…/);
     expect(trimmedPara.length).toBeLessThanOrEqual(65);
 
-    // Flyer prompt restricts strictly to user-selected items
+    // Flyer prompt restricts strictly to user-selected items, forbids greetings, and omits current year
     const flyerSys = buildFlyerGeminiSystemInstruction({
       maxBodyLength: 400,
       channel: { id: "ch_shop", name: "購物台" } as Channel,
       emojiLevel: "light",
       pastPosts: [],
       selectedCount: 2,
+      currentYear: 2026,
     });
     expect(flyerSys).toContain("嚴禁斷尾或使用省略號");
     expect(flyerSys).toContain("完整且只介紹");
     expect(flyerSys).toContain("禁止問候語");
+    expect(flyerSys).toContain("今年為 2026 年");
+    expect(flyerSys).toContain("不要加上年份");
+
+    // Feed prompt also omits current year for dates in the current year
+    const feedSys = buildGeminiSystemInstruction({
+      tone: "casual",
+      emojiLevel: "light",
+      maxBodyLength: 400,
+      channel: null,
+      pastPosts: [],
+      currentYear: 2026,
+    });
+    expect(feedSys).toContain("今年為 2026 年");
+    expect(feedSys).toContain("不要加上年份");
+
+    expect(formatPeriodOmittingCurrentYear("2026-12-19 至 2026-12-22", 2026)).toBe(
+      "12 月 19 日至 12 月 22 日"
+    );
+    expect(formatPeriodOmittingCurrentYear("2026-12-29 至 2027-01-04", 2026)).toBe(
+      "12 月 29 日至 2027 年 1 月 4 日"
+    );
 
     const flyerUser = buildFlyerUserPrompt({
       merchant: "Shoppers Drug Mart",
@@ -1314,9 +1337,11 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
         { name: "Lindt Lindor 600g", priceDisplay: "$19.99" },
         { name: "Life Brand Body Wash", priceDisplay: "$4.99" },
       ],
+      currentYear: 2026,
     });
     expect(flyerUser).toContain("Shoppers Drug Mart");
-    expect(flyerUser).toContain("2026-12-19 至 2026-12-22");
+    expect(flyerUser).toContain("12 月 19 日至 12 月 22 日");
+    expect(flyerUser).not.toContain("2026");
     expect(flyerUser).toContain("Lindt Lindor 600g：$19.99");
     expect(flyerUser).toContain("共 2 項");
   });

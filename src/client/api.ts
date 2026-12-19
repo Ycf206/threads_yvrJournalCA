@@ -72,8 +72,8 @@ export interface FeedResponse {
 
 export interface FlyersResponse {
   flyers: FlippFlyer[];
+  ongoingFlyers: FlippFlyer[];
   total: number;
-  todayCount: number;
   lastSyncedAt: string | null;
   todayDate: string;
   limit: number;
@@ -317,13 +317,11 @@ export const api = {
   // Flipp Vancouver Flyers (Flyer Tab)
   getFlyers: (params: {
     search?: string;
-    todayOnly?: boolean;
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params.search) qs.set("search", params.search);
-    if (params.todayOnly) qs.set("todayOnly", "1");
     if (params.limit) qs.set("limit", String(params.limit));
     if (params.offset !== undefined) qs.set("offset", String(params.offset));
     return request<FlyersResponse>(`/api/flyers?${qs.toString()}`);

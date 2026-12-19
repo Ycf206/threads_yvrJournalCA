@@ -16,6 +16,31 @@ import { FREE_TIER_LIMITS } from "../../shared/quota";
 import { writeLog } from "../lib/logger";
 import { getAllSettings, type SettingsMap } from "../lib/settings";
 import type { WorkerEnv } from "../types";
+import { getVancouverDateString } from "./crawler";
+
+function getCurrentVancouverYear(): number {
+  return Number(getVancouverDateString().slice(0, 4)) || new Date().getUTCFullYear();
+}
+
+/**
+ * Formats ISO dates (`YYYY-MM-DD`) inside a period string into Traditional Chinese,
+ * omitting the year when a date falls in `currentYear` (e.g. `2026-12-19 至 2026-12-22` -> `12 月 19 日至 12 月 22 日`),
+ * while preserving the year for cross-year / non-current-year dates (e.g. `2027 年 1 月 4 日`).
+ */
+export function formatPeriodOmittingCurrentYear(
+  period: string,
+  currentYear: number = getCurrentVancouverYear()
+): string {
+  return period
+    .trim()
+    .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_match, yStr: string, mStr: string, dStr: string) => {
+      const y = Number(yStr);
+      const m = Number(mStr);
+      const d = Number(dStr);
+      return y === currentYear ? `${m} 月 ${d} 日` : `${y} 年 ${m} 月 ${d} 日`;
+    })
+    .replace(/\s*至\s*/g, "至 ");
+}
 
 export interface GeminiReferenceImage {
   mimeType: "image/jpeg" | "image/png";
@@ -285,7 +310,9 @@ export function buildGeminiSystemInstruction(params: {
   writingRules?: string[];
   hasCustomInstruction?: boolean;
   hasCurrentDraft?: boolean;
+  currentYear?: number;
 }): string {
+  const year = params.currentYear ?? getCurrentVancouverYear();
   const toneMeta =
     POST_TONE_OPTIONS.find((t) => t.id === params.tone) ?? POST_TONE_OPTIONS[0];
   const detailMeta =
@@ -328,6 +355,7 @@ export function buildGeminiSystemInstruction(params: {
   lines.push(
     `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
     `【本次內容詳盡度（${detailMeta.label}）】：${detailMeta.promptRule}`,
+    `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。凡原文日期、活動日期或優惠期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日」或「12 月 19 日至 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期屬於其他年份（如跨年至 ${year + 1} 年）時才標示年份。`,
     params.channel
       ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
       : "請勿於開頭自行加入【XX台】前綴。",
@@ -985,7 +1013,9 @@ export function buildFlyerGeminiSystemInstruction(params: {
   pastPosts: string[];
   writingRules?: string[];
   selectedCount: number;
+  currentYear?: number;
 }): string {
+  const year = params.currentYear ?? getCurrentVancouverYear();
   const casualMeta = POST_TONE_OPTIONS[0];
   const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
 
@@ -993,6 +1023,7 @@ export function buildFlyerGeminiSystemInstruction(params: {
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門整理大溫哥華各大商店最新一期的優惠傳單（Flyer）重點。",
     "【語氣風格】：固定採用日常隨和語氣——" + casualMeta.promptRule,
     "【禁止問候語（嚴格遵守）】：開頭絕對不可加上任何問候語、打招呼或寒暄（例如「溫哥華的朋友們好」、「大家好」、「各位好」、「哈囉」、「早安」等），請直接從商店名稱、優惠期或本週特價重點切入正文。",
+    `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。若優惠期日期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日至 12 月 22 日」或「即日起至 12 月 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期跨年至其他年份（如 ${year + 1} 年）時才標示年份。`,
     params.selectedCount > 0
       ? "【指定產品清單規則（嚴格遵守）】：使用者已親自勾選本次要介紹的傳單商品。請**完整且只介紹**使用者勾選的這些商品與確切價格（可將英文品名自然翻譯或保留常用品牌名，並精簡為簡潔的一行一項條列），嚴禁自行捏造或加入清單以外的商品。"
       : "【傳單簡介規則】：本次未勾選特定商品，請根據商店名稱、傳單主題與優惠期，撰寫簡短自然的最新傳單上架提醒，切勿憑空編造未提供的商品價格。",
@@ -1038,11 +1069,13 @@ export function buildFlyerUserPrompt(params: {
   flyerName?: string;
   period: string;
   selectedItems: Array<Pick<FlippFlyerItem, "name" | "priceDisplay" | "saleStory">>;
+  currentYear?: number;
 }): string {
+  const displayPeriod = formatPeriodOmittingCurrentYear(params.period, params.currentYear);
   const parts = [
     `【商店】：${params.merchant.trim()}`,
     params.flyerName?.trim() ? `【傳單名稱】：${params.flyerName.trim()}` : "",
-    `【優惠期】：${params.period.trim()}`,
+    `【優惠期】：${displayPeriod}`,
   ].filter(Boolean);
 
   if (params.selectedItems.length > 0) {
