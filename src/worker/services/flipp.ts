@@ -113,11 +113,34 @@ export function parseFlippVancouverFlyers(
   };
 }
 
+function parseNumericPrice(raw: unknown): number | null {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  if (/^\d+(?:\.\d{1,2})?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  const m = s.match(/^\$\s*(\d+(?:\.\d{1,2})?)$/);
+  if (m) {
+    const n = Number(m[1]);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+function parseDiscountPct(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(String(raw).replace(/%$/i, "").trim());
+  if (!Number.isFinite(n) || n <= 0 || n >= 100) return null;
+  return Math.round(n);
+}
+
 /**
  * Parses Flipp flyer detail JSON (`backflipp.wishabi.com/flipp/flyers/:id`) into a structured,
- * deduplicated list of products & formatted prices for interactive checkbox selection.
+ * deduplicated list of products with prices, discount percentages, and flyer layout prominence
+ * (front-page first) for interactive selection and smart quick-pick modes.
  */
-export function parseFlippFlyerItems(jsonText: string, maxItems = 150): FlippFlyerItem[] {
+export function parseFlippFlyerItems(jsonText: string, maxItems = 400): FlippFlyerItem[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
@@ -129,7 +152,7 @@ export function parseFlippFlyerItems(jsonText: string, maxItems = 150): FlippFly
     ? ((parsed as Record<string, unknown>).items as Array<Record<string, unknown>>)
     : [];
 
-  const pricedItems: FlippFlyerItem[] = [];
+  const featuredItems: FlippFlyerItem[] = [];
   const otherItems: FlippFlyerItem[] = [];
   const seen = new Set<string>();
 
@@ -139,43 +162,73 @@ export function parseFlippFlyerItems(jsonText: string, maxItems = 150): FlippFly
     const name = String(item.name ?? "").replace(/\s+/g, " ").trim();
     if (!name || name.length < 3) continue;
 
+    const rawPrice = item.price ?? item.price_text ?? item.current_price ?? "";
     const pre = String(item.pre_price_text ?? "").replace(/\s+/g, " ").trim();
-    const formattedPrice = formatFlippPriceValue(
-      item.price ?? item.price_text ?? item.current_price ?? ""
-    );
+    const formattedPrice = formatFlippPriceValue(rawPrice);
     const post = String(item.post_price_text ?? "").replace(/\s+/g, " ").trim();
+    const priceNum = parseNumericPrice(rawPrice);
+    const discountPct = parseDiscountPct(item.discount);
+    const brand = String(item.brand ?? "").replace(/\s+/g, " ").trim() || null;
     const saleStory = String(item.sale_story ?? "").replace(/\s+/g, " ").trim() || null;
 
-    const priceDisplay = [pre, formattedPrice, post]
-      .filter(Boolean)
-      .join(" ")
-      .trim()
-      .slice(0, 50);
+    const basePriceText = [pre, formattedPrice, post].filter(Boolean).join(" ").trim();
+    const discountText = discountPct ? `${discountPct}% OFF` : "";
+    const priceDisplay = (
+      basePriceText && discountText
+        ? `${basePriceText} (${discountText})`
+        : basePriceText || discountText
+    ).slice(0, 60);
 
     const key = `${name.toLowerCase()}|${priceDisplay.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
+
+    const leftVal = Number(item.left);
+    const rightVal = Number(item.right);
+    const topVal = Number(item.top);
+    const bottomVal = Number(item.bottom);
+    const pageLeft = Number.isFinite(leftVal) ? Math.round(leftVal) : null;
+    const area =
+      Number.isFinite(leftVal) &&
+      Number.isFinite(rightVal) &&
+      Number.isFinite(topVal) &&
+      Number.isFinite(bottomVal)
+        ? Math.round(Math.abs(rightVal - leftVal) * Math.abs(topVal - bottomVal))
+        : null;
 
     const rawId = String(item.id ?? item.flyer_item_id ?? "").trim();
     const imageUrl =
       normalizeImageHttps(item.cutout_image_url) ?? normalizeImageHttps(item.image_url);
 
     const parsedItem: FlippFlyerItem = {
-      id: rawId || `item_${idx}_${pricedItems.length + otherItems.length}`,
+      id: rawId || `item_${idx}_${featuredItems.length + otherItems.length}`,
       name: name.slice(0, 120),
       priceDisplay,
+      priceNum,
+      discountPct,
+      pageLeft,
+      area,
+      brand: brand ? brand.slice(0, 60) : null,
       saleStory: saleStory ? saleStory.slice(0, 80) : null,
       imageUrl,
     };
 
     if (priceDisplay) {
-      pricedItems.push(parsedItem);
-    } else if (otherItems.length < 30) {
+      featuredItems.push(parsedItem);
+    } else if (otherItems.length < 40) {
       otherItems.push(parsedItem);
     }
   }
 
-  return [...pricedItems, ...otherItems].slice(0, maxItems);
+  // Sort front-page items first (smaller pageLeft = earlier flyer page), then larger visual hero area
+  featuredItems.sort((a, b) => {
+    const la = a.pageLeft ?? Number.MAX_SAFE_INTEGER;
+    const lb = b.pageLeft ?? Number.MAX_SAFE_INTEGER;
+    if (la !== lb) return la - lb;
+    return (b.area ?? 0) - (a.area ?? 0);
+  });
+
+  return [...featuredItems, ...otherItems].slice(0, maxItems);
 }
 
 /**
@@ -371,7 +424,7 @@ export async function fetchFlippFlyerItems(flippId: string): Promise<FlippFlyerI
     );
     if (!resp.ok) return [];
     const text = await resp.text();
-    return parseFlippFlyerItems(text, 150);
+    return parseFlippFlyerItems(text, 400);
   } catch {
     return [];
   }

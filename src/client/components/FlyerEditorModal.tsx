@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Award,
   Calendar,
   Check,
   ChevronDown,
   Copy,
+  DollarSign,
   ExternalLink,
   Globe,
   Link2,
   Loader2,
+  Percent,
   RefreshCw,
   Search,
   Send,
+  Shuffle,
   Sparkles,
   Store,
   Tag,
@@ -27,6 +31,10 @@ import {
 import { api } from "../api";
 import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
 
+type QuickPickMode = "cover" | "discount" | "lowest_price" | "random";
+
+const QUICK_PICK_COUNT = 5;
+
 function resolveShoppingChannel(channels: Channel[]): Channel | null {
   return (
     channels.find(
@@ -39,6 +47,75 @@ function resolveShoppingChannel(channels: Channel[]): Channel | null {
     channels[0] ??
     null
   );
+}
+
+function toIsoDateInput(raw: string | null | undefined): string {
+  const s = (raw ?? "").trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+}
+
+function formatDateRangePeriod(startDate: string, endDate: string): string {
+  const s = startDate.trim();
+  const e = endDate.trim();
+  if (s && e && e !== s) return `${s} 至 ${e}`;
+  return s || e;
+}
+
+function pickQuickFlyerItems(
+  items: FlippFlyerItem[],
+  mode: QuickPickMode,
+  count = QUICK_PICK_COUNT
+): FlippFlyerItem[] {
+  const candidates = items.filter((i) => i.priceDisplay);
+  const pool = candidates.length > 0 ? candidates : items;
+  if (pool.length === 0) return [];
+
+  if (mode === "discount") {
+    const discounted = items
+      .filter((i) => typeof i.discountPct === "number" && i.discountPct > 0)
+      .sort((a, b) => {
+        const diff = (b.discountPct ?? 0) - (a.discountPct ?? 0);
+        if (diff !== 0) return diff;
+        return (b.area ?? 0) - (a.area ?? 0);
+      });
+    return discounted.slice(0, count);
+  }
+
+  if (mode === "lowest_price") {
+    const priced = items.filter((i) => typeof i.priceNum === "number" && i.priceNum > 0);
+    // Prefer items >= $0.25 to avoid 16¢ photo print noise while keeping $0.49/$0.88 produce deals
+    const standardPriced = priced.filter((i) => (i.priceNum ?? 0) >= 0.25);
+    const source = standardPriced.length >= Math.min(count, priced.length) ? standardPriced : priced;
+    return [...source]
+      .sort((a, b) => {
+        const diff = (a.priceNum ?? Infinity) - (b.priceNum ?? Infinity);
+        if (diff !== 0) return diff;
+        return (a.pageLeft ?? Infinity) - (b.pageLeft ?? Infinity);
+      })
+      .slice(0, count);
+  }
+
+  if (mode === "random") {
+    const copy = [...pool];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy.slice(0, count);
+  }
+
+  // "cover": front-page hero deals (earliest pageLeft + largest flyer area)
+  const frontBand = pool.slice(0, Math.max(count * 3, 18));
+  return [...frontBand]
+    .sort((a, b) => {
+      const la = a.pageLeft ?? Number.MAX_SAFE_INTEGER;
+      const lb = b.pageLeft ?? Number.MAX_SAFE_INTEGER;
+      // Group items on the same front page (within 600px horizontal band) by largest hero box area
+      const pageDiff = Math.floor(la / 600) - Math.floor(lb / 600);
+      if (pageDiff !== 0) return pageDiff;
+      return (b.area ?? 0) - (a.area ?? 0);
+    })
+    .slice(0, count);
 }
 
 interface FlyerEditorModalProps {
@@ -58,20 +135,19 @@ export function FlyerEditorModal({
   onPublished,
   notify,
 }: FlyerEditorModalProps) {
-  const defaultPeriod =
-    flyer.valid_to && flyer.valid_to !== flyer.valid_from
-      ? `${flyer.valid_from} 至 ${flyer.valid_to}`
-      : flyer.valid_from;
-
   const shoppingChannel = useMemo(() => resolveShoppingChannel(channels), [channels]);
 
   const [merchant, setMerchant] = useState(flyer.merchant);
-  const [period, setPeriod] = useState(defaultPeriod);
+  const [startDate, setStartDate] = useState(() => toIsoDateInput(flyer.valid_from));
+  const [endDate, setEndDate] = useState(() =>
+    toIsoDateInput(flyer.valid_to || flyer.valid_from)
+  );
   const [items, setItems] = useState<FlippFlyerItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(true);
   const [itemSearch, setItemSearch] = useState("");
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [quickPickOpen, setQuickPickOpen] = useState(false);
 
   const [content, setContent] = useState("");
   const [sourceUrl, setSourceUrl] = useState(flyer.flyer_url);
@@ -94,6 +170,7 @@ export function FlyerEditorModal({
 
   const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
   const copyTimerRef = useRef<number | null>(null);
+  const quickPickMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Load full flyer product checklist on mount
   async function loadFlyerItems(refresh = false) {
@@ -102,10 +179,10 @@ export function FlyerEditorModal({
       const res = await api.getFlyerItems(flyer.id, { refresh });
       setItems(res.items);
       if (refresh) {
-        notify("success", `已重新載入 ${res.items.length} 項傳單產品`);
+        notify("success", `已重新載入 ${res.items.length} 項產品`);
       }
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "載入傳單產品清單失敗");
+      notify("error", err instanceof Error ? err.message : "載入產品清單失敗");
     } finally {
       setLoadingItems(false);
     }
@@ -121,15 +198,36 @@ export function FlyerEditorModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flyer.id]);
 
+  // Close quick-pick popover on outside click
+  useEffect(() => {
+    if (!quickPickOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        quickPickMenuRef.current &&
+        !quickPickMenuRef.current.contains(e.target as Node)
+      ) {
+        setQuickPickOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [quickPickOpen]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !topicMenuOpen && !publishing && !generating) {
-        onClose();
+      if (e.key === "Escape") {
+        if (quickPickOpen) {
+          setQuickPickOpen(false);
+          return;
+        }
+        if (!topicMenuOpen && !publishing && !generating) {
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [topicMenuOpen, publishing, generating, onClose]);
+  }, [quickPickOpen, topicMenuOpen, publishing, generating, onClose]);
 
   const trimmedSourceUrl = sourceUrl.trim();
   const finalPreviewText = buildPreviewContent({
@@ -212,6 +310,15 @@ export function FlyerEditorModal({
     };
   }, [activeLinkAttachment, flyer.merchant, flyer.name, flyer.thumbnail_url, merchant]);
 
+  const discountItemCount = useMemo(
+    () => items.filter((i) => typeof i.discountPct === "number" && i.discountPct > 0).length,
+    [items]
+  );
+  const pricedItemCount = useMemo(
+    () => items.filter((i) => typeof i.priceNum === "number" && i.priceNum > 0).length,
+    [items]
+  );
+
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
     return items.filter((item) => {
@@ -220,6 +327,7 @@ export function FlyerEditorModal({
       return (
         item.name.toLowerCase().includes(q) ||
         item.priceDisplay.toLowerCase().includes(q) ||
+        (item.brand ?? "").toLowerCase().includes(q) ||
         (item.saleStory ?? "").toLowerCase().includes(q)
       );
     });
@@ -242,10 +350,34 @@ export function FlyerEditorModal({
     });
   }
 
-  function handleSelectTopFive() {
-    const priced = items.filter((i) => i.priceDisplay).slice(0, 5);
-    const pick = priced.length > 0 ? priced : items.slice(0, 5);
-    setSelectedIds(new Set(pick.map((i) => i.id)));
+  function handleQuickPick(mode: QuickPickMode) {
+    setQuickPickOpen(false);
+    const picked = pickQuickFlyerItems(items, mode, QUICK_PICK_COUNT);
+    if (picked.length === 0) {
+      notify(
+        "info",
+        mode === "discount"
+          ? "此傳單沒有標示折扣百分比（% OFF）的商品，請改選「封面主打」或「超值低價」"
+          : "此傳單沒有符合條件的價格商品"
+      );
+      return;
+    }
+
+    setSelectedIds(new Set(picked.map((i) => i.id)));
+    setItemSearch("");
+    setShowSelectedOnly(true);
+
+    if (mode === "discount") {
+      const maxPct = Math.max(...picked.map((i) => i.discountPct ?? 0));
+      notify("success", `已勾選優惠比率最高 ${picked.length} 項（最高 ${maxPct}% OFF）`);
+    } else if (mode === "lowest_price") {
+      const minPrice = picked[0]?.priceDisplay || "";
+      notify("success", `已勾選超值低價 ${picked.length} 項（最低 ${minPrice} 起）`);
+    } else if (mode === "random") {
+      notify("success", `已隨機挑選 ${picked.length} 項特價產品`);
+    } else {
+      notify("success", `已勾選封面主打 ${picked.length} 項產品`);
+    }
   }
 
   function handleClearSelected() {
@@ -284,11 +416,15 @@ export function FlyerEditorModal({
       notify("error", "請輸入商店名稱");
       return;
     }
+    const formattedPeriod =
+      formatDateRangePeriod(startDate, endDate) ||
+      formatDateRangePeriod(flyer.valid_from, flyer.valid_to);
+
     setGenerating(true);
     try {
       const res = await api.generatePostFromFlyer(flyer.id, {
         merchant: merchant.trim(),
-        period: period.trim() || defaultPeriod,
+        period: formattedPeriod,
         selectedItems: selectedItemsList.map((item) => ({
           name: item.name,
           priceDisplay: item.priceDisplay,
@@ -385,9 +521,9 @@ export function FlyerEditorModal({
         <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-3.5 sm:p-5 lg:grid-cols-12">
           {/* Left: Flyer-specific Controls & Post Editor */}
           <div className="min-w-0 space-y-3.5 lg:col-span-7">
-            {/* Store & Period */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
+            {/* Store & Date Range Period */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+              <div className="sm:col-span-5">
                 <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
                   <Store className="h-3.5 w-3.5" /> 商店
                 </label>
@@ -399,34 +535,49 @@ export function FlyerEditorModal({
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                 />
               </div>
-              <div>
+              <div className="sm:col-span-7">
                 <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
                   <Calendar className="h-3.5 w-3.5" /> 優惠期
                 </label>
-                <input
-                  type="text"
-                  value={period}
-                  onChange={(e) => setPeriod(e.target.value)}
-                  placeholder="例如 2026-12-19 至 2026-12-25"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="date"
+                    aria-label="優惠開始日期"
+                    value={startDate}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setStartDate(next);
+                      if (endDate && next && next > endDate) {
+                        setEndDate(next);
+                      }
+                    }}
+                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                  <span className="shrink-0 text-xs text-slate-400">至</span>
+                  <input
+                    type="date"
+                    aria-label="優惠結束日期"
+                    value={endDate}
+                    min={startDate || undefined}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
               </div>
             </div>
 
-            {/* Flyer Product Checklist */}
+            {/* Product Checklist */}
             <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-800">
-                    Flyer 產品清單
-                  </span>
+                  <span className="text-xs font-semibold text-slate-800">產品清單</span>
                   <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-800">
                     已勾選 {selectedIds.size}
                     {items.length > 0 ? ` / ${items.length}` : ""} 項
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {selectedIds.size > 0 && (
                     <>
                       <button
@@ -449,21 +600,99 @@ export function FlyerEditorModal({
                       </button>
                     </>
                   )}
-                  {items.length > 0 && selectedIds.size === 0 && (
-                    <button
-                      type="button"
-                      onClick={handleSelectTopFive}
-                      className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
-                    >
-                      快速勾選前 5 項
-                    </button>
+
+                  {items.length > 0 && (
+                    <div ref={quickPickMenuRef} className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setQuickPickOpen((o) => !o)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                      >
+                        <span>快速勾選</span>
+                        <ChevronDown
+                          className={`h-3 w-3 transition-transform ${quickPickOpen ? "rotate-180" : ""}`}
+                        />
+                      </button>
+
+                      {quickPickOpen && (
+                        <div className="absolute right-0 z-20 mt-1 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                          <button
+                            type="button"
+                            onClick={() => handleQuickPick("cover")}
+                            className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-indigo-50/70"
+                          >
+                            <Award className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">封面主打</p>
+                              <p className="text-[10px] text-slate-500">
+                                傳單頭版大圖主打前 {QUICK_PICK_COUNT} 項
+                              </p>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={discountItemCount === 0}
+                            onClick={() => handleQuickPick("discount")}
+                            className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-indigo-50/70 disabled:opacity-45 disabled:hover:bg-white"
+                          >
+                            <Percent className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">
+                                優惠比率最高
+                                {discountItemCount > 0 && (
+                                  <span className="ml-1 font-normal text-emerald-700">
+                                    ({discountItemCount})
+                                  </span>
+                                )}
+                              </p>
+                              <p className="text-[10px] text-slate-500">
+                                {discountItemCount > 0
+                                  ? `折扣 % 最高前 ${Math.min(QUICK_PICK_COUNT, discountItemCount)} 項`
+                                  : "此傳單未標示折扣 %"}
+                              </p>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={pricedItemCount === 0}
+                            onClick={() => handleQuickPick("lowest_price")}
+                            className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-indigo-50/70 disabled:opacity-45 disabled:hover:bg-white"
+                          >
+                            <DollarSign className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600" />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">超值低價</p>
+                              <p className="text-[10px] text-slate-500">
+                                特價金額最低前 {QUICK_PICK_COUNT} 項
+                              </p>
+                            </div>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleQuickPick("random")}
+                            className="flex w-full items-start gap-2 px-3 py-2 text-left text-xs text-slate-700 hover:bg-indigo-50/70"
+                          >
+                            <Shuffle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-violet-600" />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">隨機挑選</p>
+                              <p className="text-[10px] text-slate-500">
+                                隨機抽取 {QUICK_PICK_COUNT} 項特價產品
+                              </p>
+                            </div>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   )}
+
                   <button
                     type="button"
                     disabled={loadingItems}
                     onClick={() => void loadFlyerItems(true)}
-                    title="重新載入傳單產品清單"
-                    aria-label="重新載入傳單產品清單"
+                    title="重新載入產品清單"
+                    aria-label="重新載入產品清單"
                     className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 disabled:opacity-40"
                   >
                     <RefreshCw className={`h-3 w-3 ${loadingItems ? "animate-spin" : ""}`} />
@@ -479,7 +708,7 @@ export function FlyerEditorModal({
                     type="text"
                     value={itemSearch}
                     onChange={(e) => setItemSearch(e.target.value)}
-                    placeholder="搜尋產品名稱或價格..."
+                    placeholder="搜尋產品名稱、品牌或價格..."
                     className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                   />
                   {itemSearch && (
@@ -513,6 +742,9 @@ export function FlyerEditorModal({
                 ) : (
                   filteredItems.map((item) => {
                     const checked = selectedIds.has(item.id);
+                    const hasDiscountOnly =
+                      Boolean(item.discountPct) &&
+                      (item.priceNum === null || item.priceNum === undefined);
                     return (
                       <label
                         key={item.id}
@@ -548,7 +780,13 @@ export function FlyerEditorModal({
                           )}
                         </div>
                         {item.priceDisplay && (
-                          <span className="shrink-0 rounded-md bg-amber-50 border border-amber-200/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-900">
+                          <span
+                            className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                              hasDiscountOnly
+                                ? "bg-emerald-50 border-emerald-200/80 text-emerald-800"
+                                : "bg-amber-50 border-amber-200/70 text-amber-900"
+                            }`}
+                          >
                             {item.priceDisplay}
                           </span>
                         )}
@@ -559,16 +797,14 @@ export function FlyerEditorModal({
               </div>
 
               {/* Generate Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                <p
-                  className={`text-[11px] ${
-                    selectedIds.size > 8 ? "font-medium text-amber-700" : "text-slate-500"
-                  }`}
-                >
-                  {selectedIds.size > 8
-                    ? `已勾選 ${selectedIds.size} 項（建議 3–8 項，避免精簡過度）`
-                    : "勾選欲主打的優惠產品後點擊生成（系統會自動控制於 500 字內完整收尾）"}
-                </p>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                {selectedIds.size > 8 ? (
+                  <p className="text-[11px] font-medium text-amber-700">
+                    已勾選 {selectedIds.size} 項（建議 3–8 項，避免精簡過度）
+                  </p>
+                ) : (
+                  <span />
+                )}
                 <button
                   type="button"
                   disabled={generating || loadingItems || !merchant.trim()}
@@ -611,7 +847,7 @@ export function FlyerEditorModal({
                 rows={7}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder="勾選上方傳單產品並點擊「生成帖文」，或直接在此編輯內容..."
+                placeholder="勾選上方產品並點擊「生成帖文」，或直接在此編輯內容..."
                 className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
                   isOverLimit
                     ? "border-rose-400 focus:border-rose-600"

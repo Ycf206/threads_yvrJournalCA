@@ -1875,7 +1875,14 @@ app.get("/api/flyers/:id/items", async (c) => {
   if (!forceRefresh && flyerRow.items_json) {
     try {
       const parsed = JSON.parse(flyerRow.items_json);
-      if (Array.isArray(parsed)) {
+      if (
+        Array.isArray(parsed) &&
+        (parsed.length === 0 ||
+          parsed.some(
+            (i: Record<string, unknown>) =>
+              "priceNum" in i || "discountPct" in i || "pageLeft" in i
+          ))
+      ) {
         return c.json({
           ok: true,
           flyer: mapFlippFlyerRow(flyerRow),

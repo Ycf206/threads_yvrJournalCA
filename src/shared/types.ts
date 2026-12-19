@@ -340,6 +340,11 @@ export interface FlippFlyerItem {
   id: string;
   name: string;
   priceDisplay: string;
+  priceNum?: number | null;
+  discountPct?: number | null;
+  pageLeft?: number | null;
+  area?: number | null;
+  brand?: string | null;
   saleStory?: string | null;
   imageUrl?: string | null;
 }

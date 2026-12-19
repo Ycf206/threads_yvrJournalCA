@@ -1220,26 +1220,35 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
 
     const detailJson = JSON.stringify({
       items: [
-        { id: 101, name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea", cutout_image_url: "http://f.wishabi.net/items/rice.png" },
+        { id: 101, name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea", left: 60, right: 360, top: -100, bottom: -400, brand: "T&T", cutout_image_url: "http://f.wishabi.net/items/rice.png" },
         { id: 102, name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea" }, // duplicate
-        { id: 103, name: "Fresh Atlantic Salmon", pre_price_text: "SAVE $4", price: "11.99", post_price_text: "/lb" },
-        { id: 104, name: "Olay Gift Set", price: "20.0", sale_story: "Limit 2" },
+        { id: 103, name: "Fresh Atlantic Salmon", pre_price_text: "SAVE $4", price: "11.99", post_price_text: "/lb", left: 120, right: 320, top: -100, bottom: -300 },
+        { id: 104, name: "Olay Gift Set", price: "20.0", sale_story: "Limit 2", left: 800, right: 1000, top: -100, bottom: -300 },
+        { id: 107, name: "Quo Beauty Colour Kits", price: "", discount: 50, left: 1200, right: 1400, top: -100, bottom: -300 },
         { id: 105, name: "Selected Holiday Snacks", price: "" },
         { id: 106, name: "Hi", price: "1.99" }, // too short (<3 chars)
       ],
     });
     const structured = parseFlippFlyerItems(detailJson, 20);
-    expect(structured).toHaveLength(4);
+    expect(structured).toHaveLength(5);
     expect(structured[0]).toEqual({
       id: "101",
       name: "T&T THAI JASMINE RICE",
       priceDisplay: "$35.98 ea",
+      priceNum: 35.98,
+      discountPct: null,
+      pageLeft: 60,
+      area: 90000,
+      brand: "T&T",
       saleStory: null,
       imageUrl: "https://f.wishabi.net/items/rice.png",
     });
-    // Single-decimal prices like 20.0 normalize to $20.00
+    // Single-decimal prices like 20.0 normalize to $20.00, and discount-only items extract discountPct
     expect(structured[2].priceDisplay).toBe("$20.00");
+    expect(structured[2].priceNum).toBe(20);
     expect(structured[2].saleStory).toBe("Limit 2");
+    expect(structured[3].priceDisplay).toBe("50% OFF");
+    expect(structured[3].discountPct).toBe(50);
 
     const summary = parseFlippFlyerItemsSummary(detailJson, 2);
     expect(summary).toBe(
