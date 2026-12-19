@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -88,6 +88,9 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
   const [editingChannelName, setEditingChannelName] = useState("");
   const [busyChannelId, setBusyChannelId] = useState<string | null>(null);
 
+  const channelsListRef = useRef<HTMLDivElement | null>(null);
+  const writingRulesListRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     setGeminiModel(status.geminiModel);
     setGeminiThinkingLevel(status.geminiThinkingLevel || "low");
@@ -163,6 +166,10 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     const next = [...writingRules, text];
     setWritingRules(next);
     setNewRuleText("");
+    requestAnimationFrame(() => {
+      const el = writingRulesListRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
     void autoSavePatch({ geminiWritingRules: next });
   }
 
@@ -254,6 +261,10 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
       setNewChannelName("");
       notify("success", `已新增「${name}」`);
       await onRefresh();
+      requestAnimationFrame(() => {
+        const el = channelsListRef.current;
+        if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      });
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "新增失敗");
     } finally {
@@ -346,7 +357,10 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
             </form>
           </div>
 
-          <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200">
+          <div
+            ref={channelsListRef}
+            className="max-h-72 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200"
+          >
             {channels.map((ch) => {
               const isEditing = editingChannelId === ch.id;
               const isBusy = busyChannelId === ch.id;
@@ -519,7 +533,10 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
               </button>
             </form>
 
-            <div className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-slate-200">
+            <div
+              ref={writingRulesListRef}
+              className="max-h-56 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200"
+            >
               {writingRules.length === 0 ? (
                 <div className="py-4 text-center text-[11px] text-slate-400">
                   尚未加入額外寫作規則
