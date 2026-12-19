@@ -36,11 +36,6 @@ const VANCOUVER_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
   day: "2-digit",
 });
 
-const VANCOUVER_WEEKDAY_FMT = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/Vancouver",
-  weekday: "short",
-});
-
 const VANCOUVER_PARTS_FMT = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Vancouver",
   year: "numeric",
@@ -73,10 +68,6 @@ export function computeAlignedNextFetchIso(
 
 export function getVancouverDateString(date: Date = new Date()): string {
   return VANCOUVER_DATE_FMT.format(date);
-}
-
-export function getVancouverWeekday(date: Date = new Date()): string {
-  return VANCOUVER_WEEKDAY_FMT.format(date);
 }
 
 export function getVancouverDayStartUtcIso(dateStr: string): string {
@@ -1026,222 +1017,6 @@ export function parse604NowEventsJson(
   return candidates;
 }
 
-export function parseFlippFlyersJson(
-  jsonText: string,
-  maxItems = 20,
-  todayVancouverDate?: string
-): CrawledItemCandidate[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch {
-    return [];
-  }
-
-  const flyers =
-    parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).flyers)
-      ? ((parsed as Record<string, unknown>).flyers as Array<Record<string, unknown>>)
-      : [];
-
-  const targetDate = todayVancouverDate || getVancouverDateString();
-  const nowIso = new Date().toISOString();
-  const candidates: CrawledItemCandidate[] = [];
-
-  for (const flyer of flyers) {
-    if (candidates.length >= maxItems) break;
-    const id = flyer.id;
-    const validFrom = String(flyer.valid_from ?? "").slice(0, 10);
-    const validTo = String(flyer.valid_to ?? "").slice(0, 10);
-    if (!id || validFrom !== targetDate) continue;
-
-    const merchant = String(flyer.merchant ?? "商店").trim();
-    const flyerName = String(flyer.name ?? "優惠傳單").trim();
-    const categories = Array.isArray(flyer.categories)
-      ? flyer.categories.map((c) => String(c)).filter((c) => c && c !== "All Flyers")
-      : [];
-    const period = validTo ? `${validFrom} 至 ${validTo}` : validFrom;
-
-    // Note: Flipp renders full flyers as tiled canvas (up to 22000px wide); only cover thumbnails exist as single JPEGs
-    const imageUrl =
-      String(flyer.mobile_thumbnail_url ?? flyer.premium_thumbnail_url ?? flyer.thumbnail_url ?? "").trim() ||
-      null;
-
-    candidates.push({
-      externalId: `flipp-flyer:${id}`,
-      title: `${merchant} ${flyerName} (${period})`.slice(0, 260),
-      summary: [
-        `商店名稱：${merchant}`,
-        `優惠期：${period}`,
-        categories.length > 0 ? `分類：${categories.join("、")}` : "",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-      url: `https://flipp.com/en-ca/vancouver-bc/flyer/${encodeURIComponent(String(id))}`,
-      affiliateUrl: null,
-      imageUrl,
-      author: merchant,
-      priceText: `優惠期：${period}`,
-      publishedAt: nowIso,
-      metadata: {
-        parser: "flipp_flyers",
-        isFlyer: true,
-        flyerId: id,
-        merchant,
-        validFrom,
-        validTo,
-      },
-    });
-  }
-
-  return candidates;
-}
-
-function defaultTntWeeklyPeriod(now: Date): string {
-  const startStr = getVancouverDateString(now);
-  const [y, m, d] = startStr.split("-").map(Number);
-  const endDate = new Date(Date.UTC(y, m - 1, d + 6, 12, 0, 0));
-  return `${startStr} 至 ${endDate.toISOString().slice(0, 10)}`;
-}
-
-/**
- * Adaptive parser for T&T Supermarket V3 eFlyer API:
- * https://www.tntsupermarket.com/rest/V3/xmapi/get-store-eflyers?postcode=V6P&default=1
- * Extracts every flyer `image_url` along with store name & validity period.
- */
-export function parseTntEflyersJson(
-  jsonText: string,
-  maxItems = 15,
-  now: Date = new Date()
-): CrawledItemCandidate[] {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch {
-    return [];
-  }
-
-  const nowIso = now.toISOString();
-  const fallbackPeriod = defaultTntWeeklyPeriod(now);
-  const seenImages = new Set<string>();
-  const candidates: CrawledItemCandidate[] = [];
-
-  interface ContextInfo {
-    storeName: string;
-    validFrom: string;
-    validTo: string;
-    flyerTitle: string;
-  }
-
-  function extractContext(obj: Record<string, unknown>, parent: ContextInfo): ContextInfo {
-    const storeName = String(
-      obj.store_name ?? obj.storeName ?? obj.branch_name ?? obj.merchant ?? parent.storeName
-    ).trim();
-    const validFrom = String(
-      obj.valid_from ??
-        obj.start_date ??
-        obj.start_time ??
-        obj.from_date ??
-        obj.effective_date ??
-        parent.validFrom
-    )
-      .trim()
-      .slice(0, 10);
-    const validTo = String(
-      obj.valid_to ??
-        obj.end_date ??
-        obj.end_time ??
-        obj.to_date ??
-        obj.expiry_date ??
-        obj.expire_date ??
-        parent.validTo
-    )
-      .trim()
-      .slice(0, 10);
-    const flyerTitle = String(obj.title ?? obj.flyer_name ?? obj.name ?? parent.flyerTitle).trim();
-    return {
-      storeName: storeName || "T&T 大統華超級市場",
-      validFrom,
-      validTo,
-      flyerTitle,
-    };
-  }
-
-  function walk(node: unknown, ctx: ContextInfo) {
-    if (candidates.length >= maxItems || !node) return;
-    if (Array.isArray(node)) {
-      for (const el of node) {
-        if (candidates.length >= maxItems) break;
-        walk(el, ctx);
-      }
-      return;
-    }
-    if (typeof node !== "object") return;
-
-    const obj = node as Record<string, unknown>;
-    const nextCtx = extractContext(obj, ctx);
-
-    const rawImg = String(
-      obj.image_url ?? obj.imageUrl ?? obj.flyer_image ?? obj.img_url ?? ""
-    ).trim();
-
-    if (rawImg && /\.(?:jpg|jpeg|png|webp)(?:\?|$)/i.test(rawImg)) {
-      const resolvedImg = resolveUrl(rawImg, "https://www.tntsupermarket.com/");
-      if (resolvedImg && !seenImages.has(resolvedImg)) {
-        seenImages.add(resolvedImg);
-        const pageNum = candidates.length + 1;
-        const period =
-          nextCtx.validFrom && nextCtx.validTo
-            ? `${nextCtx.validFrom} 至 ${nextCtx.validTo}`
-            : nextCtx.validFrom || fallbackPeriod;
-
-        const baseLabel = nextCtx.flyerTitle || `${nextCtx.storeName} 每週特價傳單`;
-        const title = `${baseLabel} (第 ${pageNum} 頁 · ${period})`;
-        const imgFileKey = resolvedImg.split("/").pop()?.replace(/[^a-zA-Z0-9._-]/g, "") || `p${pageNum}`;
-
-        candidates.push({
-          externalId: `tnt-eflyer:${imgFileKey}`,
-          title: title.slice(0, 260),
-          summary: [
-            `商店名稱：${nextCtx.storeName}`,
-            `優惠期：${period}`,
-            nextCtx.flyerTitle ? `主題：${nextCtx.flyerTitle}` : "",
-          ]
-            .filter(Boolean)
-            .join("\n"),
-          url: `https://www.tntsupermarket.com/cht/#eflyer-${encodeURIComponent(imgFileKey)}`,
-          affiliateUrl: null,
-          imageUrl: resolvedImg,
-          author: nextCtx.storeName,
-          priceText: `優惠期：${period}`,
-          publishedAt: nowIso,
-          metadata: {
-            parser: "tnt_eflyer",
-            isFlyer: true,
-            storeName: nextCtx.storeName,
-            period,
-            page: pageNum,
-          },
-        });
-      }
-    }
-
-    for (const val of Object.values(obj)) {
-      if (val && typeof val === "object") {
-        walk(val, nextCtx);
-      }
-    }
-  }
-
-  walk(parsed, {
-    storeName: "T&T 大統華超級市場",
-    validFrom: "",
-    validTo: "",
-    flyerTitle: "",
-  });
-
-  return candidates;
-}
-
 export function parseHtmlListings(
   html: string,
   baseUrl: string,
@@ -1358,9 +1133,7 @@ async function fetchUrlCandidates(
     parser === "translink_alerts" ||
     parser === "translink_banner" ||
     parser === "destination_vancouver" ||
-    parser === "six04now_events" ||
-    parser === "flipp_flyers" ||
-    parser === "tnt_eflyer";
+    parser === "six04now_events";
   const isLargeResponseParser = parser === "eventbrite_jsonld" || parser === "six04now_events";
 
   const response = await fetch(fetchTargetUrl, {
@@ -1406,12 +1179,6 @@ async function fetchUrlCandidates(
   }
   if (parser === "six04now_events") {
     return parse604NowEventsJson(bodyText, maxItems);
-  }
-  if (parser === "flipp_flyers") {
-    return parseFlippFlyersJson(bodyText, maxItems);
-  }
-  if (parser === "tnt_eflyer") {
-    return parseTntEflyersJson(bodyText, maxItems);
   }
 
   const looksLikeFeed =
@@ -1503,28 +1270,6 @@ export async function crawlSingleSource(
     now,
     options?.staggerSlots ?? 0
   );
-
-  // Friday-only schedule guard (e.g., T&T weekly eFlyers on Vancouver Friday)
-  if (config.fridayOnly && !options?.manual && getVancouverWeekday(now) !== "Fri") {
-    const checkAgainIso = new Date(now.getTime() + 6 * 60 * 60 * 1000).toISOString();
-    await db
-      .prepare(
-        `UPDATE data_sources
-         SET next_fetch_at = ?, last_status = 'ok', last_error = NULL, updated_at = ?
-         WHERE id = ?`
-      )
-      .bind(checkAgainIso, nowIso, source.id)
-      .run();
-    return {
-      sourceId: source.id,
-      sourceName: source.name,
-      ok: true,
-      fetchedCount: 0,
-      insertedCount: 0,
-      skippedDuplicates: 0,
-      skippedOutdated: 0,
-    };
-  }
 
   try {
     const retentionCutoffIso = getVancouverRetentionCutoffIso(1, now);
@@ -1701,13 +1446,6 @@ export async function crawlSingleSource(
       }
     }
 
-    // For Friday-only sources (e.g., T&T eFlyer), if Friday morning hasn't posted new flyers yet,
-    // check again in 3 hours; once captured, wait 24 hours so it runs once per Friday.
-    const effectiveNextFetchIso =
-      config.fridayOnly && !options?.manual && toInsert.length === 0
-        ? new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString()
-        : nextFetchIso;
-
     const skippedDuplicates = freshCandidates.length - toInsert.length;
     const logMessage = `抓取「${source.name}」完成：新增 ${toInsert.length} 則（重複 ${skippedDuplicates}、過期略過 ${skippedOutdated}）`;
     const logMeta = {
@@ -1784,7 +1522,7 @@ export async function crawlSingleSource(
                updated_at = ?
            WHERE id = ?`
         )
-        .bind(nowIso, effectiveNextFetchIso, toInsert.length, toInsert.length, nowIso, source.id),
+        .bind(nowIso, nextFetchIso, toInsert.length, toInsert.length, nowIso, source.id),
       db
         .prepare(
           `INSERT INTO system_logs (id, level, category, message, metadata_json, created_at)

@@ -9,6 +9,7 @@ import {
   ScrollText,
   Settings,
   ShoppingBag,
+  Tag,
   Loader2,
 } from "lucide-react";
 import type { Channel, DataSource, PostComposeDraft, SystemStatus } from "../shared/types";
@@ -26,6 +27,9 @@ const SourcesTab = lazy(() =>
 const AmazonTab = lazy(() =>
   import("./tabs/AmazonTab").then((m) => ({ default: m.AmazonTab }))
 );
+const FlyerTab = lazy(() =>
+  import("./tabs/FlyerTab").then((m) => ({ default: m.FlyerTab }))
+);
 const PostsTab = lazy(() =>
   import("./tabs/PostsTab").then((m) => ({ default: m.PostsTab }))
 );
@@ -39,7 +43,7 @@ const LogsTab = lazy(() =>
   import("./tabs/LogsTab").then((m) => ({ default: m.LogsTab }))
 );
 
-type TabId = "feed" | "sources" | "amazon" | "posts" | "analytics" | "settings" | "logs";
+type TabId = "feed" | "sources" | "amazon" | "flyer" | "posts" | "analytics" | "settings" | "logs";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("feed");
@@ -58,6 +62,10 @@ export function App() {
   const [loadingBootstrap, setLoadingBootstrap] = useState(true);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [removedFeedNotice, setRemovedFeedNotice] = useState<{ seq: number; ids: string[] }>({
+    seq: 0,
+    ids: [],
+  });
+  const [removedFlyerNotice, setRemovedFlyerNotice] = useState<{ seq: number; ids: string[] }>({
     seq: 0,
     ids: [],
   });
@@ -153,7 +161,7 @@ export function App() {
 
   function handleSelectTab(tabId: TabId) {
     if (tabId === activeTab) {
-      if (tabId === "feed" || tabId === "posts") {
+      if (tabId === "feed" || tabId === "flyer" || tabId === "posts") {
         setRefreshSignal((s) => s + 1);
       } else if (tabId === "sources" || tabId === "settings") {
         void loadBootstrap({ silent: true });
@@ -269,6 +277,7 @@ export function App() {
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
     { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
+    { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
@@ -407,6 +416,17 @@ export function App() {
                   />
                 )}
 
+                {activeTab === "flyer" && (
+                  <FlyerTab
+                    channels={channels}
+                    defaultTone={status.geminiDefaultTone}
+                    refreshSignal={refreshSignal}
+                    removedFlyerNotice={removedFlyerNotice}
+                    onOpenPostComposer={(draft) => openPostComposer(draft)}
+                    notify={notify}
+                  />
+                )}
+
                 {activeTab === "posts" && (
                   <PostsTab
                     channels={channels}
@@ -447,7 +467,7 @@ export function App() {
           }
         >
           <PostEditorModal
-            key={editorDraft?.feed_item_id ?? "manual"}
+            key={editorDraft?.feed_item_id ?? editorDraft?.flipp_flyer_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
             defaultTone={status.geminiDefaultTone}
@@ -459,6 +479,10 @@ export function App() {
               const ids = info?.publishedFeedItemIds ?? [];
               if (ids.length > 0) {
                 setRemovedFeedNotice((prev) => ({ seq: prev.seq + 1, ids }));
+              }
+              const flyerIds = info?.publishedFlyerIds ?? [];
+              if (flyerIds.length > 0) {
+                setRemovedFlyerNotice((prev) => ({ seq: prev.seq + 1, ids: flyerIds }));
               }
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);

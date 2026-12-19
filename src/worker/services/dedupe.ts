@@ -27,8 +27,8 @@ const TRACKING_PARAMS = new Set([
   "rec",
 ]);
 
-// Preserve synthetic item fragments generated for multi-item JSON/API sources (TransLink alerts/banners, T&T eFlyers)
-const SYNTHETIC_ITEM_FRAGMENT_RE = /^#(?:alert|banner|eflyer)-/i;
+// Preserve synthetic item fragments generated for multi-item JSON/API sources (TransLink alerts/banners)
+const SYNTHETIC_ITEM_FRAGMENT_RE = /^#(?:alert|banner)-/i;
 
 export function normalizeCanonicalUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();

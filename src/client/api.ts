@@ -5,6 +5,7 @@ import type {
   DataSource,
   EmojiLevel,
   FeedItem,
+  FlippFlyer,
   LinkPreviewData,
   Post,
   PostComposeDraft,
@@ -66,6 +67,17 @@ export interface FeedResponse {
   limit: number;
   offset: number;
   retentionDays: number;
+}
+
+export interface FlyersResponse {
+  flyers: FlippFlyer[];
+  total: number;
+  todayCount: number;
+  categories: string[];
+  lastSyncedAt: string | null;
+  todayDate: string;
+  limit: number;
+  offset: number;
 }
 
 export const api = {
@@ -282,6 +294,7 @@ export const api = {
     content: string;
     channel_id: string | null;
     feed_item_id: string | null;
+    flipp_flyer_id?: string | null;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
     image_urls?: string[] | null;
@@ -291,7 +304,70 @@ export const api = {
     include_source_url: boolean;
     source_url_prefix?: string | null;
   }) =>
-    request<{ ok: boolean; post: Post; publishedFeedItemIds?: string[] }>("/api/posts/publish", {
+    request<{
+      ok: boolean;
+      post: Post;
+      publishedFeedItemIds?: string[];
+      publishedFlyerIds?: string[];
+    }>("/api/posts/publish", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // Flipp Vancouver Flyers (Flyer Tab)
+  getFlyers: (params: {
+    search?: string;
+    category?: string;
+    todayOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set("search", params.search);
+    if (params.category) qs.set("category", params.category);
+    if (params.todayOnly) qs.set("todayOnly", "1");
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return request<FlyersResponse>(`/api/flyers?${qs.toString()}`);
+  },
+  syncFlyers: () =>
+    request<{
+      ok: boolean;
+      todayDate: string;
+      totalInFeed: number;
+      matchedToday: number;
+      insertedCount: number;
+      skippedExisting: number;
+      skippedOngoing: number;
+      prunedExpired: number;
+      syncedAt: string;
+    }>("/api/flyers/sync", { method: "POST" }),
+  deleteFlyer: (id: string) =>
+    request<{ ok: boolean; deletedId?: string }>(`/api/flyers/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      keepalive: true,
+    }),
+  generatePostFromFlyer: (
+    id: string,
+    payload: {
+      channelId?: string | null;
+      tone?: PostTone;
+      detailLevel?: PostDetailLevel;
+      emojiLevel?: EmojiLevel;
+      includeSourceUrl?: boolean;
+      customInstruction?: string;
+      currentContent?: string;
+      referenceImageKeys?: string[];
+    }
+  ) =>
+    request<{
+      ok: boolean;
+      draft: PostComposeDraft;
+      model: string;
+      pastPostsUsed: number;
+      itemsExtracted?: boolean;
+      cleanedReferenceImages?: number;
+    }>(`/api/flyers/${encodeURIComponent(id)}/generate`, {
       method: "POST",
       body: JSON.stringify(payload),
     }),

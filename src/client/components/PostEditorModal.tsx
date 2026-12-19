@@ -51,7 +51,11 @@ interface PostEditorModalProps {
   username: string | null;
   r2UploadsConfigured: boolean;
   onClose: () => void;
-  onPublished: (info?: { feedItemId?: string | null; publishedFeedItemIds?: string[] }) => void;
+  onPublished: (info?: {
+    feedItemId?: string | null;
+    publishedFeedItemIds?: string[];
+    publishedFlyerIds?: string[];
+  }) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -106,7 +110,7 @@ export function PostEditorModal({
   const [publishing, setPublishing] = useState(false);
   const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
 
-  const isFeedMode = Boolean(draft?.feed_item_id);
+  const isFeedMode = Boolean(draft?.feed_item_id || draft?.flipp_flyer_id);
   const uploadingImage = uploadingCount > 0;
   const uploadingRefImage = uploadingRefCount > 0;
   const MAX_GEMINI_REF_IMAGES = 4;
@@ -600,7 +604,7 @@ export function PostEditorModal({
   }
 
   async function handleRegenerate(overrideInstruction?: string, chipLabel?: string) {
-    if (!draft?.feed_item_id) {
+    if (!draft?.feed_item_id && !draft?.flipp_flyer_id) {
       await handleGenerateManual(overrideInstruction, chipLabel);
       return;
     }
@@ -612,7 +616,7 @@ export function PostEditorModal({
     setRegenerating(true);
     setActiveQuickChip(chipLabel ?? null);
     try {
-      const res = await api.generatePostFromFeed(draft.feed_item_id, {
+      const payload = {
         channelId: channelId || null,
         tone,
         detailLevel,
@@ -621,7 +625,10 @@ export function PostEditorModal({
         customInstruction: effectiveInstruction || undefined,
         currentContent: currentDraft || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
-      });
+      };
+      const res = draft?.flipp_flyer_id
+        ? await api.generatePostFromFlyer(draft.flipp_flyer_id, payload)
+        : await api.generatePostFromFeed(draft.feed_item_id!, payload);
       setContent(res.draft.content);
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
@@ -662,6 +669,7 @@ export function PostEditorModal({
         content,
         channel_id: channelId || null,
         feed_item_id: draft?.feed_item_id ?? null,
+        flipp_flyer_id: draft?.flipp_flyer_id ?? null,
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
         image_urls: finalUrls,
@@ -694,9 +702,16 @@ export function PostEditorModal({
           ...(publishRes.publishedFeedItemIds ?? []),
         ]),
       ];
+      const publishedFlyerIds = [
+        ...new Set([
+          ...(draft?.flipp_flyer_id ? [draft.flipp_flyer_id] : []),
+          ...(publishRes.publishedFlyerIds ?? []),
+        ]),
+      ];
       onPublished({
         feedItemId: draft?.feed_item_id ?? null,
         publishedFeedItemIds: publishedIds,
+        publishedFlyerIds,
       });
       onClose();
     } catch (err) {

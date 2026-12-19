@@ -45,9 +45,7 @@ export type CustomParserType =
   | "translink_banner"
   | "eventbrite_jsonld"
   | "destination_vancouver"
-  | "six04now_events"
-  | "flipp_flyers"
-  | "tnt_eflyer";
+  | "six04now_events";
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
 
@@ -232,7 +230,6 @@ export interface Channel {
 export interface SourceConfig {
   maxItems?: number;
   parser?: CustomParserType;
-  fridayOnly?: boolean;
   // HTML scraper options
   itemSelector?: string;
   linkPattern?: string;
@@ -324,6 +321,7 @@ export interface Post {
 /** Transient draft object passed to PostEditorModal before publishing directly to Threads */
 export interface PostComposeDraft {
   feed_item_id: string | null;
+  flipp_flyer_id?: string | null;
   feed_title: string | null;
   channel_id: string | null;
   tone: PostTone;
@@ -337,6 +335,24 @@ export interface PostComposeDraft {
   include_source_url: boolean;
   pastPostsUsed?: number;
   articleEnriched?: boolean;
+}
+
+export interface FlippFlyer {
+  id: string;
+  flipp_id: string;
+  merchant: string;
+  merchant_logo: string | null;
+  name: string;
+  categories: string[];
+  valid_from: string;
+  valid_to: string;
+  thumbnail_url: string | null;
+  flyer_url: string;
+  items_summary?: string | null;
+  status: "new" | "published";
+  is_deleted: number;
+  fetched_at: string;
+  updated_at: string;
 }
 
 /** Optional extra discount options for Amazon deal post generation */

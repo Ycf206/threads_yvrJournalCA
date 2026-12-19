@@ -23,10 +23,8 @@ import {
   parse604NowEventsJson,
   parseDestinationVancouverEvents,
   parseEventbriteJsonLd,
-  parseFlippFlyersJson,
   parseHtmlListings,
   parseRssOrAtomXml,
-  parseTntEflyersJson,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
   resolveUrl,
@@ -37,6 +35,7 @@ import {
   extractStableExternalId,
   normalizeCanonicalUrl,
 } from "../services/dedupe";
+import { parseFlippFlyerItemsSummary, parseFlippVancouverFlyers } from "../services/flipp";
 import {
   buildAmazonGeminiSystemInstruction,
   buildAmazonUserPrompt,
@@ -317,56 +316,6 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(items[0].imageUrl).toBe(
       "https://blogger.googleusercontent.com/img/b/abc/s1200/pudding.jpg"
     );
-  });
-
-  it("parses Flipp (today valid_from only) and T&T eFlyer V3 JSON responses", () => {
-    const flippJson = JSON.stringify({
-      flyers: [
-        {
-          id: 8258403,
-          merchant: "Shoppers Drug Mart",
-          name: "Flyer",
-          valid_from: "2026-12-13T00:00:00-05:00",
-          valid_to: "2026-12-19T23:59:59-05:00",
-          categories: ["Pharmacy"],
-          mobile_thumbnail_url: "https://f.wishabi.net/flyers/8258403/xl.jpg",
-        },
-        {
-          id: 8258999,
-          merchant: "Old Store",
-          name: "Flyer",
-          valid_from: "2026-12-10T00:00:00-05:00",
-          valid_to: "2026-12-16T23:59:59-05:00",
-        },
-      ],
-    });
-    const flippItems = parseFlippFlyersJson(flippJson, 10, "2026-12-13");
-    expect(flippItems).toHaveLength(1);
-    expect(flippItems[0].url).toBe("https://flipp.com/en-ca/vancouver-bc/flyer/8258403");
-    expect(flippItems[0].summary).toContain("Shoppers Drug Mart");
-    expect(flippItems[0].summary).toContain("2026-12-13 至 2026-12-19");
-
-    const tntJson = JSON.stringify({
-      data: {
-        store_name: "T&T 大統華 Marine Gateway",
-        start_date: "2026-12-11",
-        end_date: "2026-12-17",
-        flyers: [
-          {
-            title: "每週特價",
-            image_url:
-              "https://www.tntsupermarket.com/media/rewards_store_flyer/images/b/c/bc-02-wsp_1211_p2.jpg",
-          },
-        ],
-      },
-    });
-    const tntItems = parseTntEflyersJson(tntJson, 10, new Date("2026-12-11T18:00:00Z"));
-    expect(tntItems).toHaveLength(1);
-    expect(tntItems[0].imageUrl).toBe(
-      "https://www.tntsupermarket.com/media/rewards_store_flyer/images/b/c/bc-02-wsp_1211_p2.jpg"
-    );
-    expect(tntItems[0].summary).toContain("T&T 大統華 Marine Gateway");
-    expect(tntItems[0].summary).toContain("2026-12-11 至 2026-12-17");
   });
 
   it("computes exact Vancouver midnight retention cutoffs regardless of tzdata version", () => {
@@ -1030,16 +979,16 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     }
   });
 
-  it("preserves synthetic alert/eflyer fragments, strips Eventbrite tracking params, and extracts stable IDs", async () => {
-    // Synthetic item fragments must stay distinct so TransLink alerts & T&T eFlyers never collide
+  it("preserves synthetic alert/banner fragments, strips Eventbrite tracking params, and extracts stable IDs", async () => {
+    // Synthetic item fragments must stay distinct so TransLink alerts & banners never collide
     const a1 = await computeDedupeKeys("https://www.translink.ca/alerts#alert-1001", "Expo Line delay");
     const a2 = await computeDedupeKeys("https://www.translink.ca/alerts#alert-1002", "Canada Line delay");
     expect(a1.canonicalUrl).toBe("https://www.translink.ca/alerts#alert-1001");
     expect(a1.dedupeHash).not.toBe(a2.dedupeHash);
 
-    const f1 = await computeDedupeKeys("https://www.tntsupermarket.com/cht/#eflyer-p1.jpg", "T&T Page 1");
-    const f2 = await computeDedupeKeys("https://www.tntsupermarket.com/cht/#eflyer-p2.jpg", "T&T Page 2");
-    expect(f1.dedupeHash).not.toBe(f2.dedupeHash);
+    const b1 = await computeDedupeKeys("https://www.translink.ca/alerts#banner-2001", "Service Notice 1");
+    const b2 = await computeDedupeKeys("https://www.translink.ca/alerts#banner-2002", "Service Notice 2");
+    expect(b1.dedupeHash).not.toBe(b2.dedupeHash);
 
     // Ordinary page anchors & Eventbrite aff/keep_tld tracking params are stripped cleanly
     expect(
@@ -1203,5 +1152,77 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(extracted.bodyText).toContain("British Airways");
     expect(extracted.bodyText).not.toContain("RELATED:");
     expect(extracted.bodyText).not.toContain("Getty Images");
+  });
+
+  it("parses Flipp Vancouver flyers keeping only today's newly updated stores and summarizes flyer items", () => {
+    const sampleFeed = JSON.stringify({
+      flyers: [
+        {
+          id: 8285605,
+          merchant: "T&T Supermarket",
+          merchant_logo: "http://f.wishabi.net/merchants/tnt.png",
+          name: "Weekly Specials",
+          categories: ["All Flyers", "Groceries", "Asian", "Groceries"],
+          valid_from: "2026-12-18T00:00:00-05:00",
+          valid_to: "2026-12-24T23:59:59-05:00",
+          premium_thumbnail_url: "http://f.wishabi.net/flyers/tnt-cover.jpg",
+        },
+        {
+          // Duplicate id should be skipped
+          id: 8285605,
+          merchant: "T&T Supermarket",
+          valid_from: "2026-12-18T00:00:00-05:00",
+          valid_to: "2026-12-24T23:59:59-05:00",
+        },
+        {
+          // Ongoing unchanged flyer started yesterday -> must be skipped & counted in skippedOngoing
+          id: 8280001,
+          merchant: "Walmart",
+          name: "Weekly Flyer",
+          categories: ["All Flyers", "Groceries"],
+          valid_from: "2026-12-17T00:00:00-05:00",
+          valid_to: "2026-12-23T23:59:59-05:00",
+        },
+        {
+          // Future flyer starting tomorrow -> skipped, not counted as ongoing
+          id: 8299999,
+          merchant: "Shoppers Drug Mart",
+          name: "Weekend Sale",
+          categories: ["Pharmacy"],
+          valid_from: "2026-12-19T00:00:00-05:00",
+          valid_to: "2026-12-20T23:59:59-05:00",
+        },
+      ],
+    });
+
+    const parsed = parseFlippVancouverFlyers(sampleFeed, "2026-12-18");
+    expect(parsed.totalInFeed).toBe(4);
+    expect(parsed.skippedOngoing).toBe(1);
+    expect(parsed.todayFlyers).toHaveLength(1);
+    expect(parsed.todayFlyers[0]).toEqual({
+      flippId: "8285605",
+      merchant: "T&T Supermarket",
+      merchantLogo: "https://f.wishabi.net/merchants/tnt.png",
+      name: "Weekly Specials",
+      categories: ["Groceries", "Asian"],
+      validFrom: "2026-12-18",
+      validTo: "2026-12-24",
+      thumbnailUrl: "https://f.wishabi.net/flyers/tnt-cover.jpg",
+      flyerUrl: "https://flipp.com/en-ca/vancouver-bc/flyer/8285605",
+    });
+
+    const detailJson = JSON.stringify({
+      items: [
+        { name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea" },
+        { name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea" }, // duplicate
+        { name: "Fresh Atlantic Salmon", pre_price_text: "SAVE $4", price: "11.99", post_price_text: "/lb" },
+        { name: "Selected Holiday Snacks", price: "" },
+        { name: "Hi", price: "1.99" }, // too short (<3 chars)
+      ],
+    });
+    const summary = parseFlippFlyerItemsSummary(detailJson, 2);
+    expect(summary).toBe(
+      "- T&T THAI JASMINE RICE：$35.98 ea\n- Fresh Atlantic Salmon：SAVE $4 $11.99 /lb"
+    );
   });
 });

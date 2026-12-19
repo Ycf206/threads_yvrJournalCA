@@ -49,6 +49,12 @@ import {
 } from "./services/crawler";
 import { computeDedupeKeys } from "./services/dedupe";
 import {
+  fetchFlippFlyerItemsSummary,
+  mapFlippFlyerRow,
+  syncFlippFlyers,
+  type FlippFlyerRow,
+} from "./services/flipp";
+import {
   buildFinalThreadsContent,
   generateAmazonPostWithGemini,
   generateThreadsPostWithGemini,
@@ -960,9 +966,9 @@ function shouldAutoFetchFullArticle(url: string): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    // Skip synthetic multi-item fragment URLs (TransLink alerts/banners, T&T eFlyers) & Flipp flyers
-    if (/^#(?:alert|banner|eflyer)-/i.test(parsed.hash)) return false;
-    if (host.includes("flipp.com") || host.includes("tntsupermarket.com")) return false;
+    // Skip synthetic multi-item fragment URLs (TransLink alerts/banners) & Flipp flyers
+    if (/^#(?:alert|banner)-/i.test(parsed.hash)) return false;
+    if (host.includes("flipp.com")) return false;
     if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
     return true;
   } catch {
@@ -1747,12 +1753,331 @@ app.post("/api/amazon/generate", async (c) => {
   }
 });
 
+// ========================
+// Tab 4: Flipp Vancouver Flyers (/api/flyers) — Daily 1x sync for stores updated today
+// ========================
+
+app.get("/api/flyers", async (c) => {
+  const search = c.req.query("search")?.trim() || "";
+  const category = c.req.query("category")?.trim() || "";
+  const todayOnly = c.req.query("todayOnly") === "1";
+  const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
+  const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
+
+  const todayDate = getVancouverDateString();
+
+  // Check if today's once-daily sync has already completed; if not (e.g. first open today before Cron), sync once
+  const syncMetaRows = await c.env.DB.prepare(
+    `SELECT key, value FROM system_settings WHERE key IN ('flipp_last_sync_date', 'flipp_last_synced_at')`
+  ).all<{ key: string; value: string }>();
+
+  const syncMap = new Map(syncMetaRows.results.map((r) => [r.key, r.value]));
+  let lastSyncDate = syncMap.get("flipp_last_sync_date") ?? null;
+  let lastSyncedAt = syncMap.get("flipp_last_synced_at") ?? null;
+
+  if (lastSyncDate !== todayDate) {
+    try {
+      const synced = await syncFlippFlyers(c.env.DB, { manual: false });
+      lastSyncDate = synced.todayDate;
+      lastSyncedAt = synced.syncedAt;
+    } catch (err) {
+      await writeLog(
+        c.env.DB,
+        "warn",
+        "crawler",
+        `自動同步 Flipp 溫哥華傳單失敗：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  const baseWhere: string[] = ["is_deleted = 0", "status != 'published'", "valid_to >= ?"];
+  const baseParams: unknown[] = [todayDate];
+
+  const filterWhere = [...baseWhere];
+  const filterParams: unknown[] = [...baseParams];
+
+  if (todayOnly) {
+    filterWhere.push("valid_from = ?");
+    filterParams.push(todayDate);
+  }
+  if (category) {
+    filterWhere.push("categories_json LIKE ?");
+    filterParams.push(`%"${category}"%`);
+  }
+  if (search) {
+    filterWhere.push("(merchant LIKE ? OR name LIKE ? OR categories_json LIKE ?)");
+    const pattern = `%${search}%`;
+    filterParams.push(pattern, pattern, pattern);
+  }
+
+  const filterSql = filterWhere.join(" AND ");
+  const baseSql = baseWhere.join(" AND ");
+
+  const [countBatch, listBatch, todayBatch, catBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM flipp_flyers WHERE ${filterSql}`).bind(
+      ...filterParams
+    ),
+    c.env.DB.prepare(
+      `SELECT * FROM flipp_flyers
+       WHERE ${filterSql}
+       ORDER BY valid_from DESC, merchant ASC, name ASC
+       LIMIT ? OFFSET ?`
+    ).bind(...filterParams, limit, offset),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM flipp_flyers WHERE ${baseSql} AND valid_from = ?`
+    ).bind(...baseParams, todayDate),
+    c.env.DB.prepare(`SELECT categories_json FROM flipp_flyers WHERE ${baseSql}`).bind(
+      ...baseParams
+    ),
+  ]);
+
+  const total = Number(
+    (countBatch.results[0] as { total?: number } | undefined)?.total ?? 0
+  );
+  const todayCount = Number(
+    (todayBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
+  );
+  const flyers = ((listBatch.results as unknown as FlippFlyerRow[]) ?? []).map(mapFlippFlyerRow);
+
+  const categorySet = new Set<string>();
+  for (const row of (catBatch.results as Array<{ categories_json?: string }>) ?? []) {
+    try {
+      const arr = JSON.parse(row.categories_json || "[]");
+      if (Array.isArray(arr)) {
+        for (const item of arr) {
+          const val = String(item ?? "").trim();
+          if (val) categorySet.add(val);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return c.json({
+    flyers,
+    total,
+    todayCount,
+    categories: [...categorySet].sort((a, b) => a.localeCompare(b)),
+    lastSyncedAt,
+    todayDate,
+    limit,
+    offset,
+  });
+});
+
+app.post("/api/flyers/sync", async (c) => {
+  try {
+    const result = await syncFlippFlyers(c.env.DB, { manual: true });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await writeLog(c.env.DB, "error", "crawler", `手動同步 Flipp 傳單失敗：${msg}`);
+    return c.json({ ok: false, error: msg }, 400);
+  }
+});
+
+app.delete("/api/flyers/:id", async (c) => {
+  const id = c.req.param("id");
+  const now = new Date().toISOString();
+  const existing = await c.env.DB.prepare(
+    `SELECT id, merchant, name FROM flipp_flyers WHERE id = ?`
+  )
+    .bind(id)
+    .first<{ id: string; merchant: string; name: string }>();
+
+  if (!existing) {
+    return c.json({ error: "找不到該傳單項目" }, 404);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE flipp_flyers
+     SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?), updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(now, now, id)
+    .run();
+
+  await writeLog(
+    c.env.DB,
+    "info",
+    "crawler",
+    `已移除 Flipp 傳單並防重複：${existing.merchant} - ${existing.name}`,
+    { flyerId: id }
+  );
+
+  return c.json({ ok: true, deletedId: id });
+});
+
+app.post("/api/flyers/:id/generate", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as {
+    channelId?: string | null;
+    tone?: PostTone;
+    detailLevel?: PostDetailLevel;
+    emojiLevel?: EmojiLevel;
+    includeSourceUrl?: boolean;
+    customInstruction?: string;
+    currentContent?: string;
+    referenceImageKeys?: string[];
+  };
+
+  const requestedChannelId =
+    body.channelId !== undefined && body.channelId ? body.channelId : null;
+
+  const preQueries: D1PreparedStatement[] = [
+    c.env.DB.prepare(`SELECT * FROM flipp_flyers WHERE id = ? AND is_deleted = 0`).bind(id),
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
+    requestedChannelId
+      ? c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(requestedChannelId)
+      : c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
+  ];
+
+  const [dbBatchRes, refBundle] = await Promise.all([
+    c.env.DB.batch(preQueries),
+    loadManagedReferenceImages(c.env, body.referenceImageKeys),
+  ]);
+
+  const flyerRow =
+    (dbBatchRes[0].results[0] as unknown as FlippFlyerRow | undefined) ?? null;
+  if (!flyerRow) {
+    return c.json({ error: "找不到指定的傳單項目" }, 404);
+  }
+
+  const flyer = mapFlippFlyerRow(flyerRow);
+  const preloadedSettings = parseSettingsRows(
+    (dbBatchRes[1].results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
+
+  let channel: Channel | null = null;
+  if (requestedChannelId) {
+    channel = (dbBatchRes[2].results[0] as unknown as Channel | undefined) ?? null;
+  } else if (body.channelId === undefined) {
+    const allChannels = (dbBatchRes[2].results as unknown as Channel[]) ?? [];
+    channel =
+      allChannels.find(
+        (ch) =>
+          ch.slug.toLowerCase() === "shopping" ||
+          ch.slug.toLowerCase().includes("deal") ||
+          ch.name.includes("購物") ||
+          ch.name.includes("優惠")
+      ) ??
+      allChannels[0] ??
+      null;
+  }
+
+  try {
+    let itemsSummary = flyer.items_summary?.trim() ?? "";
+    let newlyFetchedItems = false;
+    if (!itemsSummary) {
+      itemsSummary = await fetchFlippFlyerItemsSummary(flyer.flipp_id);
+      if (itemsSummary) {
+        newlyFetchedItems = true;
+      }
+    }
+
+    const period =
+      flyer.valid_to && flyer.valid_to !== flyer.valid_from
+        ? `${flyer.valid_from} 至 ${flyer.valid_to}`
+        : flyer.valid_from;
+    const summaryParts = [
+      `商店名稱：${flyer.merchant}`,
+      `傳單主題：${flyer.name}`,
+      `優惠期：${period}`,
+      flyer.categories.length > 0 ? `分類：${flyer.categories.join("、")}` : "",
+      itemsSummary ? `本期傳單精選特價商品與價格：\n${itemsSummary}` : "",
+    ].filter(Boolean);
+
+    const syntheticItem: FeedItem = {
+      id: flyer.id,
+      source_id: "flipp_flyers",
+      source_name: `Flipp · ${flyer.merchant}`,
+      channel_id: channel?.id ?? null,
+      external_id: `flipp-flyer:${flyer.flipp_id}`,
+      dedupe_hash: "",
+      title_fingerprint: "",
+      title: `${flyer.merchant} ${flyer.name}（${period}）`,
+      summary: summaryParts.join("\n\n"),
+      url: flyer.flyer_url,
+      affiliate_url: null,
+      image_url: flyer.thumbnail_url,
+      author: flyer.merchant,
+      price_text: `優惠期：${period}`,
+      metadata_json: "{}",
+      published_at: flyer.fetched_at,
+      fetched_at: flyer.fetched_at,
+      status: "new",
+      is_deleted: 0,
+    };
+
+    const includeSourceUrl = body.includeSourceUrl ?? true;
+    const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
+      item: syntheticItem,
+      channel,
+      tone: body.tone,
+      detailLevel: body.detailLevel,
+      emojiLevel: body.emojiLevel,
+      includeSourceUrl,
+      customInstruction: body.customInstruction,
+      currentContent: body.currentContent,
+      articleEnriched: Boolean(itemsSummary),
+      referenceImages: refBundle.images,
+      preloadedSettings,
+    });
+
+    const [cleanedReferenceImages] = await Promise.all([
+      cleanupManagedReferenceImages(c.env, refBundle.keys),
+      newlyFetchedItems
+        ? c.env.DB.prepare(
+            `UPDATE flipp_flyers SET items_summary = ?, updated_at = ? WHERE id = ?`
+          )
+            .bind(itemsSummary, new Date().toISOString(), flyer.id)
+            .run()
+        : Promise.resolve(),
+    ]);
+
+    const draft: PostComposeDraft = {
+      feed_item_id: null,
+      flipp_flyer_id: flyer.id,
+      feed_title: `${flyer.merchant} · ${flyer.name}（${period}）`,
+      channel_id: channel?.id ?? null,
+      tone: generated.tone,
+      detail_level: generated.detailLevel,
+      emoji_level: generated.emojiLevel,
+      content: generated.content,
+      media_type: "TEXT",
+      image_url: flyer.thumbnail_url,
+      topic_tag: DEFAULT_TOPIC_TAG,
+      source_url: flyer.flyer_url,
+      include_source_url: includeSourceUrl,
+      pastPostsUsed: generated.pastPostsUsed,
+      articleEnriched: Boolean(itemsSummary),
+    };
+
+    return c.json({
+      ok: true,
+      draft,
+      model: generated.model,
+      pastPostsUsed: generated.pastPostsUsed,
+      itemsExtracted: Boolean(itemsSummary),
+      cleanedReferenceImages,
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
 // Direct publish to Threads (no approval step; supports TEXT, single IMAGE, and 2-20 IMAGE CAROUSEL)
 app.post("/api/posts/publish", async (c) => {
   const body = (await c.req.json().catch(() => null)) as {
     content?: string;
     channel_id?: string | null;
     feed_item_id?: string | null;
+    flipp_flyer_id?: string | null;
     media_type?: "TEXT" | "IMAGE";
     image_url?: string | null;
     image_urls?: string[] | null;
@@ -1842,6 +2167,7 @@ app.post("/api/posts/publish", async (c) => {
     const postId = `th_${published.threadsPostId}`;
     const now = new Date().toISOString();
     const requestedFeedItemId = body.feed_item_id?.trim() || null;
+    const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
     const trimmedSourceUrl = body.source_url?.trim() || null;
 
     // Resolve the exact feed_item (guarding against FK failure if it was pruned while composing)
@@ -1900,6 +2226,21 @@ app.post("/api/posts/publish", async (c) => {
     }
 
     const publishedFeedItemIds = [...matchedFeedIds];
+    const matchedFlyerIds = new Set<string>();
+    if (requestedFlyerId) {
+      matchedFlyerIds.add(requestedFlyerId);
+    }
+    if (trimmedSourceUrl && /flipp\.com\/.*\/flyer\//i.test(trimmedSourceUrl)) {
+      const { results: flyerMatches } = await c.env.DB.prepare(
+        `SELECT id FROM flipp_flyers WHERE flyer_url = ?`
+      )
+        .bind(trimmedSourceUrl)
+        .all<{ id: string }>();
+      for (const row of flyerMatches) {
+        if (row.id) matchedFlyerIds.add(row.id);
+      }
+    }
+    const publishedFlyerIds = [...matchedFlyerIds];
 
     const batch: D1PreparedStatement[] = [
       c.env.DB.prepare(
@@ -1945,6 +2286,17 @@ app.post("/api/posts/publish", async (c) => {
       );
     }
 
+    if (publishedFlyerIds.length > 0) {
+      const flyerPlaceholders = publishedFlyerIds.map(() => "?").join(",");
+      batch.push(
+        c.env.DB.prepare(
+          `UPDATE flipp_flyers
+           SET status = 'published', deleted_at = COALESCE(deleted_at, ?), updated_at = ?
+           WHERE id IN (${flyerPlaceholders})`
+        ).bind(now, now, ...publishedFlyerIds)
+      );
+    }
+
     await c.env.DB.batch(batch);
 
     await writeLog(
@@ -1974,7 +2326,7 @@ app.post("/api/posts/publish", async (c) => {
       .bind(published.threadsPostId)
       .first<Post>();
 
-    return c.json({ ok: true, post: saved, publishedFeedItemIds }, 201);
+    return c.json({ ok: true, post: saved, publishedFeedItemIds, publishedFlyerIds }, 201);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     await writeLog(c.env.DB, "error", "threads", `發佈帖文至 Threads 失敗：${errMsg}`);
@@ -2378,6 +2730,18 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
         message: "daily feed pruning failed",
         error: err instanceof Error ? err.message : String(err),
       })
+    );
+  }
+
+  // 1.5 Daily 1x Flipp Vancouver flyers sync (only stores updated today; ongoing flyers skipped)
+  try {
+    await syncFlippFlyers(env.DB, { manual: false });
+  } catch (err) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "crawler",
+      `每日排程同步 Flipp 傳單失敗：${err instanceof Error ? err.message : String(err)}`
     );
   }
 
