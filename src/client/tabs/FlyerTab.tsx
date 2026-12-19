@@ -6,53 +6,13 @@ import {
   RefreshCw,
   Search,
   Sparkles,
-  Tag,
   Trash2,
 } from "lucide-react";
-import {
-  POST_TONE_OPTIONS,
-  type Channel,
-  type FlippFlyer,
-  type PostComposeDraft,
-  type PostTone,
-} from "../../shared/types";
+import type { FlippFlyer } from "../../shared/types";
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
-
-const CATEGORY_LABELS: Record<string, string> = {
-  Groceries: "超市雜貨",
-  Pharmacy: "藥妝保健",
-  Electronics: "電子數碼",
-  "Home & Garden": "居家園藝",
-  "General Merchandise": "百貨日用",
-  "Sporting Goods": "運動戶外",
-  "Holiday Gifting": "節日禮品",
-  Restaurants: "餐飲美食",
-  Fashion: "服飾鞋包",
-  "Baby & Kids": "母嬰兒童",
-  Pets: "寵物用品",
-  Automotive: "汽車用品",
-  Office: "辦公文具",
-  Specialty: "特色商店",
-};
-
-function formatCategoryLabel(raw: string): string {
-  const zh = CATEGORY_LABELS[raw];
-  return zh ? `${zh} (${raw})` : raw;
-}
-
-function findShoppingChannelId(channels: Channel[]): string | null {
-  const shopping = channels.find(
-    (c) =>
-      c.slug.toLowerCase() === "shopping" ||
-      c.slug.toLowerCase().includes("deal") ||
-      c.name.includes("購物") ||
-      c.name.includes("優惠")
-  );
-  return shopping?.id ?? channels[0]?.id ?? null;
-}
 
 function formatShortPeriod(validFrom: string, validTo: string): string {
   const fmt = (d: string) => {
@@ -80,26 +40,21 @@ function getVisiblePageNumbers(current: number, total: number): Array<number | "
 }
 
 interface FlyerTabProps {
-  channels: Channel[];
-  defaultTone: PostTone;
   refreshSignal: number;
   removedFlyerNotice?: { seq: number; ids: string[] };
-  onOpenPostComposer: (draft: PostComposeDraft | null) => void;
+  onOpenFlyerEditor: (flyer: FlippFlyer) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export function FlyerTab({
-  channels,
-  defaultTone,
   refreshSignal,
   removedFlyerNotice,
-  onOpenPostComposer,
+  onOpenFlyerEditor,
   notify,
 }: FlyerTabProps) {
   const [flyers, setFlyers] = useState<FlippFlyer[]>([]);
   const [total, setTotal] = useState(0);
   const [todayCount, setTodayCount] = useState(0);
-  const [categories, setCategories] = useState<string[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [todayDate, setTodayDate] = useState("");
   const [loading, setLoading] = useState(true);
@@ -107,15 +62,10 @@ export function FlyerTab({
 
   // Filters & Pagination
   const [search, setSearch] = useState("");
-  const [category, setCategory] = useState("");
   const [todayOnly, setTodayOnly] = useState(false);
-  const [selectedTone, setSelectedTone] = useState<PostTone>(
-    defaultTone === "serious" ? "serious" : "casual"
-  );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
-  const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const fetchSeqRef = useRef(0);
   const hiddenIdsRef = useRef<Set<string>>(new Set());
@@ -126,10 +76,6 @@ export function FlyerTab({
   flyersRef.current = flyers;
   totalRef.current = total;
   pageRef.current = page;
-
-  useEffect(() => {
-    setSelectedTone(defaultTone === "serious" ? "serious" : "casual");
-  }, [defaultTone]);
 
   const loadFlyers = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -142,7 +88,6 @@ export function FlyerTab({
       try {
         const res = await api.getFlyers({
           search: search.trim() || undefined,
-          category: category || undefined,
           todayOnly,
           limit: pageSize,
           offset: (page - 1) * pageSize,
@@ -154,7 +99,6 @@ export function FlyerTab({
           clampingPage = true;
           setTotal(res.total);
           setTodayCount(res.todayCount);
-          setCategories(res.categories);
           setLastSyncedAt(res.lastSyncedAt);
           setTodayDate(res.todayDate);
           setPage(maxValidPage);
@@ -164,7 +108,6 @@ export function FlyerTab({
         setFlyers(res.flyers.filter((f) => !hiddenIdsRef.current.has(f.id)));
         setTotal(res.total);
         setTodayCount(res.todayCount);
-        setCategories(res.categories);
         setLastSyncedAt(res.lastSyncedAt);
         setTodayDate(res.todayDate);
       } catch (err) {
@@ -178,7 +121,7 @@ export function FlyerTab({
         }
       }
     },
-    [search, category, todayOnly, page, pageSize, notify]
+    [search, todayOnly, page, pageSize, notify]
   );
 
   // Immediately remove published flyer at 0 ms
@@ -236,32 +179,6 @@ export function FlyerTab({
     }
   }
 
-  async function handleGenerate(flyer: FlippFlyer) {
-    setGeneratingId(flyer.id);
-    try {
-      const targetChannelId = findShoppingChannelId(channels);
-      const res = await api.generatePostFromFlyer(flyer.id, {
-        channelId: targetChannelId,
-        tone: selectedTone,
-        includeSourceUrl: true,
-      });
-      const metaBits: string[] = [];
-      if (res.itemsExtracted) metaBits.push("已讀取傳單特價商品");
-      if (res.pastPostsUsed > 0) metaBits.push(`參考 ${res.pastPostsUsed} 篇過往帖文`);
-      notify(
-        "success",
-        metaBits.length > 0
-          ? `已由 Gemini 生成傳單帖文（${metaBits.join(" · ")}）`
-          : "已由 Gemini 生成傳單帖文"
-      );
-      onOpenPostComposer(res.draft);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
-    } finally {
-      setGeneratingId(null);
-    }
-  }
-
   async function handleDelete(flyer: FlippFlyer) {
     setDeletingIds((prev) => ({ ...prev, [flyer.id]: true }));
     fetchSeqRef.current++;
@@ -300,123 +217,62 @@ export function FlyerTab({
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const pageNumbers = getVisiblePageNumbers(page, totalPages);
+  const syncTooltip = lastSyncedAt
+    ? `檢查今日更新傳單（上次同步：${formatVancouverTime(lastSyncedAt)}）`
+    : "檢查今日更新傳單";
 
   return (
     <div className="space-y-4">
       {/* Filter & Sync Toolbar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
-        <div className="flex items-center gap-2 lg:flex-1">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="搜尋商店或傳單名稱（例如 T&T、Walmart、Best Buy）..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
-            />
-          </div>
-
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSyncNow()}
-            title="檢查今日更新傳單（僅新增今日更新商店，持續優惠跳過）"
-            aria-label="同步今日更新傳單"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-          </button>
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs flex flex-wrap items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder="搜尋商店或傳單名稱（例如 T&T、Walmart、Best Buy）..."
+            className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+          />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="篩選商店分類"
-            value={category}
-            onChange={(e) => {
-              setCategory(e.target.value);
-              setPage(1);
-            }}
-            className="min-w-0 flex-1 lg:flex-none lg:max-w-[180px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-          >
-            <option value="">全部分類</option>
-            {categories.map((cat) => (
-              <option key={cat} value={cat}>
-                {formatCategoryLabel(cat)}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => {
-              setTodayOnly((prev) => !prev);
-              setPage(1);
-            }}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+        <button
+          type="button"
+          onClick={() => {
+            setTodayOnly((prev) => !prev);
+            setPage(1);
+          }}
+          className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+            todayOnly
+              ? "border-emerald-500 bg-emerald-50 text-emerald-800"
+              : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+          }`}
+        >
+          <span>僅今日更新</span>
+          <span
+            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
               todayOnly
-                ? "border-emerald-500 bg-emerald-50 text-emerald-800"
-                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                ? "bg-emerald-200/80 text-emerald-900"
+                : "bg-slate-200/80 text-slate-700"
             }`}
           >
-            <span>僅今日更新</span>
-            <span
-              className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                todayOnly
-                  ? "bg-emerald-200/80 text-emerald-900"
-                  : "bg-slate-200/80 text-slate-700"
-              }`}
-            >
-              {todayCount}
-            </span>
-          </button>
-
-          <div
-            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2 py-1.5 shrink-0"
-            title="Gemini 生成語氣"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-            <select
-              aria-label="生成語氣"
-              value={selectedTone}
-              onChange={(e) => setSelectedTone(e.target.value as PostTone)}
-              className="bg-transparent text-xs font-medium text-indigo-900 focus:outline-none"
-            >
-              {POST_TONE_OPTIONS.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSyncNow()}
-            title="檢查今日更新傳單（僅新增今日更新商店，持續優惠跳過）"
-            aria-label="同步今日更新傳單"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-          </button>
-        </div>
-      </div>
-
-      {/* Sync Meta Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-500">
-        <span className="inline-flex items-center gap-1.5">
-          <Tag className="h-3.5 w-3.5 text-amber-600" />
-          Flipp 溫哥華傳單 · 每日自動更新 1 次（僅同步當日更新商店）
-        </span>
-        {lastSyncedAt && (
-          <span className="font-mono text-[10px] text-slate-400">
-            上次同步：{formatVancouverTime(lastSyncedAt)}
+            {todayCount}
           </span>
-        )}
+        </button>
+
+        <button
+          type="button"
+          disabled={syncing}
+          onClick={() => void handleSyncNow()}
+          title={syncTooltip}
+          aria-label="同步今日更新傳單"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+        >
+          <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+        </button>
       </div>
 
       {/* Flyer List */}
@@ -437,7 +293,6 @@ export function FlyerTab({
         ) : (
           <div className="divide-y divide-slate-100">
             {flyers.map((flyer) => {
-              const isGenerating = generatingId === flyer.id;
               const isDeleting = Boolean(deletingIds[flyer.id]);
               const isTodayUpdated = Boolean(todayDate && flyer.valid_from === todayDate);
 
@@ -489,14 +344,6 @@ export function FlyerTab({
                       <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium leading-none text-amber-800">
                         優惠期 {formatShortPeriod(flyer.valid_from, flyer.valid_to)}
                       </span>
-                      {flyer.categories.slice(0, 2).map((cat) => (
-                        <span
-                          key={cat}
-                          className="hidden sm:inline-block rounded bg-slate-50 border border-slate-200/70 px-1.5 py-0.5 text-[10px] leading-none text-slate-500"
-                        >
-                          {CATEGORY_LABELS[cat] ?? cat}
-                        </span>
-                      ))}
                     </div>
 
                     <div className="flex items-start justify-between gap-2">
@@ -519,17 +366,12 @@ export function FlyerTab({
                       <div className="flex shrink-0 items-center gap-1 pt-0.5">
                         <button
                           type="button"
-                          disabled={isGenerating}
-                          onClick={() => void handleGenerate(flyer)}
-                          title="讀取傳單商品並由 Gemini 生成帖文"
+                          onClick={() => onOpenFlyerEditor(flyer)}
+                          title="挑選傳單產品並編輯發佈 Threads 帖文"
                           aria-label="生成帖文"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
                         >
-                          {isGenerating ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Sparkles className="h-3.5 w-3.5" />
-                          )}
+                          <Sparkles className="h-3.5 w-3.5" />
                         </button>
 
                         <button

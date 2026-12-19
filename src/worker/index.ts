@@ -10,6 +10,7 @@ import {
   type DataSource,
   type EmojiLevel,
   type FeedItem,
+  type FlippFlyerItem,
   type FrequencyMinutes,
   type Post,
   type PostComposeDraft,
@@ -49,7 +50,7 @@ import {
 } from "./services/crawler";
 import { computeDedupeKeys } from "./services/dedupe";
 import {
-  fetchFlippFlyerItemsSummary,
+  fetchFlippFlyerItems,
   mapFlippFlyerRow,
   syncFlippFlyers,
   type FlippFlyerRow,
@@ -57,6 +58,7 @@ import {
 import {
   buildFinalThreadsContent,
   generateAmazonPostWithGemini,
+  generateFlyerPostWithGemini,
   generateThreadsPostWithGemini,
   testGeminiConnection,
   type GeminiReferenceImage,
@@ -1759,7 +1761,6 @@ app.post("/api/amazon/generate", async (c) => {
 
 app.get("/api/flyers", async (c) => {
   const search = c.req.query("search")?.trim() || "";
-  const category = c.req.query("category")?.trim() || "";
   const todayOnly = c.req.query("todayOnly") === "1";
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
@@ -1800,25 +1801,24 @@ app.get("/api/flyers", async (c) => {
     filterWhere.push("valid_from = ?");
     filterParams.push(todayDate);
   }
-  if (category) {
-    filterWhere.push("categories_json LIKE ?");
-    filterParams.push(`%"${category}"%`);
-  }
   if (search) {
-    filterWhere.push("(merchant LIKE ? OR name LIKE ? OR categories_json LIKE ?)");
+    filterWhere.push("(merchant LIKE ? OR name LIKE ?)");
     const pattern = `%${search}%`;
-    filterParams.push(pattern, pattern, pattern);
+    filterParams.push(pattern, pattern);
   }
 
   const filterSql = filterWhere.join(" AND ");
   const baseSql = baseWhere.join(" AND ");
 
-  const [countBatch, listBatch, todayBatch, catBatch] = await c.env.DB.batch([
+  const [countBatch, listBatch, todayBatch] = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT COUNT(*) AS total FROM flipp_flyers WHERE ${filterSql}`).bind(
       ...filterParams
     ),
     c.env.DB.prepare(
-      `SELECT * FROM flipp_flyers
+      `SELECT id, flipp_id, merchant, merchant_logo, name, categories_json,
+              valid_from, valid_to, thumbnail_url, flyer_url, items_summary,
+              status, is_deleted, fetched_at, updated_at
+       FROM flipp_flyers
        WHERE ${filterSql}
        ORDER BY valid_from DESC, merchant ASC, name ASC
        LIMIT ? OFFSET ?`
@@ -1826,9 +1826,6 @@ app.get("/api/flyers", async (c) => {
     c.env.DB.prepare(
       `SELECT COUNT(*) AS cnt FROM flipp_flyers WHERE ${baseSql} AND valid_from = ?`
     ).bind(...baseParams, todayDate),
-    c.env.DB.prepare(`SELECT categories_json FROM flipp_flyers WHERE ${baseSql}`).bind(
-      ...baseParams
-    ),
   ]);
 
   const total = Number(
@@ -1839,26 +1836,10 @@ app.get("/api/flyers", async (c) => {
   );
   const flyers = ((listBatch.results as unknown as FlippFlyerRow[]) ?? []).map(mapFlippFlyerRow);
 
-  const categorySet = new Set<string>();
-  for (const row of (catBatch.results as Array<{ categories_json?: string }>) ?? []) {
-    try {
-      const arr = JSON.parse(row.categories_json || "[]");
-      if (Array.isArray(arr)) {
-        for (const item of arr) {
-          const val = String(item ?? "").trim();
-          if (val) categorySet.add(val);
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
   return c.json({
     flyers,
     total,
     todayCount,
-    categories: [...categorySet].sort((a, b) => a.localeCompare(b)),
     lastSyncedAt,
     todayDate,
     limit,
@@ -1875,6 +1856,57 @@ app.post("/api/flyers/sync", async (c) => {
     await writeLog(c.env.DB, "error", "crawler", `手動同步 Flipp 傳單失敗：${msg}`);
     return c.json({ ok: false, error: msg }, 400);
   }
+});
+
+app.get("/api/flyers/:id/items", async (c) => {
+  const id = c.req.param("id");
+  const forceRefresh = c.req.query("refresh") === "1";
+
+  const flyerRow = await c.env.DB.prepare(
+    `SELECT * FROM flipp_flyers WHERE id = ? AND is_deleted = 0`
+  )
+    .bind(id)
+    .first<FlippFlyerRow>();
+
+  if (!flyerRow) {
+    return c.json({ error: "找不到指定的傳單項目" }, 404);
+  }
+
+  if (!forceRefresh && flyerRow.items_json) {
+    try {
+      const parsed = JSON.parse(flyerRow.items_json);
+      if (Array.isArray(parsed)) {
+        return c.json({
+          ok: true,
+          flyer: mapFlippFlyerRow(flyerRow),
+          items: parsed as FlippFlyerItem[],
+          cached: true,
+        });
+      }
+    } catch {
+      // Fall through to live fetch
+    }
+  }
+
+  const items = await fetchFlippFlyerItems(flyerRow.flipp_id);
+  if (items.length > 0) {
+    try {
+      await c.env.DB.prepare(
+        `UPDATE flipp_flyers SET items_json = ?, updated_at = ? WHERE id = ?`
+      )
+        .bind(JSON.stringify(items), new Date().toISOString(), flyerRow.id)
+        .run();
+    } catch {
+      // Non-fatal cache write
+    }
+  }
+
+  return c.json({
+    ok: true,
+    flyer: mapFlippFlyerRow(flyerRow),
+    items,
+    cached: false,
+  });
 });
 
 app.delete("/api/flyers/:id", async (c) => {
@@ -1912,30 +1944,21 @@ app.delete("/api/flyers/:id", async (c) => {
 app.post("/api/flyers/:id/generate", async (c) => {
   const id = c.req.param("id");
   const body = (await c.req.json().catch(() => ({}))) as {
-    channelId?: string | null;
-    tone?: PostTone;
-    detailLevel?: PostDetailLevel;
-    emojiLevel?: EmojiLevel;
+    merchant?: string;
+    period?: string;
+    selectedItems?: Array<{
+      name?: string;
+      priceDisplay?: string;
+      saleStory?: string | null;
+    }>;
     includeSourceUrl?: boolean;
-    customInstruction?: string;
-    currentContent?: string;
-    referenceImageKeys?: string[];
+    sourceUrl?: string;
   };
 
-  const requestedChannelId =
-    body.channelId !== undefined && body.channelId ? body.channelId : null;
-
-  const preQueries: D1PreparedStatement[] = [
+  const dbBatchRes = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT * FROM flipp_flyers WHERE id = ? AND is_deleted = 0`).bind(id),
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
-    requestedChannelId
-      ? c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(requestedChannelId)
-      : c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
-  ];
-
-  const [dbBatchRes, refBundle] = await Promise.all([
-    c.env.DB.batch(preQueries),
-    loadManagedReferenceImages(c.env, body.referenceImageKeys),
+    c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
   ]);
 
   const flyerRow =
@@ -1950,118 +1973,57 @@ app.post("/api/flyers/:id/generate", async (c) => {
     c.env
   );
 
-  let channel: Channel | null = null;
-  if (requestedChannelId) {
-    channel = (dbBatchRes[2].results[0] as unknown as Channel | undefined) ?? null;
-  } else if (body.channelId === undefined) {
-    const allChannels = (dbBatchRes[2].results as unknown as Channel[]) ?? [];
-    channel =
-      allChannels.find(
-        (ch) =>
-          ch.slug.toLowerCase() === "shopping" ||
-          ch.slug.toLowerCase().includes("deal") ||
-          ch.name.includes("購物") ||
-          ch.name.includes("優惠")
-      ) ??
-      allChannels[0] ??
-      null;
-  }
+  const allChannels = (dbBatchRes[2].results as unknown as Channel[]) ?? [];
+  const channel =
+    allChannels.find(
+      (ch) =>
+        ch.slug.toLowerCase() === "shopping" ||
+        ch.slug.toLowerCase().includes("deal") ||
+        ch.name.includes("購物") ||
+        ch.name.includes("優惠")
+    ) ??
+    allChannels[0] ??
+    null;
+
+  const merchant = (body.merchant ?? flyer.merchant).trim() || flyer.merchant;
+  const defaultPeriod =
+    flyer.valid_to && flyer.valid_to !== flyer.valid_from
+      ? `${flyer.valid_from} 至 ${flyer.valid_to}`
+      : flyer.valid_from;
+  const period = (body.period ?? defaultPeriod).trim() || defaultPeriod;
+  const sourceUrl = (body.sourceUrl ?? flyer.flyer_url).trim();
+  const includeSourceUrl = Boolean((body.includeSourceUrl ?? true) && sourceUrl);
+
+  const selectedItems = Array.isArray(body.selectedItems)
+    ? body.selectedItems
+        .map((item) => ({
+          name: String(item?.name ?? "").trim(),
+          priceDisplay: String(item?.priceDisplay ?? "").trim(),
+          saleStory: item?.saleStory ? String(item.saleStory).trim() : null,
+        }))
+        .filter((item) => item.name.length > 0)
+        .slice(0, 30)
+    : [];
 
   try {
-    let itemsSummary = flyer.items_summary?.trim() ?? "";
-    let newlyFetchedItems = false;
-    if (!itemsSummary) {
-      itemsSummary = await fetchFlippFlyerItemsSummary(flyer.flipp_id);
-      if (itemsSummary) {
-        newlyFetchedItems = true;
-      }
-    }
-
-    const period =
-      flyer.valid_to && flyer.valid_to !== flyer.valid_from
-        ? `${flyer.valid_from} 至 ${flyer.valid_to}`
-        : flyer.valid_from;
-    const summaryParts = [
-      `商店名稱：${flyer.merchant}`,
-      `傳單主題：${flyer.name}`,
-      `優惠期：${period}`,
-      flyer.categories.length > 0 ? `分類：${flyer.categories.join("、")}` : "",
-      itemsSummary ? `本期傳單精選特價商品與價格：\n${itemsSummary}` : "",
-    ].filter(Boolean);
-
-    const syntheticItem: FeedItem = {
-      id: flyer.id,
-      source_id: "flipp_flyers",
-      source_name: `Flipp · ${flyer.merchant}`,
-      channel_id: channel?.id ?? null,
-      external_id: `flipp-flyer:${flyer.flipp_id}`,
-      dedupe_hash: "",
-      title_fingerprint: "",
-      title: `${flyer.merchant} ${flyer.name}（${period}）`,
-      summary: summaryParts.join("\n\n"),
-      url: flyer.flyer_url,
-      affiliate_url: null,
-      image_url: flyer.thumbnail_url,
-      author: flyer.merchant,
-      price_text: `優惠期：${period}`,
-      metadata_json: "{}",
-      published_at: flyer.fetched_at,
-      fetched_at: flyer.fetched_at,
-      status: "new",
-      is_deleted: 0,
-    };
-
-    const includeSourceUrl = body.includeSourceUrl ?? true;
-    const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
-      item: syntheticItem,
+    const generated = await generateFlyerPostWithGemini(c.env.DB, c.env, {
+      flyerId: flyer.id,
+      merchant,
+      flyerName: flyer.name,
+      period,
+      selectedItems,
       channel,
-      tone: body.tone,
-      detailLevel: body.detailLevel,
-      emojiLevel: body.emojiLevel,
       includeSourceUrl,
-      customInstruction: body.customInstruction,
-      currentContent: body.currentContent,
-      articleEnriched: Boolean(itemsSummary),
-      referenceImages: refBundle.images,
+      sourceUrl,
       preloadedSettings,
     });
 
-    const [cleanedReferenceImages] = await Promise.all([
-      cleanupManagedReferenceImages(c.env, refBundle.keys),
-      newlyFetchedItems
-        ? c.env.DB.prepare(
-            `UPDATE flipp_flyers SET items_summary = ?, updated_at = ? WHERE id = ?`
-          )
-            .bind(itemsSummary, new Date().toISOString(), flyer.id)
-            .run()
-        : Promise.resolve(),
-    ]);
-
-    const draft: PostComposeDraft = {
-      feed_item_id: null,
-      flipp_flyer_id: flyer.id,
-      feed_title: `${flyer.merchant} · ${flyer.name}（${period}）`,
-      channel_id: channel?.id ?? null,
-      tone: generated.tone,
-      detail_level: generated.detailLevel,
-      emoji_level: generated.emojiLevel,
-      content: generated.content,
-      media_type: "TEXT",
-      image_url: flyer.thumbnail_url,
-      topic_tag: DEFAULT_TOPIC_TAG,
-      source_url: flyer.flyer_url,
-      include_source_url: includeSourceUrl,
-      pastPostsUsed: generated.pastPostsUsed,
-      articleEnriched: Boolean(itemsSummary),
-    };
-
     return c.json({
       ok: true,
-      draft,
+      content: generated.content,
+      channelId: channel?.id ?? null,
       model: generated.model,
       pastPostsUsed: generated.pastPostsUsed,
-      itemsExtracted: Boolean(itemsSummary),
-      cleanedReferenceImages,
     });
   } catch (err) {
     return c.json(

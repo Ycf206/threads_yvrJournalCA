@@ -35,16 +35,24 @@ import {
   extractStableExternalId,
   normalizeCanonicalUrl,
 } from "../services/dedupe";
-import { parseFlippFlyerItemsSummary, parseFlippVancouverFlyers } from "../services/flipp";
+import {
+  parseFlippFlyerItems,
+  parseFlippFlyerItemsSummary,
+  parseFlippVancouverFlyers,
+} from "../services/flipp";
 import {
   buildAmazonGeminiSystemInstruction,
   buildAmazonUserPrompt,
   buildFinalThreadsContent,
+  buildFlyerGeminiSystemInstruction,
+  buildFlyerUserPrompt,
   buildGeminiSystemInstruction,
   buildThreadsUserPrompt,
+  computeSafeBodyTargets,
   extractGeminiPostText,
   resolveValidThinkingLevel,
   selectPastThreadsSamples,
+  trimContentToCompleteBoundary,
 } from "../services/gemini";
 import { parseSettingsRows } from "../lib/settings";
 import {
@@ -1204,7 +1212,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       merchant: "T&T Supermarket",
       merchantLogo: "https://f.wishabi.net/merchants/tnt.png",
       name: "Weekly Specials",
-      categories: ["Groceries", "Asian"],
       validFrom: "2026-12-18",
       validTo: "2026-12-24",
       thumbnailUrl: "https://f.wishabi.net/flyers/tnt-cover.jpg",
@@ -1213,16 +1220,81 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
 
     const detailJson = JSON.stringify({
       items: [
-        { name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea" },
-        { name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea" }, // duplicate
-        { name: "Fresh Atlantic Salmon", pre_price_text: "SAVE $4", price: "11.99", post_price_text: "/lb" },
-        { name: "Selected Holiday Snacks", price: "" },
-        { name: "Hi", price: "1.99" }, // too short (<3 chars)
+        { id: 101, name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea", cutout_image_url: "http://f.wishabi.net/items/rice.png" },
+        { id: 102, name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea" }, // duplicate
+        { id: 103, name: "Fresh Atlantic Salmon", pre_price_text: "SAVE $4", price: "11.99", post_price_text: "/lb" },
+        { id: 104, name: "Olay Gift Set", price: "20.0", sale_story: "Limit 2" },
+        { id: 105, name: "Selected Holiday Snacks", price: "" },
+        { id: 106, name: "Hi", price: "1.99" }, // too short (<3 chars)
       ],
     });
+    const structured = parseFlippFlyerItems(detailJson, 20);
+    expect(structured).toHaveLength(4);
+    expect(structured[0]).toEqual({
+      id: "101",
+      name: "T&T THAI JASMINE RICE",
+      priceDisplay: "$35.98 ea",
+      saleStory: null,
+      imageUrl: "https://f.wishabi.net/items/rice.png",
+    });
+    // Single-decimal prices like 20.0 normalize to $20.00
+    expect(structured[2].priceDisplay).toBe("$20.00");
+    expect(structured[2].saleStory).toBe("Limit 2");
+
     const summary = parseFlippFlyerItemsSummary(detailJson, 2);
     expect(summary).toBe(
       "- T&T THAI JASMINE RICE：$35.98 ea\n- Fresh Atlantic Salmon：SAVE $4 $11.99 /lb"
     );
+  });
+
+  it("prevents mid-sentence ellipsis truncation with safe length budgets and complete boundary trimming", () => {
+    const budget = computeSafeBodyTargets(490, 5, 48);
+    expect(budget.hardMax).toBe(437);
+    expect(budget.softTarget).toBeLessThan(budget.hardMax);
+
+    // Bullet list drops trailing overflow bullet cleanly instead of cutting mid-price with "..."
+    const bulletDraft = [
+      "Shoppers Drug Mart 最新限時傳單優惠（12/19–12/22）：",
+      "- Life Brand 沐浴露 $4.99",
+      "- Lindt Lindor 朱古力禮盒 600g $19.99",
+      "- Always 護墊 116's - 216's 或夜用衛生巾 36's $11.99",
+    ].join("\n");
+    const trimmedBullets = trimContentToCompleteBoundary(bulletDraft, 105);
+    expect(trimmedBullets).toContain("Lindt Lindor 朱古力禮盒 600g $19.99");
+    expect(trimmedBullets).not.toContain("Always");
+    expect(trimmedBullets).not.toMatch(/\.{3}|…/);
+    expect(trimmedBullets.length).toBeLessThanOrEqual(105);
+
+    // Paragraph text trims at complete sentence punctuation (never mid-word ellipsis)
+    const para =
+      "溫哥華本週末將舉辦冬季夜市活動，現場設有超過三十個特色餐飲攤位。主辦單位建議市民搭乘天車前往以節省停車時間。活動全程免費入場，歡迎一家大小參與！";
+    const trimmedPara = trimContentToCompleteBoundary(para, 65);
+    expect(trimmedPara.endsWith("。")).toBe(true);
+    expect(trimmedPara).not.toMatch(/\.{3}|…/);
+    expect(trimmedPara.length).toBeLessThanOrEqual(65);
+
+    // Flyer prompt restricts strictly to user-selected items
+    const flyerSys = buildFlyerGeminiSystemInstruction({
+      maxBodyLength: 400,
+      channel: { id: "ch_shop", name: "購物台" } as Channel,
+      emojiLevel: "light",
+      pastPosts: [],
+      selectedCount: 2,
+    });
+    expect(flyerSys).toContain("嚴禁斷尾或使用省略號");
+    expect(flyerSys).toContain("完整且只介紹");
+
+    const flyerUser = buildFlyerUserPrompt({
+      merchant: "Shoppers Drug Mart",
+      period: "2026-12-19 至 2026-12-22",
+      selectedItems: [
+        { name: "Lindt Lindor 600g", priceDisplay: "$19.99" },
+        { name: "Life Brand Body Wash", priceDisplay: "$4.99" },
+      ],
+    });
+    expect(flyerUser).toContain("Shoppers Drug Mart");
+    expect(flyerUser).toContain("2026-12-19 至 2026-12-22");
+    expect(flyerUser).toContain("Lindt Lindor 600g：$19.99");
+    expect(flyerUser).toContain("共 2 項");
   });
 });

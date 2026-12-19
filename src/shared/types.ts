@@ -321,7 +321,6 @@ export interface Post {
 /** Transient draft object passed to PostEditorModal before publishing directly to Threads */
 export interface PostComposeDraft {
   feed_item_id: string | null;
-  flipp_flyer_id?: string | null;
   feed_title: string | null;
   channel_id: string | null;
   tone: PostTone;
@@ -337,13 +336,20 @@ export interface PostComposeDraft {
   articleEnriched?: boolean;
 }
 
+export interface FlippFlyerItem {
+  id: string;
+  name: string;
+  priceDisplay: string;
+  saleStory?: string | null;
+  imageUrl?: string | null;
+}
+
 export interface FlippFlyer {
   id: string;
   flipp_id: string;
   merchant: string;
   merchant_logo: string | null;
   name: string;
-  categories: string[];
   valid_from: string;
   valid_to: string;
   thumbnail_url: string | null;

@@ -1,0 +1,984 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Calendar,
+  Check,
+  ChevronDown,
+  Copy,
+  ExternalLink,
+  Globe,
+  Link2,
+  Loader2,
+  RefreshCw,
+  Search,
+  Send,
+  Sparkles,
+  Store,
+  Tag,
+  X,
+} from "lucide-react";
+import {
+  DEFAULT_TOPIC_TAG,
+  PRESET_TOPIC_TAGS,
+  type Channel,
+  type FlippFlyer,
+  type FlippFlyerItem,
+  type LinkPreviewData,
+} from "../../shared/types";
+import { api } from "../api";
+import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
+
+function resolveShoppingChannel(channels: Channel[]): Channel | null {
+  return (
+    channels.find(
+      (c) =>
+        c.slug.toLowerCase() === "shopping" ||
+        c.slug.toLowerCase().includes("deal") ||
+        c.name.includes("購物") ||
+        c.name.includes("優惠")
+    ) ??
+    channels[0] ??
+    null
+  );
+}
+
+interface FlyerEditorModalProps {
+  flyer: FlippFlyer;
+  channels: Channel[];
+  username: string | null;
+  onClose: () => void;
+  onPublished: (info: { publishedFlyerIds: string[] }) => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}
+
+export function FlyerEditorModal({
+  flyer,
+  channels,
+  username,
+  onClose,
+  onPublished,
+  notify,
+}: FlyerEditorModalProps) {
+  const defaultPeriod =
+    flyer.valid_to && flyer.valid_to !== flyer.valid_from
+      ? `${flyer.valid_from} 至 ${flyer.valid_to}`
+      : flyer.valid_from;
+
+  const shoppingChannel = useMemo(() => resolveShoppingChannel(channels), [channels]);
+
+  const [merchant, setMerchant] = useState(flyer.merchant);
+  const [period, setPeriod] = useState(defaultPeriod);
+  const [items, setItems] = useState<FlippFlyerItem[]>([]);
+  const [loadingItems, setLoadingItems] = useState(true);
+  const [itemSearch, setItemSearch] = useState("");
+  const [showSelectedOnly, setShowSelectedOnly] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+
+  const [content, setContent] = useState("");
+  const [sourceUrl, setSourceUrl] = useState(flyer.flyer_url);
+  const [includeSourceUrl, setIncludeSourceUrl] = useState(true);
+  const [topicTag, setTopicTag] = useState(DEFAULT_TOPIC_TAG);
+  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
+
+  const [generating, setGenerating] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
+
+  const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
+  const [linkPreviewState, setLinkPreviewState] = useState<{
+    requestedUrl: string;
+    data: LinkPreviewData;
+  } | null>(null);
+  const [loadingLinkPreview, setLoadingLinkPreview] = useState(false);
+  const [linkPreviewImgFailed, setLinkPreviewImgFailed] = useState(false);
+  const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
+
+  const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
+  const copyTimerRef = useRef<number | null>(null);
+
+  // Load full flyer product checklist on mount
+  async function loadFlyerItems(refresh = false) {
+    setLoadingItems(true);
+    try {
+      const res = await api.getFlyerItems(flyer.id, { refresh });
+      setItems(res.items);
+      if (refresh) {
+        notify("success", `已重新載入 ${res.items.length} 項傳單產品`);
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "載入傳單產品清單失敗");
+    } finally {
+      setLoadingItems(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadFlyerItems(false);
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flyer.id]);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !topicMenuOpen && !publishing && !generating) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [topicMenuOpen, publishing, generating, onClose]);
+
+  const trimmedSourceUrl = sourceUrl.trim();
+  const finalPreviewText = buildPreviewContent({
+    body: content,
+    channelName: shoppingChannel?.name ?? null,
+    includeSourceUrl,
+    sourceUrl: trimmedSourceUrl || null,
+  });
+
+  const charCount = finalPreviewText.length;
+  const isOverLimit = charCount > 500;
+
+  const detectedLinkUrl = extractFirstHttpUrl(finalPreviewText);
+  const isLinkDismissed = Boolean(detectedLinkUrl && dismissedLinkUrls[detectedLinkUrl]);
+  const activeLinkAttachment =
+    detectedLinkUrl && !isLinkDismissed ? detectedLinkUrl : null;
+  const activeLinkPreview =
+    activeLinkAttachment && linkPreviewState?.requestedUrl === activeLinkAttachment
+      ? linkPreviewState.data
+      : null;
+
+  useEffect(() => {
+    if (!activeLinkAttachment) {
+      setLoadingLinkPreview(false);
+      return;
+    }
+
+    const cached = previewCacheRef.current.get(activeLinkAttachment);
+    if (cached) {
+      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: cached });
+      setLinkPreviewImgFailed(false);
+      setLinkPreviewFaviconFailed(false);
+      setLoadingLinkPreview(false);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingLinkPreview(true);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getLinkPreview(activeLinkAttachment);
+        if (cancelled) return;
+        previewCacheRef.current.set(activeLinkAttachment, res.preview);
+        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: res.preview });
+        setLinkPreviewImgFailed(false);
+        setLinkPreviewFaviconFailed(false);
+      } catch {
+        if (cancelled) return;
+        try {
+          const parsed = new URL(activeLinkAttachment);
+          const domain = parsed.hostname.replace(/^www\./i, "");
+          setLinkPreviewState({
+            requestedUrl: activeLinkAttachment,
+            data: {
+              url: activeLinkAttachment,
+              domain,
+              title: `${merchant.trim() || flyer.merchant} · ${flyer.name}`,
+              description: null,
+              imageUrl: flyer.thumbnail_url,
+              siteName: domain,
+              faviconUrl: `${parsed.origin}/favicon.ico`,
+            },
+          });
+          setLinkPreviewImgFailed(false);
+          setLinkPreviewFaviconFailed(false);
+        } catch {
+          setLinkPreviewState(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingLinkPreview(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeLinkAttachment, flyer.merchant, flyer.name, flyer.thumbnail_url, merchant]);
+
+  const filteredItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    return items.filter((item) => {
+      if (showSelectedOnly && !selectedIds.has(item.id)) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.priceDisplay.toLowerCase().includes(q) ||
+        (item.saleStory ?? "").toLowerCase().includes(q)
+      );
+    });
+  }, [items, itemSearch, showSelectedOnly, selectedIds]);
+
+  const selectedItemsList = useMemo(
+    () => items.filter((item) => selectedIds.has(item.id)),
+    [items, selectedIds]
+  );
+
+  function toggleItem(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
+
+  function handleSelectTopFive() {
+    const priced = items.filter((i) => i.priceDisplay).slice(0, 5);
+    const pick = priced.length > 0 ? priced : items.slice(0, 5);
+    setSelectedIds(new Set(pick.map((i) => i.id)));
+  }
+
+  function handleClearSelected() {
+    setSelectedIds(new Set());
+    setShowSelectedOnly(false);
+  }
+
+  async function handleCopySourceUrl() {
+    if (!trimmedSourceUrl) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(trimmedSourceUrl);
+      } else {
+        const textarea = document.createElement("textarea");
+        textarea.value = trimmedSourceUrl;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        document.body.removeChild(textarea);
+      }
+      setCopiedSourceUrl(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedSourceUrl(false), 1500);
+      notify("success", "已複製連結");
+    } catch {
+      notify("error", "複製連結失敗，請手動複製");
+    }
+  }
+
+  async function handleGenerate() {
+    if (!merchant.trim()) {
+      notify("error", "請輸入商店名稱");
+      return;
+    }
+    setGenerating(true);
+    try {
+      const res = await api.generatePostFromFlyer(flyer.id, {
+        merchant: merchant.trim(),
+        period: period.trim() || defaultPeriod,
+        selectedItems: selectedItemsList.map((item) => ({
+          name: item.name,
+          priceDisplay: item.priceDisplay,
+          saleStory: item.saleStory ?? null,
+        })),
+        includeSourceUrl: includeSourceUrl && Boolean(trimmedSourceUrl),
+        sourceUrl: trimmedSourceUrl,
+      });
+      setContent(res.content);
+      notify(
+        "success",
+        selectedItemsList.length > 0
+          ? `已生成傳單帖文（包含已勾選的 ${selectedItemsList.length} 項商品）`
+          : "已生成傳單簡介帖文"
+      );
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Gemini 生成傳單帖文失敗");
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  async function handlePublish() {
+    if (!content.trim()) {
+      notify("error", "請先生成或輸入帖文內容");
+      return;
+    }
+    if (isOverLimit) {
+      notify("error", `最終帖文長度 ${charCount} 字元，不可超過 500 字元`);
+      return;
+    }
+
+    setPublishing(true);
+    try {
+      const publishRes = await api.publishDirectPost({
+        content,
+        channel_id: shoppingChannel?.id ?? null,
+        feed_item_id: null,
+        flipp_flyer_id: flyer.id,
+        media_type: "TEXT",
+        image_url: null,
+        image_urls: [],
+        link_attachment: activeLinkAttachment,
+        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
+        source_url: trimmedSourceUrl || null,
+        include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
+      });
+      notify("success", "已發佈 Flyer 帖文至 Threads！");
+      const publishedFlyerIds = [
+        ...new Set([flyer.id, ...(publishRes.publishedFlyerIds ?? [])]),
+      ];
+      onPublished({ publishedFlyerIds });
+      onClose();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "發佈至 Threads 失敗");
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-2 sm:p-6">
+      <div className="flex max-h-[95vh] sm:max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
+          <div className="flex items-center gap-2 min-w-0">
+            {flyer.merchant_logo && (
+              <img
+                src={flyer.merchant_logo}
+                alt=""
+                className="h-5 w-5 shrink-0 rounded-xs object-contain"
+                onError={(e) => {
+                  e.currentTarget.style.display = "none";
+                }}
+              />
+            )}
+            <h2 className="truncate text-base font-semibold text-slate-900">
+              編輯並發佈 Flyer 帖文
+            </h2>
+          </div>
+          <button
+            type="button"
+            disabled={publishing || generating}
+            onClick={onClose}
+            title="關閉"
+            aria-label="關閉"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-3.5 sm:p-5 lg:grid-cols-12">
+          {/* Left: Flyer-specific Controls & Post Editor */}
+          <div className="min-w-0 space-y-3.5 lg:col-span-7">
+            {/* Store & Period */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                  <Store className="h-3.5 w-3.5" /> 商店
+                </label>
+                <input
+                  type="text"
+                  value={merchant}
+                  onChange={(e) => setMerchant(e.target.value)}
+                  placeholder="例如 T&T Supermarket"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                  <Calendar className="h-3.5 w-3.5" /> 優惠期
+                </label>
+                <input
+                  type="text"
+                  value={period}
+                  onChange={(e) => setPeriod(e.target.value)}
+                  placeholder="例如 2026-12-19 至 2026-12-25"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Flyer Product Checklist */}
+            <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-slate-800">
+                    Flyer 產品清單
+                  </span>
+                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-800">
+                    已勾選 {selectedIds.size}
+                    {items.length > 0 ? ` / ${items.length}` : ""} 項
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {selectedIds.size > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowSelectedOnly((v) => !v)}
+                        className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                          showSelectedOnly
+                            ? "border-indigo-500 bg-indigo-600 text-white"
+                            : "border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50"
+                        }`}
+                      >
+                        只看已勾選
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearSelected}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                      >
+                        清除
+                      </button>
+                    </>
+                  )}
+                  {items.length > 0 && selectedIds.size === 0 && (
+                    <button
+                      type="button"
+                      onClick={handleSelectTopFive}
+                      className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                    >
+                      快速勾選前 5 項
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={loadingItems}
+                    onClick={() => void loadFlyerItems(true)}
+                    title="重新載入傳單產品清單"
+                    aria-label="重新載入傳單產品清單"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 disabled:opacity-40"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loadingItems ? "animate-spin" : ""}`} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Product Search */}
+              {items.length > 6 && (
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={itemSearch}
+                    onChange={(e) => setItemSearch(e.target.value)}
+                    placeholder="搜尋產品名稱或價格..."
+                    className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                  />
+                  {itemSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setItemSearch("")}
+                      aria-label="清除搜尋"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Checklist Box */}
+              <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200/90 bg-white divide-y divide-slate-100">
+                {loadingItems ? (
+                  <div className="flex items-center justify-center py-8 text-xs text-slate-500">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-600" />
+                    載入傳單特價商品清單中...
+                  </div>
+                ) : items.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs text-slate-400">
+                    此傳單未提供個別商品清單，仍可直接點擊下方生成傳單簡介帖文。
+                  </div>
+                ) : filteredItems.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs text-slate-400">
+                    找不到符合條件的商品
+                  </div>
+                ) : (
+                  filteredItems.map((item) => {
+                    const checked = selectedIds.has(item.id);
+                    return (
+                      <label
+                        key={item.id}
+                        className={`flex items-center gap-2.5 px-2.5 py-2 cursor-pointer select-none transition ${
+                          checked ? "bg-indigo-50/70" : "hover:bg-slate-50"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleItem(item.id)}
+                          className="h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        {item.imageUrl && (
+                          <img
+                            src={item.imageUrl}
+                            alt=""
+                            loading="lazy"
+                            className="h-8 w-8 shrink-0 rounded border border-slate-100 bg-white object-contain"
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-medium text-slate-800 leading-snug break-words">
+                            {item.name}
+                          </p>
+                          {item.saleStory && (
+                            <p className="text-[10px] text-slate-500 truncate">
+                              {item.saleStory}
+                            </p>
+                          )}
+                        </div>
+                        {item.priceDisplay && (
+                          <span className="shrink-0 rounded-md bg-amber-50 border border-amber-200/70 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-amber-900">
+                            {item.priceDisplay}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Generate Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <p
+                  className={`text-[11px] ${
+                    selectedIds.size > 8 ? "font-medium text-amber-700" : "text-slate-500"
+                  }`}
+                >
+                  {selectedIds.size > 8
+                    ? `已勾選 ${selectedIds.size} 項（建議 3–8 項，避免精簡過度）`
+                    : "勾選欲主打的優惠產品後點擊生成（系統會自動控制於 500 字內完整收尾）"}
+                </p>
+                <button
+                  type="button"
+                  disabled={generating || loadingItems || !merchant.trim()}
+                  onClick={() => void handleGenerate()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                >
+                  {generating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {generating
+                      ? "生成中..."
+                      : content.trim()
+                        ? `重新生成${selectedIds.size > 0 ? ` (${selectedIds.size} 項)` : ""}`
+                        : `生成帖文${selectedIds.size > 0 ? ` (${selectedIds.size} 項)` : ""}`}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Post Body Textarea */}
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-xs font-medium text-slate-600">帖文內容</label>
+                <span
+                  className={`text-xs font-mono ${
+                    isOverLimit
+                      ? "font-semibold text-rose-600"
+                      : charCount > 450
+                        ? "text-amber-600"
+                        : "text-slate-400"
+                  }`}
+                >
+                  {charCount} / 500
+                </span>
+              </div>
+              <textarea
+                rows={7}
+                value={content}
+                onChange={(e) => setContent(e.target.value)}
+                placeholder="勾選上方傳單產品並點擊「生成帖文」，或直接在此編輯內容..."
+                className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
+                  isOverLimit
+                    ? "border-rose-400 focus:border-rose-600"
+                    : "border-slate-300 focus:border-slate-900"
+                }`}
+              />
+            </div>
+
+            {/* Customizable Post URL & Append Toggle */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={includeSourceUrl}
+                    disabled={!trimmedSourceUrl}
+                    onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
+                  />
+                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  <span className="font-medium">於帖文最後附上連結</span>
+                </label>
+                {trimmedSourceUrl && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySourceUrl()}
+                      title={copiedSourceUrl ? "已複製連結" : "複製連結"}
+                      aria-label="複製連結"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                    >
+                      {copiedSourceUrl ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                      <a
+                        href={trimmedSourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="開啟連結"
+                        aria-label="開啟連結"
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="relative flex items-center">
+                <input
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSourceUrl(nextVal);
+                    const trimmed = nextVal.trim();
+                    if (!trimmed) {
+                      setIncludeSourceUrl(false);
+                    } else if (/^https?:\/\//i.test(trimmed)) {
+                      setIncludeSourceUrl(true);
+                    }
+                  }}
+                  placeholder="https://flipp.com/..."
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+                {sourceUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceUrl("");
+                      setIncludeSourceUrl(false);
+                    }}
+                    title="清除網址"
+                    aria-label="清除網址"
+                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Threads Topic Tag */}
+            <div className="relative">
+              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  role="combobox"
+                  aria-expanded={topicMenuOpen}
+                  aria-autocomplete="list"
+                  value={topicTag}
+                  onFocus={() => setTopicMenuOpen(true)}
+                  onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
+                  onChange={(e) => setTopicTag(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setTopicMenuOpen(false);
+                  }}
+                  placeholder={DEFAULT_TOPIC_TAG}
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="展開預設主題標籤"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setTopicMenuOpen((open) => !open);
+                  }}
+                  className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+              </div>
+              {topicMenuOpen && (
+                <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                  {PRESET_TOPIC_TAGS.map((tag) => {
+                    const active = topicTag.trim() === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setTopicTag(tag);
+                          setTopicMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                          active
+                            ? "bg-slate-100 font-semibold text-slate-900"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span>{tag}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Live Threads Preview */}
+          <div className="min-w-0 lg:col-span-5">
+            <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
+                <span>Threads 即時預覽</span>
+                {activeLinkAttachment && (
+                  <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                    <Link2 className="h-3 w-3" /> 附連結卡片
+                  </span>
+                )}
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
+                    YVR
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="shrink-0 text-xs font-semibold text-slate-900">
+                        {username ? `@${username}` : "@yvr_journal.ca"}
+                      </span>
+                      {topicTag.trim() && (
+                        <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                          {topicTag.trim()}
+                        </span>
+                      )}
+                      <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-slate-400">
+                        剛剛
+                      </span>
+                    </div>
+
+                    <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
+                      {content.trim() ? (
+                        splitTextWithHttpUrls(finalPreviewText).map((seg, idx) =>
+                          seg.isUrl ? (
+                            <span key={idx} className="break-all text-sky-600">
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <span key={idx}>{seg.text}</span>
+                          )
+                        )
+                      ) : (
+                        <span className="text-slate-400">
+                          勾選產品並點擊「生成帖文」後，內容將即時顯示於此...
+                        </span>
+                      )}
+                    </p>
+
+                    {activeLinkAttachment && (
+                      <div className="mt-3">
+                        {loadingLinkPreview || !activeLinkPreview ? (
+                          <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDismissedLinkUrls((p) => ({
+                                  ...p,
+                                  [activeLinkAttachment]: true,
+                                }))
+                              }
+                              title="移除連結預覽卡片"
+                              aria-label="移除連結預覽卡片"
+                              className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                            <div className="h-32 w-full animate-pulse bg-slate-100" />
+                            <div className="space-y-1.5 border-t border-slate-100 px-3 py-2.5">
+                              <div className="h-3 w-28 animate-pulse rounded bg-slate-200" />
+                              <div className="h-3.5 w-4/5 animate-pulse rounded bg-slate-200" />
+                            </div>
+                          </div>
+                        ) : (
+                          (() => {
+                            const cardDomain = activeLinkPreview.domain || "flipp.com";
+                            const cardTitle = activeLinkPreview.title || cardDomain;
+                            const cardImage =
+                              !linkPreviewImgFailed && activeLinkPreview.imageUrl
+                                ? activeLinkPreview.imageUrl
+                                : null;
+                            const cardFavicon =
+                              !linkPreviewFaviconFailed && activeLinkPreview.faviconUrl
+                                ? activeLinkPreview.faviconUrl
+                                : null;
+
+                            return (
+                              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
+                                {cardImage && (
+                                  <div className="relative bg-slate-100">
+                                    <img
+                                      key={cardImage}
+                                      src={cardImage}
+                                      alt={cardTitle}
+                                      className="max-h-48 w-full object-cover"
+                                      onError={() => setLinkPreviewImgFailed(true)}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setDismissedLinkUrls((p) => ({
+                                          ...p,
+                                          [activeLinkAttachment]: true,
+                                        }))
+                                      }
+                                      title="移除連結預覽卡片"
+                                      aria-label="移除連結預覽卡片"
+                                      className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white backdrop-blur-xs transition hover:bg-slate-900"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                                <div
+                                  className={`px-3 py-2.5 ${cardImage ? "border-t border-slate-100" : ""}`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
+                                      {cardFavicon ? (
+                                        <img
+                                          src={cardFavicon}
+                                          alt=""
+                                          className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
+                                          onError={() => setLinkPreviewFaviconFailed(true)}
+                                        />
+                                      ) : (
+                                        <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                                      )}
+                                      <span className="truncate">{cardDomain}</span>
+                                    </div>
+                                    {!cardImage && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setDismissedLinkUrls((p) => ({
+                                            ...p,
+                                            [activeLinkAttachment]: true,
+                                          }))
+                                        }
+                                        title="移除連結預覽卡片"
+                                        aria-label="移除連結預覽卡片"
+                                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800"
+                                      >
+                                        <X className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                  <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-slate-900">
+                                    {cardTitle}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()
+                        )}
+                      </div>
+                    )}
+
+                    {isLinkDismissed && detectedLinkUrl && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDismissedLinkUrls((prev) => {
+                              const next = { ...prev };
+                              delete next[detectedLinkUrl];
+                              return next;
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                        >
+                          <Link2 className="h-3 w-3" />
+                          恢復連結預覽卡片
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
+                      <span>♡ 0</span>
+                      <span>💬 0</span>
+                      <span>🔁 0</span>
+                      <span>↗</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+          <button
+            type="button"
+            disabled={publishing}
+            onClick={onClose}
+            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={publishing || generating || isOverLimit || !content.trim()}
+            onClick={() => void handlePublish()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            {publishing ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Send className="h-4 w-4" />
+            )}
+            發佈至 Threads
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

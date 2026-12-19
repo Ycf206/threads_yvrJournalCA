@@ -12,14 +12,17 @@ import {
   Tag,
   Loader2,
 } from "lucide-react";
-import type { Channel, DataSource, PostComposeDraft, SystemStatus } from "../shared/types";
+import type { Channel, DataSource, FlippFlyer, PostComposeDraft, SystemStatus } from "../shared/types";
 import { api, ApiError, type FeedResponse } from "./api";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { FeedTab } from "./tabs/FeedTab";
 
-// Lazy-load secondary tabs & editor modal so Tab 1 (資訊) boots with a minimal initial JS bundle
+// Lazy-load secondary tabs & editor modals so Tab 1 (資訊) boots with a minimal initial JS bundle
 const PostEditorModal = lazy(() =>
   import("./components/PostEditorModal").then((m) => ({ default: m.PostEditorModal }))
+);
+const FlyerEditorModal = lazy(() =>
+  import("./components/FlyerEditorModal").then((m) => ({ default: m.FlyerEditorModal }))
 );
 const SourcesTab = lazy(() =>
   import("./tabs/SourcesTab").then((m) => ({ default: m.SourcesTab }))
@@ -74,9 +77,10 @@ export function App() {
     setInitialFeed(null);
   }, []);
 
-  // Post Composer modal
+  // Post Composer modal & dedicated Flyer Composer modal
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorDraft, setEditorDraft] = useState<PostComposeDraft | null>(null);
+  const [activeFlyerForEditor, setActiveFlyerForEditor] = useState<FlippFlyer | null>(null);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -418,11 +422,9 @@ export function App() {
 
                 {activeTab === "flyer" && (
                   <FlyerTab
-                    channels={channels}
-                    defaultTone={status.geminiDefaultTone}
                     refreshSignal={refreshSignal}
                     removedFlyerNotice={removedFlyerNotice}
-                    onOpenPostComposer={(draft) => openPostComposer(draft)}
+                    onOpenFlyerEditor={(flyer) => setActiveFlyerForEditor(flyer)}
                     notify={notify}
                   />
                 )}
@@ -467,7 +469,7 @@ export function App() {
           }
         >
           <PostEditorModal
-            key={editorDraft?.feed_item_id ?? editorDraft?.flipp_flyer_id ?? "manual"}
+            key={editorDraft?.feed_item_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
             defaultTone={status.geminiDefaultTone}
@@ -480,9 +482,34 @@ export function App() {
               if (ids.length > 0) {
                 setRemovedFeedNotice((prev) => ({ seq: prev.seq + 1, ids }));
               }
-              const flyerIds = info?.publishedFlyerIds ?? [];
-              if (flyerIds.length > 0) {
-                setRemovedFlyerNotice((prev) => ({ seq: prev.seq + 1, ids: flyerIds }));
+              void loadBootstrap({ silent: true });
+              setRefreshSignal((s) => s + 1);
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
+      {activeFlyerForEditor && status && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+              <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                載入 Flyer 編輯器中...
+              </div>
+            </div>
+          }
+        >
+          <FlyerEditorModal
+            key={activeFlyerForEditor.id}
+            flyer={activeFlyerForEditor}
+            channels={channels}
+            username={status.threadsToken.username ?? "yvr_journal.ca"}
+            onClose={() => setActiveFlyerForEditor(null)}
+            onPublished={({ publishedFlyerIds }) => {
+              if (publishedFlyerIds.length > 0) {
+                setRemovedFlyerNotice((prev) => ({ seq: prev.seq + 1, ids: publishedFlyerIds }));
               }
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);

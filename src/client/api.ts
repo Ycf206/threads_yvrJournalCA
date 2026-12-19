@@ -6,6 +6,7 @@ import type {
   EmojiLevel,
   FeedItem,
   FlippFlyer,
+  FlippFlyerItem,
   LinkPreviewData,
   Post,
   PostComposeDraft,
@@ -73,7 +74,6 @@ export interface FlyersResponse {
   flyers: FlippFlyer[];
   total: number;
   todayCount: number;
-  categories: string[];
   lastSyncedAt: string | null;
   todayDate: string;
   limit: number;
@@ -317,14 +317,12 @@ export const api = {
   // Flipp Vancouver Flyers (Flyer Tab)
   getFlyers: (params: {
     search?: string;
-    category?: string;
     todayOnly?: boolean;
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params.search) qs.set("search", params.search);
-    if (params.category) qs.set("category", params.category);
     if (params.todayOnly) qs.set("todayOnly", "1");
     if (params.limit) qs.set("limit", String(params.limit));
     if (params.offset !== undefined) qs.set("offset", String(params.offset));
@@ -342,6 +340,15 @@ export const api = {
       prunedExpired: number;
       syncedAt: string;
     }>("/api/flyers/sync", { method: "POST" }),
+  getFlyerItems: (id: string, options?: { refresh?: boolean }) =>
+    request<{
+      ok: boolean;
+      flyer: FlippFlyer;
+      items: FlippFlyerItem[];
+      cached: boolean;
+    }>(
+      `/api/flyers/${encodeURIComponent(id)}/items${options?.refresh ? "?refresh=1" : ""}`
+    ),
   deleteFlyer: (id: string) =>
     request<{ ok: boolean; deletedId?: string }>(`/api/flyers/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -350,23 +357,23 @@ export const api = {
   generatePostFromFlyer: (
     id: string,
     payload: {
-      channelId?: string | null;
-      tone?: PostTone;
-      detailLevel?: PostDetailLevel;
-      emojiLevel?: EmojiLevel;
-      includeSourceUrl?: boolean;
-      customInstruction?: string;
-      currentContent?: string;
-      referenceImageKeys?: string[];
+      merchant: string;
+      period: string;
+      selectedItems: Array<{
+        name: string;
+        priceDisplay: string;
+        saleStory?: string | null;
+      }>;
+      includeSourceUrl: boolean;
+      sourceUrl: string;
     }
   ) =>
     request<{
       ok: boolean;
-      draft: PostComposeDraft;
+      content: string;
+      channelId: string | null;
       model: string;
       pastPostsUsed: number;
-      itemsExtracted?: boolean;
-      cleanedReferenceImages?: number;
     }>(`/api/flyers/${encodeURIComponent(id)}/generate`, {
       method: "POST",
       body: JSON.stringify(payload),

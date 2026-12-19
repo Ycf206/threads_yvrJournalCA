@@ -7,6 +7,7 @@ import {
   type Channel,
   type EmojiLevel,
   type FeedItem,
+  type FlippFlyerItem,
   type PostDetailLevel,
   type PostTone,
   type ThinkingLevel,
@@ -42,6 +43,197 @@ export function resolveValidThinkingLevel(
     return requested;
   }
   return modelMeta.defaultThinkingLevel;
+}
+
+/**
+ * Computes both the hard body character limit (so 【XX台】 + body + \n\n + URL stays <= 500)
+ * and a conservative ~85% soft target for Gemini prompts to prevent token-vs-char overshoot.
+ */
+export function computeSafeBodyTargets(
+  configuredMax: number,
+  prefixReserve: number,
+  urlReserve: number
+): { hardMax: number; softTarget: number } {
+  const totalCap = Math.min(
+    FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS,
+    Math.max(120, configuredMax || 450)
+  );
+  const hardMax = Math.max(80, totalCap - prefixReserve - urlReserve);
+  const softTarget = Math.max(70, Math.floor(hardMax * 0.85));
+  return { hardMax, softTarget };
+}
+
+/**
+ * Trims over-length text strictly at a complete line or sentence boundary — NEVER slices mid-word
+ * or appends awkward "..." / "…" truncation marks.
+ */
+export function trimContentToCompleteBoundary(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  if (maxChars <= 20) return clean.slice(0, maxChars).trim();
+
+  // 1. Prefer dropping trailing complete lines (ideal for bulleted deal / flyer lists)
+  const lines = clean.split("\n");
+  if (lines.length > 1) {
+    const kept: string[] = [];
+    let currentLen = 0;
+    for (const line of lines) {
+      const sep = kept.length > 0 ? 1 : 0;
+      if (currentLen + sep + line.length <= maxChars) {
+        kept.push(line);
+        currentLen += sep + line.length;
+      } else {
+        break;
+      }
+    }
+    // Avoid leaving a dangling heading line ending with ":" / "：" when all bullets beneath it were dropped
+    while (kept.length > 1 && /[：:]\s*$/.test(kept[kept.length - 1].trim())) {
+      kept.pop();
+    }
+    const lineCandidate = kept.join("\n").trim();
+    if (lineCandidate.length >= Math.floor(maxChars * 0.45) || kept.length >= 2) {
+      if (lineCandidate.length > 0) return lineCandidate;
+    }
+  }
+
+  const windowText = clean.slice(0, maxChars);
+
+  // 2. Cut at the last complete sentence boundary (。！？!?) within the limit
+  let lastSentenceEnd = -1;
+  for (let i = windowText.length - 1; i >= Math.floor(maxChars * 0.4); i--) {
+    const ch = windowText[i];
+    if (ch === "。" || ch === "！" || ch === "？" || ch === "!" || ch === "?") {
+      lastSentenceEnd = i + 1;
+      break;
+    }
+  }
+  if (lastSentenceEnd > 0) {
+    return windowText.slice(0, lastSentenceEnd).trim();
+  }
+
+  // 3. Fallback: cut cleanly at last clause punctuation or whitespace (no trailing ellipsis)
+  for (let i = windowText.length - 1; i >= Math.floor(maxChars * 0.5); i--) {
+    const ch = windowText[i];
+    if (ch === "；" || ch === "，" || ch === "," || ch === "\n" || ch === " ") {
+      const trimmed = windowText.slice(0, i).replace(/[，,、；;：:\s]+$/, "").trim();
+      if (trimmed) return trimmed;
+    }
+  }
+
+  return windowText.trim();
+}
+
+/**
+ * When Gemini's initial draft still exceeds `hardMax`, runs one fast low-thinking condensation
+ * call so the post finishes naturally within the character cap without awkward "..." cutoffs.
+ */
+async function ensureContentFitsLimit(params: {
+  env: WorkerEnv;
+  model: string;
+  content: string;
+  hardMax: number;
+  preserveStripRegex?: RegExp;
+}): Promise<{ content: string; condensed: boolean }> {
+  const { env, model, hardMax } = params;
+  const initial = params.content.trim();
+  if (initial.length <= hardMax) {
+    return { content: initial, condensed: false };
+  }
+
+  const apiKey = env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return {
+      content: trimContentToCompleteBoundary(initial, hardMax),
+      condensed: false,
+    };
+  }
+
+  const targetChars = Math.max(70, Math.floor(hardMax * 0.9));
+  const fastThinking = resolveValidThinkingLevel(model, "minimal");
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [
+            {
+              text: [
+                "你是專業繁體中文社群編輯，負責精簡過長的 Threads 帖文草稿。",
+                `請將下方草稿改寫為不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）的完整帖文：`,
+                "1. 保留核心事實、商店、日期與具體價格數據，精簡冗字或合併次要敘述。",
+                "2. 若條列項目過多，請縮短每行措辭（保留品名與價格），確保每一句與每一項條列皆完整收尾。",
+                "3. 嚴禁在句子中途截斷，亦嚴禁使用省略號（... 或 …）。",
+                "4. 切勿加上【XX台】前綴或網址，直接輸出純文字正文即可。",
+              ].join("\n"),
+            },
+          ],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: `目前草稿（${initial.length} 字元，超過上限 ${hardMax} 字元）：\n\n${initial}`,
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.25,
+          maxOutputTokens: 1024,
+          thinkingConfig: {
+            thinkingLevel: fastThinking.toUpperCase(),
+          },
+        },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+        }>;
+      };
+      const rawCondensed =
+        data.candidates?.[0]?.content?.parts
+          ?.filter((p) => !p.thought && p.text)
+          .map((p) => p.text ?? "")
+          .join("")
+          .trim() ?? "";
+
+      if (rawCondensed) {
+        let cleaned = extractGeminiPostText(rawCondensed)
+          .replace(/^【[^】]{1,16}】\s*/, "")
+          .trim();
+        if (params.preserveStripRegex) {
+          cleaned = cleaned.replace(params.preserveStripRegex, "").trim();
+        }
+        if (cleaned.length > 0 && cleaned.length <= hardMax) {
+          return { content: cleaned, condensed: true };
+        }
+        if (cleaned.length > 0 && cleaned.length < initial.length) {
+          return {
+            content: trimContentToCompleteBoundary(cleaned, hardMax),
+            condensed: true,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to clean boundary trim without failing the user request
+  }
+
+  return {
+    content: trimContentToCompleteBoundary(initial, hardMax),
+    condensed: false,
+  };
 }
 
 const EMOJI_INSTRUCTIONS: Record<EmojiLevel, string> = {
@@ -132,6 +324,7 @@ export function buildGeminiSystemInstruction(params: {
     lines.push("");
   }
 
+  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
   lines.push(
     `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
     `【本次內容詳盡度（${detailMeta.label}）】：${detailMeta.promptRule}`,
@@ -139,7 +332,7 @@ export function buildGeminiSystemInstruction(params: {
       ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
       : "請勿於開頭自行加入【XX台】前綴。",
     `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.moderate}`,
-    `【字數上限】：正文絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與原文連結，確保總長 ≤ 500 字元）。`,
+    `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元）。請務必完整收尾每一句話與每一項條列，寧可精簡措辭或精選重點，嚴禁寫到一半斷尾或使用省略號（...／…）。`,
     "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。"
   );
 
@@ -378,11 +571,11 @@ export async function generateThreadsPostWithGemini(
 
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
   const urlReserve = includeUrl && linkToUse ? linkToUse.length + 2 : 0;
-  const configuredMax = Math.min(
-    FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 10,
-    Math.max(120, settings.gemini_default_max_length || 450)
+  const { hardMax: maxBodyLength } = computeSafeBodyTargets(
+    settings.gemini_default_max_length || 450,
+    prefixReserve,
+    urlReserve
   );
-  const maxBodyLength = Math.max(100, configuredMax - prefixReserve - urlReserve);
 
   const pastPosts = settings.gemini_use_past_posts
     ? await loadPastThreadsSamples(db, params.channel, settings.gemini_past_posts_limit)
@@ -480,12 +673,17 @@ export async function generateThreadsPostWithGemini(
     throw new Error("Gemini API 回傳空白內容，請重試。");
   }
 
-  let content = extractGeminiPostText(rawText);
+  let content = extractGeminiPostText(rawText)
+    .replace(/^【[^】]{1,16}】\s*/, "")
+    .trim();
 
-  content = content.replace(/^【[^】]{1,16}】\s*/, "").trim();
-  if (content.length > maxBodyLength + 30) {
-    content = `${content.slice(0, Math.max(80, maxBodyLength)).trim()}…`;
-  }
+  const fitted = await ensureContentFitsLimit({
+    env,
+    model,
+    content,
+    hardMax: maxBodyLength,
+  });
+  content = fitted.content;
 
   await writeLog(
     db,
@@ -555,12 +753,13 @@ export function buildAmazonGeminiSystemInstruction(params: {
   }
 
   const effectiveEmoji: EmojiLevel = params.emojiLevel ?? "moderate";
+  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
   lines.push(
     params.channel
       ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
       : "請勿於開頭自行加入【XX台】前綴。",
     `【表情符號】：${EMOJI_INSTRUCTIONS[effectiveEmoji] ?? EMOJI_INSTRUCTIONS.moderate}`,
-    `【字數上限】：正文絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元）。`,
+    `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元）。請務必完整寫完每一句話，嚴禁中途斷尾或使用省略號（...／…）。`,
     "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方另有提供【額外優惠選項】（例如結帳優惠碼或頁面優惠券），務必一併清楚寫出優惠碼、額外折扣或優惠券節省金額與使用方式，切勿遺漏。",
     "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
   );
@@ -660,11 +859,11 @@ export async function generateAmazonPostWithGemini(
   const cleanPaidLink = params.paidLink.trim();
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
   const linkReserve = cleanPaidLink ? `Paid link: ${cleanPaidLink}`.length + 2 : 0;
-  const configuredMax = Math.min(
-    FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS - 10,
-    Math.max(120, settings.gemini_default_max_length || 450)
+  const { hardMax: maxBodyLength } = computeSafeBodyTargets(
+    settings.gemini_default_max_length || 450,
+    prefixReserve,
+    linkReserve
   );
-  const maxBodyLength = Math.max(100, configuredMax - prefixReserve - linkReserve);
 
   const systemInstruction = buildAmazonGeminiSystemInstruction({
     styleReference: params.styleReference,
@@ -742,9 +941,14 @@ export async function generateAmazonPostWithGemini(
     .replace(/\n*\s*Paid\s+link:\s*https?:\/\/\S+\s*$/i, "")
     .trim();
 
-  if (content.length > maxBodyLength + 30) {
-    content = `${content.slice(0, Math.max(80, maxBodyLength)).trim()}…`;
-  }
+  const fitted = await ensureContentFitsLimit({
+    env,
+    model,
+    content,
+    hardMax: maxBodyLength,
+    preserveStripRegex: /\n*\s*Paid\s+link:\s*https?:\/\/\S+\s*$/i,
+  });
+  content = fitted.content;
 
   await writeLog(
     db,
@@ -767,6 +971,237 @@ export async function generateAmazonPostWithGemini(
     detailLevel: "standard",
     emojiLevel,
     pastPostsUsed: 0,
+  };
+}
+
+/**
+ * Dedicated Flyer system prompt (fixed casual tone, strict selected-items adherence,
+ * conservative length target to prevent any mid-sentence truncation).
+ */
+export function buildFlyerGeminiSystemInstruction(params: {
+  maxBodyLength: number;
+  channel: Channel | null;
+  emojiLevel: EmojiLevel;
+  pastPosts: string[];
+  writingRules?: string[];
+  selectedCount: number;
+}): string {
+  const casualMeta = POST_TONE_OPTIONS[0];
+  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
+
+  const lines: string[] = [
+    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門整理大溫哥華各大商店最新一期的優惠傳單（Flyer）重點。",
+    "【語氣風格】：固定採用日常隨和語氣——" + casualMeta.promptRule,
+    params.selectedCount > 0
+      ? "【指定產品清單規則（嚴格遵守）】：使用者已親自勾選本次要介紹的傳單商品。請**完整且只介紹**使用者勾選的這些商品與確切價格（可將英文品名自然翻譯或保留常用品牌名，並精簡為簡潔的一行一項條列），嚴禁自行捏造或加入清單以外的商品。"
+      : "【傳單簡介規則】：本次未勾選特定商品，請根據商店名稱、傳單主題與優惠期，撰寫簡短自然的最新傳單上架提醒，切勿憑空編造未提供的商品價格。",
+  ];
+
+  if (params.pastPosts.length > 0) {
+    lines.push(
+      "",
+      "【帳號語感參考】",
+      `以下為本帳號過往實際發佈的 ${params.pastPosts.length} 篇帖文，請參考其自然口吻與標點節奏，但排版仍以本次勾選商品清楚易讀為優先：`
+    );
+    params.pastPosts.slice(0, 6).forEach((sample, idx) => {
+      lines.push(`=== 範例 ${idx + 1} ===\n${sample}`);
+    });
+    lines.push("");
+  }
+
+  lines.push(
+    params.channel
+      ? `【目標分台】：${params.channel.name}（系統會自動加上【${params.channel.name}】前綴，請勿自行重複加入）。`
+      : "請勿於開頭自行加入【XX台】前綴。",
+    `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.light}`,
+    `【字數與完整收尾（嚴格遵守）】：請將正文精準控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外加上分台前綴與傳單連結，確保總長 ≤ 500 字元）。開頭 1–2 句點出商店與優惠期即可，每個商品項目精簡扼要寫出品名與價格，務必每一項皆完整收尾，嚴禁斷尾或使用省略號（...／…）。`,
+    "【連結與標籤】：請勿在正文中附上網址連結（系統會自動附加），亦勿堆砌 #hashtag。"
+  );
+
+  const rules = (params.writingRules ?? []).map((r) => r.trim()).filter(Boolean);
+  if (rules.length > 0) {
+    lines.push("【帳號長期寫作規則（請逐條遵守）】：");
+    rules.forEach((rule, idx) => {
+      lines.push(`${idx + 1}. ${rule}`);
+    });
+  }
+
+  lines.push(
+    "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+  );
+  return lines.join("\n");
+}
+
+export function buildFlyerUserPrompt(params: {
+  merchant: string;
+  flyerName?: string;
+  period: string;
+  selectedItems: Array<Pick<FlippFlyerItem, "name" | "priceDisplay" | "saleStory">>;
+}): string {
+  const parts = [
+    `【商店】：${params.merchant.trim()}`,
+    params.flyerName?.trim() ? `【傳單名稱】：${params.flyerName.trim()}` : "",
+    `【優惠期】：${params.period.trim()}`,
+  ].filter(Boolean);
+
+  if (params.selectedItems.length > 0) {
+    const bulletLines = params.selectedItems.map((item) => {
+      const details = [item.priceDisplay?.trim(), item.saleStory?.trim()]
+        .filter(Boolean)
+        .join(" · ");
+      return details ? `- ${item.name.trim()}：${details}` : `- ${item.name.trim()}`;
+    });
+    parts.push(
+      `【已勾選要包含到帖文中的傳單產品（共 ${params.selectedItems.length} 項）】：\n${bulletLines.join("\n")}`
+    );
+  }
+
+  return parts.join("\n\n");
+}
+
+export async function generateFlyerPostWithGemini(
+  db: D1Database,
+  env: WorkerEnv,
+  params: {
+    flyerId: string;
+    merchant: string;
+    flyerName?: string;
+    period: string;
+    selectedItems: Array<Pick<FlippFlyerItem, "name" | "priceDisplay" | "saleStory">>;
+    channel: Channel | null;
+    includeSourceUrl: boolean;
+    sourceUrl: string;
+    preloadedSettings?: SettingsMap;
+  }
+): Promise<GeneratedPostResult> {
+  if (!env.GEMINI_API_KEY) {
+    throw new Error("尚未設定 GEMINI_API_KEY，請於 Cloudflare Workers Secrets 或 .dev.vars 中加入。");
+  }
+
+  const settings = params.preloadedSettings ?? (await getAllSettings(db, env));
+  const model = settings.gemini_model || "gemini-4-hydrogen";
+  const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
+  const emojiLevel: EmojiLevel =
+    settings.gemini_default_emoji === "none" ? "none" : "light";
+
+  const cleanUrl = params.sourceUrl.trim();
+  const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
+  const urlReserve = params.includeSourceUrl && cleanUrl ? cleanUrl.length + 2 : 0;
+  const { hardMax: maxBodyLength } = computeSafeBodyTargets(
+    settings.gemini_default_max_length || 450,
+    prefixReserve,
+    urlReserve
+  );
+
+  const pastPosts = settings.gemini_use_past_posts
+    ? await loadPastThreadsSamples(
+        db,
+        params.channel,
+        Math.min(10, settings.gemini_past_posts_limit)
+      )
+    : [];
+
+  const systemInstruction = buildFlyerGeminiSystemInstruction({
+    maxBodyLength,
+    channel: params.channel,
+    emojiLevel,
+    pastPosts,
+    writingRules: settings.gemini_writing_rules,
+    selectedCount: params.selectedItems.length,
+  });
+
+  const userPromptText = buildFlyerUserPrompt({
+    merchant: params.merchant,
+    flyerName: params.flyerName,
+    period: params.period,
+    selectedItems: params.selectedItems,
+  });
+
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": env.GEMINI_API_KEY,
+    },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: systemInstruction }] },
+      contents: [{ role: "user", parts: [{ text: userPromptText }] }],
+      generationConfig: {
+        temperature: 0.65,
+        maxOutputTokens: 1536,
+        thinkingConfig: {
+          thinkingLevel: thinkingLevel.toUpperCase(),
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+
+  if (!response.ok) {
+    const errText = (await response.text()).slice(0, 400);
+    await writeLog(db, "error", "gemini", `Flyer 帖文 Gemini 生成失敗 (HTTP ${response.status})`, {
+      model,
+      flyerId: params.flyerId,
+      error: errText,
+    });
+    throw new Error(`Gemini API 錯誤 (HTTP ${response.status}): ${errText}`);
+  }
+
+  const data = (await response.json()) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+    }>;
+  };
+  const rawText =
+    data.candidates?.[0]?.content?.parts
+      ?.filter((p) => !p.thought && p.text)
+      .map((p) => p.text ?? "")
+      .join("")
+      .trim() ?? "";
+
+  if (!rawText) {
+    throw new Error("Gemini API 回傳空白內容，請重試。");
+  }
+
+  let content = extractGeminiPostText(rawText)
+    .replace(/^【[^】]{1,16}】\s*/, "")
+    .trim();
+
+  const fitted = await ensureContentFitsLimit({
+    env,
+    model,
+    content,
+    hardMax: maxBodyLength,
+  });
+  content = fitted.content;
+
+  await writeLog(
+    db,
+    "success",
+    "gemini",
+    `已使用 ${model} 生成 Flyer 帖文（${params.merchant} · 勾選 ${params.selectedItems.length} 項商品${
+      fitted.condensed ? " · 已自動精簡至 500 字內" : ""
+    }）`,
+    {
+      flyerId: params.flyerId,
+      merchant: params.merchant,
+      period: params.period,
+      selectedItemsCount: params.selectedItems.length,
+      condensed: fitted.condensed,
+      charLength: content.length,
+    }
+  );
+
+  return {
+    content,
+    topicTag: DEFAULT_TOPIC_TAG,
+    model,
+    thinkingLevel,
+    tone: "casual",
+    detailLevel: "standard",
+    emojiLevel,
+    pastPostsUsed: pastPosts.length,
   };
 }
 

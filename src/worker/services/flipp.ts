@@ -1,4 +1,4 @@
-import type { FlippFlyer } from "../../shared/types";
+import type { FlippFlyer, FlippFlyerItem } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { upsertSettingsBatch } from "../lib/settings";
 import { getVancouverDateString, getVancouverRetentionCutoffIso } from "./crawler";
@@ -14,7 +14,6 @@ export interface ParsedFlippFlyer {
   merchant: string;
   merchantLogo: string | null;
   name: string;
-  categories: string[];
   validFrom: string;
   validTo: string;
   thumbnailUrl: string | null;
@@ -28,6 +27,15 @@ function normalizeImageHttps(raw: unknown): string | null {
   if (/^http:\/\//i.test(s)) return s.replace(/^http:\/\//i, "https://");
   if (/^https:\/\//i.test(s)) return s;
   return null;
+}
+
+function formatFlippPriceValue(raw: unknown): string {
+  const s = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  if (/^\d+$/.test(s)) return `$${s}`;
+  if (/^\d+\.\d$/.test(s)) return `$${s}0`;
+  if (/^\d+\.\d{2}$/.test(s)) return `$${s}`;
+  return s;
 }
 
 /**
@@ -79,15 +87,6 @@ export function parseFlippVancouverFlyers(
     seenIds.add(flippId);
     const merchant = String(flyer.merchant ?? "").trim() || "未知商店";
     const name = String(flyer.name ?? "").trim() || "每週優惠傳單";
-    const categories = Array.isArray(flyer.categories)
-      ? [
-          ...new Set(
-            flyer.categories
-              .map((c) => String(c ?? "").trim())
-              .filter((c) => c && c !== "All Flyers")
-          ),
-        ]
-      : [];
 
     const thumbnailUrl =
       normalizeImageHttps(flyer.premium_thumbnail_url) ??
@@ -100,7 +99,6 @@ export function parseFlippVancouverFlyers(
       merchant: merchant.slice(0, 120),
       merchantLogo,
       name: name.slice(0, 180),
-      categories,
       validFrom,
       validTo,
       thumbnailUrl,
@@ -116,56 +114,91 @@ export function parseFlippVancouverFlyers(
 }
 
 /**
- * Parses Flipp flyer detail JSON (`backflipp.wishabi.com/flipp/flyers/:id`) into a concise,
- * factual list of discounted products & prices for Gemini post generation.
+ * Parses Flipp flyer detail JSON (`backflipp.wishabi.com/flipp/flyers/:id`) into a structured,
+ * deduplicated list of products & formatted prices for interactive checkbox selection.
  */
-export function parseFlippFlyerItemsSummary(jsonText: string, maxItems = 35): string {
+export function parseFlippFlyerItems(jsonText: string, maxItems = 150): FlippFlyerItem[] {
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
   } catch {
-    return "";
+    return [];
   }
-  if (!parsed || typeof parsed !== "object") return "";
+  if (!parsed || typeof parsed !== "object") return [];
   const rawItems = Array.isArray((parsed as Record<string, unknown>).items)
     ? ((parsed as Record<string, unknown>).items as Array<Record<string, unknown>>)
     : [];
 
-  const pricedLines: string[] = [];
-  const otherLines: string[] = [];
+  const pricedItems: FlippFlyerItem[] = [];
+  const otherItems: FlippFlyerItem[] = [];
   const seen = new Set<string>();
 
-  for (const item of rawItems) {
+  for (let idx = 0; idx < rawItems.length; idx++) {
+    const item = rawItems[idx];
     if (!item || typeof item !== "object") continue;
     const name = String(item.name ?? "").replace(/\s+/g, " ").trim();
     if (!name || name.length < 3) continue;
 
     const pre = String(item.pre_price_text ?? "").replace(/\s+/g, " ").trim();
-    const price = String(item.price ?? item.price_text ?? "").replace(/\s+/g, " ").trim();
+    const formattedPrice = formatFlippPriceValue(
+      item.price ?? item.price_text ?? item.current_price ?? ""
+    );
     const post = String(item.post_price_text ?? "").replace(/\s+/g, " ").trim();
+    const saleStory = String(item.sale_story ?? "").replace(/\s+/g, " ").trim() || null;
 
-    const priceDisplay = [
-      pre,
-      price ? (/^\d+(?:\.\d{1,2})?$/.test(price) ? `$${price}` : price) : "",
-      post,
-    ]
+    const priceDisplay = [pre, formattedPrice, post]
       .filter(Boolean)
       .join(" ")
-      .trim();
+      .trim()
+      .slice(0, 50);
 
     const key = `${name.toLowerCase()}|${priceDisplay.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
 
+    const rawId = String(item.id ?? item.flyer_item_id ?? "").trim();
+    const imageUrl =
+      normalizeImageHttps(item.cutout_image_url) ?? normalizeImageHttps(item.image_url);
+
+    const parsedItem: FlippFlyerItem = {
+      id: rawId || `item_${idx}_${pricedItems.length + otherItems.length}`,
+      name: name.slice(0, 120),
+      priceDisplay,
+      saleStory: saleStory ? saleStory.slice(0, 80) : null,
+      imageUrl,
+    };
+
     if (priceDisplay) {
-      pricedLines.push(`- ${name.slice(0, 90)}：${priceDisplay.slice(0, 40)}`);
-    } else if (otherLines.length < 10) {
-      otherLines.push(`- ${name.slice(0, 90)}`);
+      pricedItems.push(parsedItem);
+    } else if (otherItems.length < 30) {
+      otherItems.push(parsedItem);
     }
   }
 
-  const combined = [...pricedLines, ...otherLines].slice(0, maxItems);
-  return combined.join("\n").slice(0, 3200);
+  return [...pricedItems, ...otherItems].slice(0, maxItems);
+}
+
+/**
+ * Formats parsed Flipp flyer items into concise bullet lines for Gemini prompts.
+ */
+export function formatFlippFlyerItemsSummary(items: FlippFlyerItem[], maxItems = 35): string {
+  return items
+    .slice(0, maxItems)
+    .map((item) => {
+      const details = [item.priceDisplay, item.saleStory].filter(Boolean).join(" · ");
+      return details
+        ? `- ${item.name.slice(0, 90)}：${details.slice(0, 60)}`
+        : `- ${item.name.slice(0, 90)}`;
+    })
+    .join("\n")
+    .slice(0, 3200);
+}
+
+/**
+ * Convenience parser returning bullet summary text directly from Flipp flyer detail JSON.
+ */
+export function parseFlippFlyerItemsSummary(jsonText: string, maxItems = 35): string {
+  return formatFlippFlyerItemsSummary(parseFlippFlyerItems(jsonText, maxItems), maxItems);
 }
 
 export interface FlippSyncResult {
@@ -239,7 +272,7 @@ export async function syncFlippFlyers(
         id, flipp_id, merchant, merchant_logo, name, categories_json,
         valid_from, valid_to, thumbnail_url, flyer_url, status, is_deleted,
         fetched_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, 'new', 0, ?, ?)`
     );
     for (const f of toInsert) {
       writeBatch.push(
@@ -249,7 +282,6 @@ export async function syncFlippFlyers(
           f.merchant,
           f.merchantLogo,
           f.name,
-          JSON.stringify(f.categories),
           f.validFrom,
           f.validTo,
           f.thumbnailUrl,
@@ -321,12 +353,11 @@ export async function syncFlippFlyers(
 }
 
 /**
- * Fetches itemized deals & prices for a single Flipp flyer on demand (when user clicks Generate),
- * caching the extracted summary into `flipp_flyers.items_summary` so regeneration is instant.
+ * Fetches structured product items & prices for a single Flipp flyer on demand.
  */
-export async function fetchFlippFlyerItemsSummary(flippId: string): Promise<string> {
+export async function fetchFlippFlyerItems(flippId: string): Promise<FlippFlyerItem[]> {
   const safeId = flippId.trim();
-  if (!safeId) return "";
+  if (!safeId) return [];
   try {
     const resp = await fetch(
       `https://backflipp.wishabi.com/flipp/flyers/${encodeURIComponent(safeId)}?locale=en-ca`,
@@ -335,14 +366,14 @@ export async function fetchFlippFlyerItemsSummary(flippId: string): Promise<stri
           "User-Agent": FLIPP_USER_AGENT,
           Accept: "application/json, text/plain, */*",
         },
-        signal: AbortSignal.timeout(6_500),
+        signal: AbortSignal.timeout(8_000),
       }
     );
-    if (!resp.ok) return "";
+    if (!resp.ok) return [];
     const text = await resp.text();
-    return parseFlippFlyerItemsSummary(text, 35);
+    return parseFlippFlyerItems(text, 150);
   } catch {
-    return "";
+    return [];
   }
 }
 
@@ -358,6 +389,7 @@ export interface FlippFlyerRow {
   thumbnail_url: string | null;
   flyer_url: string;
   items_summary: string | null;
+  items_json?: string | null;
   status: "new" | "published";
   is_deleted: number;
   fetched_at: string;
@@ -365,22 +397,12 @@ export interface FlippFlyerRow {
 }
 
 export function mapFlippFlyerRow(row: FlippFlyerRow): FlippFlyer {
-  let categories: string[] = [];
-  try {
-    const parsed = JSON.parse(row.categories_json || "[]");
-    if (Array.isArray(parsed)) {
-      categories = parsed.map((c) => String(c)).filter(Boolean);
-    }
-  } catch {
-    categories = [];
-  }
   return {
     id: row.id,
     flipp_id: row.flipp_id,
     merchant: row.merchant,
     merchant_logo: row.merchant_logo,
     name: row.name,
-    categories,
     valid_from: row.valid_from,
     valid_to: row.valid_to,
     thumbnail_url: row.thumbnail_url,
