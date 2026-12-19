@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowRightLeft,
   Check,
   CheckCircle2,
   Copy,
@@ -744,9 +745,15 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
               type="button"
               disabled={exchangingToken || !shortTokenInput.trim()}
               onClick={() => void handleExchangeShortToken()}
-              className="shrink-0 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              title="換取 60 天長效憑證"
+              aria-label="換取 60 天長效憑證"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {exchangingToken ? "..." : "換取"}
+              {exchangingToken ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+              )}
             </button>
           </div>
 

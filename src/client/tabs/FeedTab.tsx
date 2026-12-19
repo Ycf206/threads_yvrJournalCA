@@ -703,10 +703,10 @@ export function FeedTab({
             onClick={handleCrawlNow}
             disabled={crawlingAll}
             title="立即手動抓取"
-            className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            aria-label="立即手動抓取"
+            className="mt-3 inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${crawlingAll ? "animate-spin" : ""}`} />
-            立即抓取
+            <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
           </button>
         </div>
       ) : (

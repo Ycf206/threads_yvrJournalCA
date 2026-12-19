@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Eraser,
   ExternalLink,
   Globe,
   Image as ImageIcon,
@@ -660,9 +661,11 @@ export function AmazonTab({
                 <button
                   type="button"
                   onClick={() => setProductInfo("")}
-                  className="text-[11px] text-slate-400 hover:text-slate-700"
+                  title="清除產品內容"
+                  aria-label="清除產品內容"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 >
-                  清除
+                  <Eraser className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
@@ -777,7 +780,7 @@ export function AmazonTab({
           </div>
 
           {/* Generate Bar */}
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
+          <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
             <input
               type="text"
               value={customInstruction}
@@ -789,20 +792,21 @@ export function AmazonTab({
                 }
               }}
               placeholder="額外指令（選填）"
-              className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2.5 sm:py-2 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
+              className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
             />
             <button
               type="button"
               disabled={generating || (!productTitle.trim() && !productInfo.trim())}
               onClick={() => void handleGenerate()}
-              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2.5 sm:py-2 text-sm sm:text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 shrink-0"
+              title={content.trim() ? "重新生成" : "生成帖文"}
+              aria-label={content.trim() ? "重新生成" : "生成帖文"}
+              className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {generating ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
               ) : (
-                <Sparkles className="h-3.5 w-3.5" />
+                <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               )}
-              {content.trim() ? "重新生成" : "生成帖文"}
             </button>
           </div>
         </section>
@@ -1016,10 +1020,11 @@ export function AmazonTab({
                       images.length >= MAX_THREADS_CAROUSEL_IMAGES
                     }
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex flex-1 sm:flex-none items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 sm:py-1.5 text-xs sm:text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+                    title="新增圖片"
+                    aria-label="新增圖片"
+                    className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
                   >
                     <Upload className="h-3.5 w-3.5" />
-                    新增圖片
                   </button>
                   {images.length > 0 && (
                     <button
@@ -1152,9 +1157,11 @@ export function AmazonTab({
               <button
                 type="button"
                 onClick={() => setMediaType("TEXT")}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
+                title="改用連結卡片"
+                aria-label="改用連結卡片"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
               >
-                <Link2 className="h-3 w-3" /> 改用連結卡片
+                <Link2 className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -1303,10 +1310,11 @@ export function AmazonTab({
                     <button
                       type="button"
                       onClick={handleRestoreLinkPreview}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                      title="恢復連結預覽卡片"
+                      aria-label="恢復連結預覽卡片"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
                     >
-                      <Link2 className="h-3 w-3" />
-                      恢復連結預覽卡片
+                      <Link2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 )}

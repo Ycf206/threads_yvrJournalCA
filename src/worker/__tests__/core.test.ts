@@ -1292,6 +1292,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     });
     expect(flyerSys).toContain("嚴禁斷尾或使用省略號");
     expect(flyerSys).toContain("完整且只介紹");
+    expect(flyerSys).toContain("禁止問候語");
 
     const flyerUser = buildFlyerUserPrompt({
       merchant: "Shoppers Drug Mart",

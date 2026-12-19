@@ -4,12 +4,12 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Eraser,
   Pause,
   Play,
   RefreshCw,
   Search,
   Tag,
-  X,
 } from "lucide-react";
 import {
   ALLOWED_FREQUENCIES,
@@ -681,9 +681,10 @@ function CategoryTagEditor({
                 type="button"
                 onClick={() => commit("")}
                 title="清除類別"
-                className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                aria-label="清除類別"
+                className="inline-flex h-5 w-5 items-center justify-center rounded-full border border-slate-200 bg-slate-50 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
               >
-                <X className="h-2.5 w-2.5" /> 清除
+                <Eraser className="h-3 w-3" />
               </button>
             )}
           </div>
