@@ -298,6 +298,15 @@ export interface PostComposeDraft {
   pastPostsUsed?: number;
 }
 
+/** Optional extra discount options for Amazon deal post generation */
+export interface AmazonDealOptions {
+  usePromoCode?: boolean;
+  promoCode?: string;
+  promoDiscount?: string;
+  useCoupon?: boolean;
+  couponSavings?: string;
+}
+
 export interface LinkPreviewData {
   url: string;
   domain: string;

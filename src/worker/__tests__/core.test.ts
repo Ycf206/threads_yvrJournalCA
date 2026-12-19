@@ -39,6 +39,7 @@ import {
 } from "../services/dedupe";
 import {
   buildAmazonGeminiSystemInstruction,
+  buildAmazonUserPrompt,
   buildFinalThreadsContent,
   buildGeminiSystemInstruction,
   extractGeminiPostText,
@@ -1094,5 +1095,53 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(parsed[0].url).toBe(
       "https://recalls-rappels.canada.ca/en/alert-recall/dal-chal-brand-butter-chicken-curry-recalled-due-undeclared-peanut-and-mustard"
     );
+  });
+
+  it("includes promo code and coupon deal options alongside original price/discount in Amazon prompt", () => {
+    const sysPrompt = buildAmazonGeminiSystemInstruction({
+      styleReference: "簡潔分享好物與優惠重點",
+      maxBodyLength: 380,
+      channel: null,
+      emojiLevel: "light",
+    });
+    expect(sysPrompt).toContain("原價");
+    expect(sysPrompt).toContain("優惠百分比");
+    expect(sysPrompt).toContain("額外優惠選項");
+
+    const userPrompt = buildAmazonUserPrompt({
+      productTitle: "Anker USB-C 行動電源",
+      productInfo: "原價 $69.99，現特價 $49.99 (29% OFF)",
+      paidLink: "https://amzn.to/example",
+      dealOptions: {
+        usePromoCode: true,
+        promoCode: "SAVE20",
+        promoDiscount: "20% OFF",
+        useCoupon: true,
+        couponSavings: "$10",
+      },
+    });
+    expect(userPrompt).toContain("原價 $69.99，現特價 $49.99 (29% OFF)");
+    expect(userPrompt).toContain("結帳時使用優惠碼");
+    expect(userPrompt).toContain("SAVE20");
+    expect(userPrompt).toContain("20% OFF");
+    expect(userPrompt).toContain("優惠券（Coupon）");
+    expect(userPrompt).toContain("$10");
+
+    // Unchecked options must not leak into prompt
+    const uncheckedPrompt = buildAmazonUserPrompt({
+      productTitle: "Sony 耳機",
+      productInfo: "原價 $199，現價 $149 (25% OFF)",
+      paidLink: "",
+      dealOptions: {
+        usePromoCode: false,
+        promoCode: "IGNORED",
+        promoDiscount: "50% OFF",
+        useCoupon: false,
+        couponSavings: "$30",
+      },
+    });
+    expect(uncheckedPrompt).not.toContain("IGNORED");
+    expect(uncheckedPrompt).not.toContain("$30");
+    expect(uncheckedPrompt).not.toContain("額外優惠選項");
   });
 });

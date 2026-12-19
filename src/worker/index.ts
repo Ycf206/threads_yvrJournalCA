@@ -4,6 +4,7 @@ import {
   ALLOWED_FREQUENCIES,
   DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
+  type AmazonDealOptions,
   type AnalyticsSummary,
   type Channel,
   type DataSource,
@@ -1616,6 +1617,7 @@ app.post("/api/amazon/generate", async (c) => {
     channelId?: string | null;
     emojiLevel?: EmojiLevel;
     customInstruction?: string;
+    dealOptions?: AmazonDealOptions;
   };
 
   const productTitle = body.productTitle?.trim() ?? "";
@@ -1626,6 +1628,16 @@ app.post("/api/amazon/generate", async (c) => {
 
   const styleReference = (body.styleReference ?? "").slice(0, 4000);
   const paidLink = body.paidLink?.trim() ?? "";
+  const dealOptions: AmazonDealOptions | undefined =
+    body.dealOptions && typeof body.dealOptions === "object"
+      ? {
+          usePromoCode: Boolean(body.dealOptions.usePromoCode),
+          promoCode: String(body.dealOptions.promoCode ?? "").trim().slice(0, 80),
+          promoDiscount: String(body.dealOptions.promoDiscount ?? "").trim().slice(0, 60),
+          useCoupon: Boolean(body.dealOptions.useCoupon),
+          couponSavings: String(body.dealOptions.couponSavings ?? "").trim().slice(0, 60),
+        }
+      : undefined;
 
   // Persist user's style reference automatically so it is remembered next visit
   await upsertSetting(c.env.DB, "amazon_style_reference", styleReference);
@@ -1645,6 +1657,7 @@ app.post("/api/amazon/generate", async (c) => {
       channel,
       emojiLevel: body.emojiLevel,
       customInstruction: body.customInstruction,
+      dealOptions,
     });
     return c.json({
       ok: true,

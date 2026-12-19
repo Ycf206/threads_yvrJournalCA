@@ -74,6 +74,11 @@ export function AmazonTab({
   const [paidLink, setPaidLink] = useState("");
   const [productTitle, setProductTitle] = useState("");
   const [productInfo, setProductInfo] = useState("");
+  const [usePromoCode, setUsePromoCode] = useState(false);
+  const [promoCode, setPromoCode] = useState("");
+  const [promoDiscount, setPromoDiscount] = useState("");
+  const [useCoupon, setUseCoupon] = useState(false);
+  const [couponSavings, setCouponSavings] = useState("");
   const [customInstruction, setCustomInstruction] = useState("");
   const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
     defaultEmoji === "none" ? "none" : "light"
@@ -412,6 +417,11 @@ export function AmazonTab({
     setPaidLink("");
     setProductTitle("");
     setProductInfo("");
+    setUsePromoCode(false);
+    setPromoCode("");
+    setPromoDiscount("");
+    setUseCoupon(false);
+    setCouponSavings("");
     setCustomInstruction("");
     setContent("");
     setMediaType("TEXT");
@@ -430,6 +440,7 @@ export function AmazonTab({
 
     setGenerating(true);
     try {
+      const hasDealOptions = usePromoCode || useCoupon;
       const res = await api.generateAmazonPost({
         styleReference,
         productTitle: productTitle.trim(),
@@ -438,6 +449,15 @@ export function AmazonTab({
         channelId: channelId || null,
         emojiLevel,
         customInstruction: customInstruction.trim() || undefined,
+        dealOptions: hasDealOptions
+          ? {
+              usePromoCode,
+              promoCode: usePromoCode ? promoCode.trim() : "",
+              promoDiscount: usePromoCode ? promoDiscount.trim() : "",
+              useCoupon,
+              couponSavings: useCoupon ? couponSavings.trim() : "",
+            }
+          : undefined,
       });
       lastSavedStyleRef.current = styleReference;
       setContent(res.content);
@@ -486,6 +506,11 @@ export function AmazonTab({
       setPaidLink("");
       setProductTitle("");
       setProductInfo("");
+      setUsePromoCode(false);
+      setPromoCode("");
+      setPromoDiscount("");
+      setUseCoupon(false);
+      setCouponSavings("");
       setCustomInstruction("");
       setContent("");
       setMediaType("TEXT");
@@ -645,9 +670,110 @@ export function AmazonTab({
               rows={5}
               value={productInfo}
               onChange={(e) => setProductInfo(e.target.value)}
-              placeholder="貼上現價／原價折扣、特色重點、規格或優惠碼..."
+              placeholder="貼上現價／原價折扣、特色重點或規格..."
               className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
             />
+          </div>
+
+          {/* Extra Deal Options (Promo Code & Coupon) */}
+          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div className="text-xs font-medium text-slate-700">優惠選項</div>
+
+            {/* Option 1: Promo Code */}
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={usePromoCode}
+                  onChange={(e) => setUsePromoCode(e.target.checked)}
+                  className="rounded border-slate-300 text-slate-900 shrink-0"
+                />
+                <span className="font-medium">優惠碼：結帳時使用優惠碼</span>
+              </label>
+
+              {usePromoCode && (
+                <div className="grid grid-cols-1 gap-2 pl-6 sm:grid-cols-2">
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      value={promoCode}
+                      onChange={(e) => setPromoCode(e.target.value)}
+                      placeholder="優惠碼（例如：SAVE20）"
+                      className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-2 sm:py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                    />
+                    {promoCode && (
+                      <button
+                        type="button"
+                        onClick={() => setPromoCode("")}
+                        title="清除優惠碼"
+                        aria-label="清除優惠碼"
+                        className="absolute right-1.5 inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      value={promoDiscount}
+                      onChange={(e) => setPromoDiscount(e.target.value)}
+                      placeholder="優惠（例如：20% OFF）"
+                      className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-2 sm:py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                    />
+                    {promoDiscount && (
+                      <button
+                        type="button"
+                        onClick={() => setPromoDiscount("")}
+                        title="清除優惠幅度"
+                        aria-label="清除優惠幅度"
+                        className="absolute right-1.5 inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Option 2: Coupon */}
+            <div className="space-y-2 border-t border-slate-200/70 pt-2">
+              <label className="flex items-center gap-2 text-xs text-slate-800 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={useCoupon}
+                  onChange={(e) => setUseCoupon(e.target.checked)}
+                  className="rounded border-slate-300 text-slate-900 shrink-0"
+                />
+                <span className="font-medium">優惠券</span>
+              </label>
+
+              {useCoupon && (
+                <div className="pl-6">
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      value={couponSavings}
+                      onChange={(e) => setCouponSavings(e.target.value)}
+                      placeholder="節省金額（例如：$10 或 15%）"
+                      className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-2 sm:py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                    />
+                    {couponSavings && (
+                      <button
+                        type="button"
+                        onClick={() => setCouponSavings("")}
+                        title="清除節省金額"
+                        aria-label="清除節省金額"
+                        className="absolute right-1.5 inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Generate Bar */}

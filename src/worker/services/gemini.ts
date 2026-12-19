@@ -2,6 +2,7 @@ import {
   DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
   POST_TONE_OPTIONS,
+  type AmazonDealOptions,
   type Channel,
   type EmojiLevel,
   type FeedItem,
@@ -485,6 +486,7 @@ export function buildAmazonGeminiSystemInstruction(params: {
       : "請勿於開頭自行加入【XX台】前綴。",
     `【表情符號】：${EMOJI_INSTRUCTIONS[effectiveEmoji] ?? EMOJI_INSTRUCTIONS.moderate}`,
     `【字數上限】：正文絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元）。`,
+    "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方另有提供【額外優惠選項】（例如結帳優惠碼或頁面優惠券），務必一併清楚寫出優惠碼、額外折扣或優惠券節省金額與使用方式，切勿遺漏。",
     "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
   );
 
@@ -503,6 +505,60 @@ export function buildAmazonGeminiSystemInstruction(params: {
   return lines.join("\n");
 }
 
+/**
+ * Builds the structured user prompt for Amazon post generation, preserving original price /
+ * discount info while explicitly appending any checked promo-code or coupon deal options.
+ */
+export function buildAmazonUserPrompt(params: {
+  productTitle?: string;
+  productInfo: string;
+  paidLink: string;
+  customInstruction?: string;
+  dealOptions?: AmazonDealOptions;
+}): string {
+  const cleanTitle = params.productTitle?.trim() ?? "";
+  const cleanInfo = params.productInfo.trim();
+  const cleanPaidLink = params.paidLink.trim();
+
+  const dealLines: string[] = [];
+  if (params.dealOptions?.usePromoCode) {
+    const code = params.dealOptions.promoCode?.trim() ?? "";
+    const discount = params.dealOptions.promoDiscount?.trim() ?? "";
+    if (code && discount) {
+      dealLines.push(`- 結帳時使用優惠碼：輸入優惠碼「${code}」可享額外優惠 ${discount}`);
+    } else if (code) {
+      dealLines.push(`- 結帳時使用優惠碼：結帳時輸入優惠碼「${code}」`);
+    } else if (discount) {
+      dealLines.push(`- 結帳時使用優惠碼：可享額外優惠 ${discount}`);
+    } else {
+      dealLines.push("- 結帳時使用優惠碼（請提醒讀者結帳時套用商品頁面顯示的優惠碼）");
+    }
+  }
+
+  if (params.dealOptions?.useCoupon) {
+    const savings = params.dealOptions.couponSavings?.trim() ?? "";
+    if (savings) {
+      dealLines.push(`- 優惠券（Coupon）：勾選商品頁面優惠券可再節省 ${savings}`);
+    } else {
+      dealLines.push("- 優惠券（Coupon）：請提醒讀者記得勾選商品頁面的優惠券");
+    }
+  }
+
+  const userPromptParts = [
+    cleanTitle ? `【Amazon 產品標題】：${cleanTitle}` : "",
+    cleanInfo ? `【Amazon 產品內容與優惠資訊】：\n${cleanInfo}` : "",
+    dealLines.length > 0
+      ? `【額外優惠選項（請在原有的原價及優惠百分比之外，一併清楚加入帖文）】：\n${dealLines.join("\n")}`
+      : "",
+    cleanPaidLink ? `【商品連結（僅供參考上下文，請勿寫入正文）】：${cleanPaidLink}` : "",
+    params.customInstruction?.trim()
+      ? `【本次額外指示】：${params.customInstruction.trim()}`
+      : "",
+  ].filter(Boolean);
+
+  return userPromptParts.join("\n\n");
+}
+
 export async function generateAmazonPostWithGemini(
   db: D1Database,
   env: WorkerEnv,
@@ -514,6 +570,7 @@ export async function generateAmazonPostWithGemini(
     channel: Channel | null;
     emojiLevel?: EmojiLevel;
     customInstruction?: string;
+    dealOptions?: AmazonDealOptions;
   }
 ): Promise<GeneratedPostResult> {
   if (!env.GEMINI_API_KEY) {
@@ -542,16 +599,13 @@ export async function generateAmazonPostWithGemini(
     writingRules: settings.gemini_writing_rules,
   });
 
-  const cleanTitle = params.productTitle?.trim() ?? "";
-  const cleanInfo = params.productInfo.trim();
-  const userPromptParts = [
-    cleanTitle ? `【Amazon 產品標題】：${cleanTitle}` : "",
-    cleanInfo ? `【Amazon 產品內容與優惠資訊】：\n${cleanInfo}` : "",
-    cleanPaidLink ? `【商品連結（僅供參考上下文，請勿寫入正文）】：${cleanPaidLink}` : "",
-    params.customInstruction?.trim()
-      ? `【本次額外指示】：${params.customInstruction.trim()}`
-      : "",
-  ].filter(Boolean);
+  const userPromptText = buildAmazonUserPrompt({
+    productTitle: params.productTitle,
+    productInfo: params.productInfo,
+    paidLink: cleanPaidLink,
+    customInstruction: params.customInstruction,
+    dealOptions: params.dealOptions,
+  });
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
@@ -568,7 +622,7 @@ export async function generateAmazonPostWithGemini(
       contents: [
         {
           role: "user",
-          parts: [{ text: userPromptParts.join("\n\n") }],
+          parts: [{ text: userPromptText }],
         },
       ],
       generationConfig: {

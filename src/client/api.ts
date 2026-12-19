@@ -1,4 +1,5 @@
 import type {
+  AmazonDealOptions,
   AnalyticsSummary,
   Channel,
   DataSource,
@@ -295,6 +296,7 @@ export const api = {
     channelId?: string | null;
     emojiLevel?: EmojiLevel;
     customInstruction?: string;
+    dealOptions?: AmazonDealOptions;
   }) =>
     request<{ ok: boolean; content: string; model: string }>("/api/amazon/generate", {
       method: "POST",
