@@ -1,8 +1,21 @@
 import type { DataSource, SourceConfig } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { getAllSettings } from "../lib/settings";
+import {
+  getVancouverDateString,
+  getVancouverDayStartUtcIso,
+  getVancouverRetentionCutoffIso,
+  getVancouverTomorrowStartUtcIso,
+} from "../lib/time";
 import type { WorkerEnv } from "../types";
 import { computeDedupeKeys, extractStableExternalId } from "./dedupe";
+
+export {
+  getVancouverDateString,
+  getVancouverDayStartUtcIso,
+  getVancouverRetentionCutoffIso,
+  getVancouverTomorrowStartUtcIso,
+};
 
 export interface CrawledItemCandidate {
   externalId: string | null;
@@ -28,25 +41,6 @@ const LARGE_HTML_MAX_RESPONSE_BYTES = 1800 * 1024; // 1.8 MB cap for JSON-LD / N
 const CRON_SLOT_MS = 10 * 60 * 1000; // Cloudflare Cron runs every 10 minutes (:00, :10, :20, :30, :40, :50)
 const CRON_DUE_GRACE_MS = 90 * 1000; // 90s tolerance so execution seconds never skip a 10-min tick
 
-// Cache Intl.DateTimeFormat instances at module scope to avoid expensive ICU allocations inside Cron loops
-const VANCOUVER_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Vancouver",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
-
-const VANCOUVER_PARTS_FMT = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Vancouver",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
-
 /**
  * Aligns `next_fetch_at` to the 10-minute Cron boundary anchored to the current slot,
  * preventing seconds-level drift (e.g. finishing at :40:12 -> next_fetch_at :50:12 -> skipped at :50:00).
@@ -64,62 +58,6 @@ export function computeAlignedNextFetchIso(
   const maxStaggerSlots = safeFreqMin >= 60 ? Math.min(5, Math.floor(safeFreqMin / 10) - 1) : 0;
   const effectiveStagger = Math.max(0, Math.min(maxStaggerSlots, Math.floor(staggerSlots)));
   return new Date(currentSlotMs + safeFreqMs + effectiveStagger * CRON_SLOT_MS).toISOString();
-}
-
-export function getVancouverDateString(date: Date = new Date()): string {
-  return VANCOUVER_DATE_FMT.format(date);
-}
-
-export function getVancouverDayStartUtcIso(dateStr: string): string {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  const targetLocalUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0);
-  let guessMs = Date.UTC(y, m - 1, d, 8, 0, 0);
-
-  for (let i = 0; i < 2; i++) {
-    const parts = VANCOUVER_PARTS_FMT.formatToParts(new Date(guessMs));
-    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-    const hr = Number(map.hour) === 24 ? 0 : Number(map.hour);
-    const actualLocalAsUtcMs = Date.UTC(
-      Number(map.year),
-      Number(map.month) - 1,
-      Number(map.day),
-      hr,
-      Number(map.minute),
-      Number(map.second)
-    );
-    const diffMs = actualLocalAsUtcMs - targetLocalUtcMs;
-    if (diffMs === 0) break;
-    guessMs -= diffMs;
-  }
-
-  return new Date(guessMs).toISOString();
-}
-
-/**
- * Returns the UTC ISO start timestamp for the Vancouver retention window.
- * retentionDays = 1 => today 00:00:00 America/Vancouver
- * retentionDays = 3 => 2 days ago 00:00:00 America/Vancouver
- */
-export function getVancouverRetentionCutoffIso(
-  retentionDays = 1,
-  now: Date = new Date()
-): string {
-  const safeDays = Math.max(1, Math.min(30, Math.floor(retentionDays)));
-  const todayStr = getVancouverDateString(now);
-  const [y, m, d] = todayStr.split("-").map(Number);
-  const targetCalendarDate = new Date(Date.UTC(y, m - 1, d - (safeDays - 1), 12, 0, 0));
-  const targetDateStr = targetCalendarDate.toISOString().slice(0, 10);
-  return getVancouverDayStartUtcIso(targetDateStr);
-}
-
-/**
- * Returns the UTC ISO start timestamp for tomorrow 00:00:00 America/Vancouver.
- */
-export function getVancouverTomorrowStartUtcIso(now: Date = new Date()): string {
-  const todayStr = getVancouverDateString(now);
-  const [y, m, d] = todayStr.split("-").map(Number);
-  const tomorrowCalendarDate = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0));
-  return getVancouverDayStartUtcIso(tomorrowCalendarDate.toISOString().slice(0, 10));
 }
 
 /**
@@ -1522,14 +1460,21 @@ export async function crawlSingleSource(
                updated_at = ?
            WHERE id = ?`
         )
-        .bind(nowIso, nextFetchIso, toInsert.length, toInsert.length, nowIso, source.id),
-      db
-        .prepare(
-          `INSERT INTO system_logs (id, level, category, message, metadata_json, created_at)
-           VALUES (?, 'success', 'crawler', ?, ?, ?)`
-        )
-        .bind(`log_${crypto.randomUUID()}`, logMessage, JSON.stringify(logMeta), nowIso)
+        .bind(nowIso, nextFetchIso, toInsert.length, toInsert.length, nowIso, source.id)
     );
+
+    // Only persist crawl success rows to D1 system_logs when new items were inserted or triggered manually;
+    // silent 0-new-item Cron ticks still update data_sources and log to Workers Observability console.
+    if (toInsert.length > 0 || options?.manual) {
+      writeBatch.push(
+        db
+          .prepare(
+            `INSERT INTO system_logs (id, level, category, message, metadata_json, created_at)
+             VALUES (?, 'success', 'crawler', ?, ?, ?)`
+          )
+          .bind(`log_${crypto.randomUUID()}`, logMessage, JSON.stringify(logMeta), nowIso)
+      );
+    }
 
     await db.batch(writeBatch);
 

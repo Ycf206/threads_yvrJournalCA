@@ -55,6 +55,7 @@ import {
   selectPastThreadsSamples,
   trimContentToCompleteBoundary,
 } from "../services/gemini";
+import { getLogRetentionCutoffIso } from "../lib/logger";
 import { parseSettingsRows } from "../lib/settings";
 import {
   extractFirstHttpUrl,
@@ -359,6 +360,14 @@ describe("RSS, HTML & Specialized API parsers", () => {
       "2026-12-13 00:00:00"
     );
     expect(formatVancouverWallClock(getVancouverRetentionCutoffIso(3, now))).toBe(
+      "2026-12-11 00:00:00"
+    );
+
+    // Log retention cutoff matches Vancouver calendar midnight (today-only for 1 day, 3 calendar days for 3 days)
+    expect(formatVancouverWallClock(getLogRetentionCutoffIso(1, now))).toBe(
+      "2026-12-13 00:00:00"
+    );
+    expect(formatVancouverWallClock(getLogRetentionCutoffIso(3, now))).toBe(
       "2026-12-11 00:00:00"
     );
   });

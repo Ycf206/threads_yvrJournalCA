@@ -27,7 +27,7 @@ import {
   verifySessionToken,
 } from "./lib/crypto";
 import { verifyCloudflareAccessRequest } from "./lib/access";
-import { pruneExpiredLogs, writeLog } from "./lib/logger";
+import { getLogRetentionCutoffIso, pruneExpiredLogs, writeLog } from "./lib/logger";
 import {
   getAllSettings,
   getEffectiveThreadsToken,
@@ -524,16 +524,17 @@ function formatFeedBatchPayload(
   };
 }
 
-function scheduleBackgroundFeedPurge(
+function scheduleBackgroundPurge(
   c: { env: WorkerEnv; executionCtx: { waitUntil(promise: Promise<unknown>): void } },
-  purgeStmts: D1PreparedStatement[]
+  purgeStmts: D1PreparedStatement[],
+  label = "feed"
 ) {
   try {
     c.executionCtx.waitUntil(
       c.env.DB.batch(purgeStmts).catch((err) => {
         console.error(
           JSON.stringify({
-            message: "background feed purge failed",
+            message: `background ${label} purge failed`,
             error: err instanceof Error ? err.message : String(err),
           })
         );
@@ -582,7 +583,7 @@ app.get("/api/bootstrap", async (c) => {
 
   let initialFeed: ReturnType<typeof formatFeedBatchPayload> | undefined;
   if (feedPlan) {
-    scheduleBackgroundFeedPurge(c, feedPlan.purgeStmts);
+    scheduleBackgroundPurge(c, feedPlan.purgeStmts, "feed");
     initialFeed = formatFeedBatchPayload(batchResults.slice(4), feedPlan);
   }
 
@@ -647,12 +648,14 @@ app.put("/api/settings", async (c) => {
   }
 
   const updates: Array<[string, string]> = [];
+  let updatedLogRetentionDays: number | null = null;
   if (typeof body.crawlerEnabled === "boolean") {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
   }
   if (typeof body.logRetentionDays === "number") {
     const raw = Math.floor(body.logRetentionDays);
     const days = raw <= 1 ? 1 : 3;
+    updatedLogRetentionDays = days;
     updates.push(["log_retention_days", String(days)]);
   }
   if (typeof body.feedRetentionDays === "number") {
@@ -716,11 +719,18 @@ app.put("/api/settings", async (c) => {
   }
 
   await upsertSettingsBatch(c.env.DB, updates);
+
+  let prunedLogsCount: number | undefined;
+  if (updatedLogRetentionDays !== null) {
+    prunedLogsCount = await pruneExpiredLogs(c.env.DB, updatedLogRetentionDays);
+  }
+
   await writeLog(c.env.DB, "info", "system", "已更新系統設定", {
     updatedKeys: updates.map(([k]) => k),
+    ...(prunedLogsCount !== undefined ? { prunedExpiredLogs: prunedLogsCount } : {}),
   });
 
-  return c.json({ ok: true });
+  return c.json({ ok: true, ...(prunedLogsCount !== undefined ? { prunedLogsCount } : {}) });
 });
 
 app.post("/api/connections/test/:service", async (c) => {
@@ -819,7 +829,7 @@ app.get("/api/feed", async (c) => {
   const batchResults = await c.env.DB.batch(plan.selectStmts);
 
   if (!sourceId && !search && offset === 0) {
-    scheduleBackgroundFeedPurge(c, plan.purgeStmts);
+    scheduleBackgroundPurge(c, plan.purgeStmts, "feed");
   }
 
   return c.json(formatFeedBatchPayload(batchResults, plan));
@@ -1344,12 +1354,25 @@ app.post("/api/sources/crawl-all", async (c) => {
   const run = await runScheduledCrawl(c.env.DB, c.env, {
     ignoreSchedule: true,
     maxBatch: 25,
-    manual: false, // Respect Friday-only schedule on batch crawl
+    manual: false,
   });
+  const totalNewItems = run.results.reduce((sum, r) => sum + r.insertedCount, 0);
+  const failedCount = run.results.filter((r) => !r.ok).length;
+  await writeLog(
+    c.env.DB,
+    failedCount > 0 ? "warn" : "success",
+    "crawler",
+    `手動同步全部資料來源完成：抓取 ${run.results.length} 個來源、新增 ${totalNewItems} 則${failedCount > 0 ? `（失敗 ${failedCount} 個）` : ""}`,
+    {
+      crawledCount: run.results.length,
+      totalNewItems,
+      failedCount,
+    }
+  );
   return c.json({
     ok: true,
     crawledCount: run.results.length,
-    totalNewItems: run.results.reduce((sum, r) => sum + r.insertedCount, 0),
+    totalNewItems,
     results: run.results,
   });
 });
@@ -2603,8 +2626,15 @@ app.get("/api/logs", async (c) => {
   const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") ?? 60) || 60));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
-  const where: string[] = ["1 = 1"];
-  const params: unknown[] = [];
+  const retentionRow = await c.env.DB.prepare(
+    `SELECT value FROM system_settings WHERE key = 'log_retention_days'`
+  ).first<{ value: string }>();
+  const rawRetention = Number(retentionRow?.value ?? "3") || 3;
+  const retentionDays = rawRetention <= 1 ? 1 : 3;
+  const retentionCutoffIso = getLogRetentionCutoffIso(retentionDays);
+
+  const where: string[] = ["created_at >= ?"];
+  const params: unknown[] = [retentionCutoffIso];
 
   if (
     category &&
@@ -2639,23 +2669,23 @@ app.get("/api/logs", async (c) => {
   }
 
   const whereSql = where.join(" AND ");
-  const [countBatch, logsBatch, settingsBatch] = await c.env.DB.batch([
+  const [countBatch, logsBatch] = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT COUNT(*) AS total FROM system_logs WHERE ${whereSql}`).bind(...params),
     c.env.DB.prepare(
       `SELECT * FROM system_logs WHERE ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`
     ).bind(...params, limit, offset),
-    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
   ]);
 
-  const settings = parseSettingsRows(
-    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
-    c.env
+  scheduleBackgroundPurge(
+    c,
+    [c.env.DB.prepare(`DELETE FROM system_logs WHERE created_at < ?`).bind(retentionCutoffIso)],
+    "logs"
   );
 
   return c.json({
     logs: (logsBatch.results as unknown as SystemLog[]) ?? [],
     total: Number((countBatch.results[0] as { total?: number } | undefined)?.total ?? 0),
-    retentionDays: settings.log_retention_days,
+    retentionDays,
     limit,
     offset,
   });

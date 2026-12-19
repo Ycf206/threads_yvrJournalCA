@@ -1,4 +1,5 @@
 import type { LogCategory, LogLevel } from "../../shared/types";
+import { getVancouverRetentionCutoffIso } from "./time";
 
 export async function writeLog(
   db: D1Database,
@@ -42,12 +43,25 @@ export async function writeLog(
   }
 }
 
+/**
+ * Computes the UTC ISO cutoff timestamp for system_logs retention using Vancouver calendar days:
+ * - retentionDays = 1 => today 00:00:00 America/Vancouver (today only)
+ * - retentionDays = 3 => 2 calendar days ago 00:00:00 America/Vancouver (today + past 2 days)
+ */
+export function getLogRetentionCutoffIso(
+  retentionDays: number,
+  now: Date = new Date()
+): string {
+  const safeDays = Math.max(1, Math.min(30, Math.floor(retentionDays || 1)));
+  return getVancouverRetentionCutoffIso(safeDays, now);
+}
+
 export async function pruneExpiredLogs(
   db: D1Database,
-  retentionDays: number
+  retentionDays: number,
+  now: Date = new Date()
 ): Promise<number> {
-  const safeDays = Math.max(1, Math.min(365, Math.floor(retentionDays)));
-  const cutoff = new Date(Date.now() - safeDays * 24 * 60 * 60 * 1000).toISOString();
+  const cutoff = getLogRetentionCutoffIso(retentionDays, now);
   const res = await db
     .prepare(`DELETE FROM system_logs WHERE created_at < ?`)
     .bind(cutoff)
