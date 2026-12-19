@@ -39,13 +39,15 @@ function formatFlippPriceValue(raw: unknown): string {
 }
 
 /**
- * Parses Flipp Vancouver `/api/flipp/data` JSON and keeps ONLY flyers whose `valid_from`
- * matches `targetDate` (YYYY-MM-DD, America/Vancouver). Ongoing unchanged flyers (`valid_from < targetDate`)
- * and future flyers (`valid_from > targetDate`) are intentionally skipped.
+ * Parses Flipp Vancouver `/api/flipp/data` JSON.
+ * - Default (normal daily sync): keeps ONLY flyers whose `valid_from` matches `targetDate` (skips ongoing unchanged flyers).
+ * - When `options.includeOngoing` is true (one-time initial seed): keeps all currently active flyers
+ *   (`valid_from <= targetDate && valid_to >= targetDate`), still skipping future and expired flyers.
  */
 export function parseFlippVancouverFlyers(
   jsonText: string,
-  targetDate?: string
+  targetDate?: string,
+  options?: { includeOngoing?: boolean }
 ): {
   totalInFeed: number;
   skippedOngoing: number;
@@ -64,6 +66,7 @@ export function parseFlippVancouverFlyers(
       : [];
 
   const today = targetDate || getVancouverDateString();
+  const includeOngoing = Boolean(options?.includeOngoing);
   const seenIds = new Set<string>();
   const todayFlyers: ParsedFlippFlyer[] = [];
   let skippedOngoing = 0;
@@ -78,10 +81,16 @@ export function parseFlippVancouverFlyers(
     if (!/^\d{4}-\d{2}-\d{2}$/.test(validFrom)) continue;
 
     if (validFrom !== today) {
-      if (validFrom < today && validTo >= today) {
-        skippedOngoing++;
+      const isActiveOngoing = validFrom < today && validTo >= today;
+      if (!includeOngoing) {
+        if (isActiveOngoing) {
+          skippedOngoing++;
+        }
+        continue;
       }
-      continue;
+      if (!isActiveOngoing) {
+        continue;
+      }
     }
 
     seenIds.add(flippId);
@@ -265,20 +274,32 @@ export interface FlippSyncResult {
   syncedAt: string;
 }
 
+export const FLIPP_ONGOING_SEEDED_KEY = "flipp_ongoing_seeded_v1";
+
 /**
  * Syncs Flipp Vancouver flyers into D1:
- * - Inserts ONLY flyers whose `valid_from` equals today's Vancouver date (skips unchanged ongoing flyers)
- * - Never overwrites or resurrects already stored, published, or deleted flyers
- * - Prunes expired flyers (`valid_to < today`, retaining deleted/published tombstones for 14 days)
+ * - On the very first run (`flipp_ongoing_seeded_v1 !== '1'`), performs a ONE-TIME backfill
+ *   importing all currently active ongoing flyers (`valid_from <= today && valid_to >= today`)
+ *   so the "進行中" collapsible list is populated immediately.
+ * - On every subsequent daily sync, inserts ONLY flyers whose `valid_from` equals today's
+ *   Vancouver date (skipping unchanged ongoing flyers).
+ * - Never overwrites or resurrects already stored, published, or deleted flyers.
+ * - Prunes expired flyers (`valid_to < today`, retaining deleted/published tombstones for 14 days).
  */
 export async function syncFlippFlyers(
   db: D1Database,
-  options?: { now?: Date; manual?: boolean }
+  options?: { now?: Date; manual?: boolean; includeOngoing?: boolean }
 ): Promise<FlippSyncResult> {
   const now = options?.now ?? new Date();
   const nowIso = now.toISOString();
   const todayDate = getVancouverDateString(now);
   const tombstoneCutoffIso = getVancouverRetentionCutoffIso(14, now);
+
+  const seedFlagRow = await db
+    .prepare(`SELECT value FROM system_settings WHERE key = ?`)
+    .bind(FLIPP_ONGOING_SEEDED_KEY)
+    .first<{ value: string }>();
+  const isInitialBackfill = Boolean(options?.includeOngoing) || seedFlagRow?.value !== "1";
 
   const response = await fetch(FLIPP_VANCOUVER_DATA_URL, {
     headers: {
@@ -299,7 +320,8 @@ export async function syncFlippFlyers(
   const jsonText = await response.text();
   const { totalInFeed, skippedOngoing, todayFlyers } = parseFlippVancouverFlyers(
     jsonText,
-    todayDate
+    todayDate,
+    { includeOngoing: isInitialBackfill }
   );
 
   // Check existing flipp_ids (including deleted/published tombstones) to compute accurate inserted count
@@ -317,8 +339,6 @@ export async function syncFlippFlyers(
   }
 
   const toInsert = todayFlyers.filter((f) => !existingIds.has(f.flippId));
-  const writeBatch: D1PreparedStatement[] = [];
-
   if (toInsert.length > 0) {
     const insertStmt = db.prepare(
       `INSERT OR IGNORE INTO flipp_flyers (
@@ -327,27 +347,28 @@ export async function syncFlippFlyers(
         fetched_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, 'new', 0, ?, ?)`
     );
-    for (const f of toInsert) {
-      writeBatch.push(
-        insertStmt.bind(
-          `flipp_${f.flippId}`,
-          f.flippId,
-          f.merchant,
-          f.merchantLogo,
-          f.name,
-          f.validFrom,
-          f.validTo,
-          f.thumbnailUrl,
-          f.flyerUrl,
-          nowIso,
-          nowIso
-        )
-      );
+    const insertStmts = toInsert.map((f) =>
+      insertStmt.bind(
+        `flipp_${f.flippId}`,
+        f.flippId,
+        f.merchant,
+        f.merchantLogo,
+        f.name,
+        f.validFrom,
+        f.validTo,
+        f.thumbnailUrl,
+        f.flyerUrl,
+        nowIso,
+        nowIso
+      )
+    );
+    for (let i = 0; i < insertStmts.length; i += 50) {
+      await db.batch(insertStmts.slice(i, i + 50));
     }
   }
 
   // Prune expired active flyers immediately; prune expired deleted/published tombstones after 14 days
-  writeBatch.push(
+  const pruneRes = await db.batch([
     db
       .prepare(
         `DELETE FROM flipp_flyers
@@ -363,16 +384,14 @@ export async function syncFlippFlyers(
            AND valid_to < ?
            AND COALESCE(deleted_at, updated_at, fetched_at) < ?`
       )
-      .bind(todayDate, tombstoneCutoffIso)
-  );
-
-  const batchRes = await db.batch(writeBatch);
-  const pruneActiveIdx = toInsert.length;
-  const prunedExpired = Number(batchRes[pruneActiveIdx]?.meta?.changes ?? 0);
+      .bind(todayDate, tombstoneCutoffIso),
+  ]);
+  const prunedExpired = Number(pruneRes[0]?.meta?.changes ?? 0);
 
   await upsertSettingsBatch(db, [
     ["flipp_last_synced_at", nowIso],
     ["flipp_last_sync_date", todayDate],
+    [FLIPP_ONGOING_SEEDED_KEY, "1"],
   ]);
 
   const skippedExisting = todayFlyers.length - toInsert.length;
@@ -380,9 +399,12 @@ export async function syncFlippFlyers(
     db,
     "success",
     "crawler",
-    `Flipp 溫哥華傳單同步完成（${todayDate}）：今日更新 ${todayFlyers.length} 家，新增 ${toInsert.length} 家（已存在 ${skippedExisting}、持續優惠略過 ${skippedOngoing}、清理過期 ${prunedExpired}）`,
+    isInitialBackfill
+      ? `Flipp 溫哥華傳單首次回補完成（${todayDate}）：共收錄有效傳單 ${todayFlyers.length} 家，新增 ${toInsert.length} 家（已存在 ${skippedExisting}、清理過期 ${prunedExpired}）`
+      : `Flipp 溫哥華傳單同步完成（${todayDate}）：今日更新 ${todayFlyers.length} 家，新增 ${toInsert.length} 家（已存在 ${skippedExisting}、持續優惠略過 ${skippedOngoing}、清理過期 ${prunedExpired}）`,
     {
       manual: Boolean(options?.manual),
+      initialBackfill: isInitialBackfill,
       todayDate,
       totalInFeed,
       matchedToday: todayFlyers.length,

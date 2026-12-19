@@ -261,9 +261,6 @@ export function FlyerTab({
                 }}
               />
             )}
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-semibold leading-none text-slate-800">
-              {flyer.merchant}
-            </span>
             {isTodayUpdated && (
               <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium leading-none text-emerald-700">
                 今日更新

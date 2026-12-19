@@ -1232,6 +1232,11 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       flyerUrl: "https://flipp.com/en-ca/vancouver-bc/flyer/8285605",
     });
 
+    // One-time initial backfill (includeOngoing: true) imports active ongoing flyers too, still skipping future flyers
+    const seeded = parseFlippVancouverFlyers(sampleFeed, "2026-12-18", { includeOngoing: true });
+    expect(seeded.skippedOngoing).toBe(0);
+    expect(seeded.todayFlyers.map((f) => f.flippId)).toEqual(["8285605", "8280001"]);
+
     const detailJson = JSON.stringify({
       items: [
         { id: 101, name: "T&T THAI JASMINE RICE", price: "35.98", post_price_text: "ea", left: 60, right: 360, top: -100, bottom: -400, brand: "T&T", cutout_image_url: "http://f.wishabi.net/items/rice.png" },

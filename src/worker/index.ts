@@ -51,6 +51,7 @@ import {
 import { computeDedupeKeys } from "./services/dedupe";
 import {
   fetchFlippFlyerItems,
+  FLIPP_ONGOING_SEEDED_KEY,
   mapFlippFlyerRow,
   syncFlippFlyers,
   type FlippFlyerRow,
@@ -1766,18 +1767,24 @@ app.get("/api/flyers", async (c) => {
 
   const todayDate = getVancouverDateString();
 
-  // Check if today's once-daily sync has already completed; if not (e.g. first open today before Cron), sync once
+  // Check if today's once-daily sync & one-time ongoing backfill have completed
   const syncMetaRows = await c.env.DB.prepare(
-    `SELECT key, value FROM system_settings WHERE key IN ('flipp_last_sync_date', 'flipp_last_synced_at')`
-  ).all<{ key: string; value: string }>();
+    `SELECT key, value FROM system_settings WHERE key IN ('flipp_last_sync_date', 'flipp_last_synced_at', ?)`
+  )
+    .bind(FLIPP_ONGOING_SEEDED_KEY)
+    .all<{ key: string; value: string }>();
 
   const syncMap = new Map(syncMetaRows.results.map((r) => [r.key, r.value]));
   let lastSyncDate = syncMap.get("flipp_last_sync_date") ?? null;
   let lastSyncedAt = syncMap.get("flipp_last_synced_at") ?? null;
+  const ongoingSeeded = syncMap.get(FLIPP_ONGOING_SEEDED_KEY) === "1";
 
-  if (lastSyncDate !== todayDate) {
+  if (lastSyncDate !== todayDate || !ongoingSeeded) {
     try {
-      const synced = await syncFlippFlyers(c.env.DB, { manual: false });
+      const synced = await syncFlippFlyers(c.env.DB, {
+        manual: false,
+        includeOngoing: !ongoingSeeded,
+      });
       lastSyncDate = synced.todayDate;
       lastSyncedAt = synced.syncedAt;
     } catch (err) {
@@ -1820,7 +1827,7 @@ app.get("/api/flyers", async (c) => {
        FROM flipp_flyers
        WHERE ${commonSql} AND valid_from < ?
        ORDER BY valid_from DESC, merchant ASC, name ASC
-       LIMIT 100`
+       LIMIT 200`
     ).bind(...commonParams, todayDate),
   ]);
 
