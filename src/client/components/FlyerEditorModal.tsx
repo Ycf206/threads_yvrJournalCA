@@ -36,7 +36,13 @@ import { api } from "../api";
 import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
 
 type QuickPickMode = "cover" | "discount" | "lowest_price" | "random";
-type ProductSortKey = "cover" | "discount_desc" | "price_asc" | "price_desc" | "name_asc";
+type ProductSortKey =
+  | "cover"
+  | "discount_desc"
+  | "price_asc"
+  | "price_desc"
+  | "selected_first"
+  | "name_asc";
 
 const DEFAULT_QUICK_PICK_COUNT = 5;
 const MIN_QUICK_PICK_COUNT = 1;
@@ -48,8 +54,16 @@ const VALID_ITEM_SORT_KEYS: readonly ProductSortKey[] = [
   "discount_desc",
   "price_asc",
   "price_desc",
+  "selected_first",
   "name_asc",
 ];
+
+const QUICK_PICK_SORT_MAP: Record<QuickPickMode, ProductSortKey> = {
+  cover: "cover",
+  discount: "discount_desc",
+  lowest_price: "price_asc",
+  random: "selected_first",
+};
 
 function readStoredItemSort(): ProductSortKey {
   try {
@@ -114,6 +128,45 @@ function formatDateRangePeriod(startDate: string, endDate: string): string {
   return s || e;
 }
 
+function compareCoverPriority(a: FlippFlyerItem, b: FlippFlyerItem): number {
+  const hasPriceA = a.priceDisplay ? 1 : 0;
+  const hasPriceB = b.priceDisplay ? 1 : 0;
+  if (hasPriceA !== hasPriceB) return hasPriceB - hasPriceA;
+  const la = a.pageLeft ?? Number.MAX_SAFE_INTEGER;
+  const lb = b.pageLeft ?? Number.MAX_SAFE_INTEGER;
+  // Group items on the same page (within 600px horizontal band) by largest hero box area
+  const pageDiff = Math.floor(la / 600) - Math.floor(lb / 600);
+  if (pageDiff !== 0) return pageDiff;
+  const areaDiff = (b.area ?? 0) - (a.area ?? 0);
+  if (areaDiff !== 0) return areaDiff;
+  return la - lb;
+}
+
+function compareDiscountDesc(a: FlippFlyerItem, b: FlippFlyerItem): number {
+  const da = typeof a.discountPct === "number" && a.discountPct > 0 ? a.discountPct : -1;
+  const db = typeof b.discountPct === "number" && b.discountPct > 0 ? b.discountPct : -1;
+  if (da !== db) return db - da;
+  return (b.area ?? 0) - (a.area ?? 0);
+}
+
+function getPriceAscBucket(priceNum: number | null | undefined): number {
+  // Prefer items >= $0.25 ahead of sub-25¢ photo print noise while keeping $0.49/$0.88 produce deals first
+  if (typeof priceNum === "number" && priceNum >= 0.25) return 0;
+  if (typeof priceNum === "number" && priceNum > 0) return 1;
+  return 2;
+}
+
+function comparePriceAsc(a: FlippFlyerItem, b: FlippFlyerItem): number {
+  const bucketDiff = getPriceAscBucket(a.priceNum) - getPriceAscBucket(b.priceNum);
+  if (bucketDiff !== 0) return bucketDiff;
+  const pa =
+    typeof a.priceNum === "number" && a.priceNum > 0 ? a.priceNum : Number.POSITIVE_INFINITY;
+  const pb =
+    typeof b.priceNum === "number" && b.priceNum > 0 ? b.priceNum : Number.POSITIVE_INFINITY;
+  if (pa !== pb) return pa - pb;
+  return (a.pageLeft ?? Number.MAX_SAFE_INTEGER) - (b.pageLeft ?? Number.MAX_SAFE_INTEGER);
+}
+
 function pickQuickFlyerItems(
   items: FlippFlyerItem[],
   mode: QuickPickMode,
@@ -124,27 +177,16 @@ function pickQuickFlyerItems(
   if (pool.length === 0) return [];
 
   if (mode === "discount") {
-    const discounted = items
+    return items
       .filter((i) => typeof i.discountPct === "number" && i.discountPct > 0)
-      .sort((a, b) => {
-        const diff = (b.discountPct ?? 0) - (a.discountPct ?? 0);
-        if (diff !== 0) return diff;
-        return (b.area ?? 0) - (a.area ?? 0);
-      });
-    return discounted.slice(0, count);
+      .sort(compareDiscountDesc)
+      .slice(0, count);
   }
 
   if (mode === "lowest_price") {
-    const priced = items.filter((i) => typeof i.priceNum === "number" && i.priceNum > 0);
-    // Prefer items >= $0.25 to avoid 16¢ photo print noise while keeping $0.49/$0.88 produce deals
-    const standardPriced = priced.filter((i) => (i.priceNum ?? 0) >= 0.25);
-    const source = standardPriced.length >= Math.min(count, priced.length) ? standardPriced : priced;
-    return [...source]
-      .sort((a, b) => {
-        const diff = (a.priceNum ?? Infinity) - (b.priceNum ?? Infinity);
-        if (diff !== 0) return diff;
-        return (a.pageLeft ?? Infinity) - (b.pageLeft ?? Infinity);
-      })
+    return items
+      .filter((i) => typeof i.priceNum === "number" && i.priceNum > 0)
+      .sort(comparePriceAsc)
       .slice(0, count);
   }
 
@@ -157,18 +199,8 @@ function pickQuickFlyerItems(
     return copy.slice(0, count);
   }
 
-  // "cover": front-page hero deals (earliest pageLeft + largest flyer area)
-  const frontBand = pool.slice(0, Math.max(count * 3, 18));
-  return [...frontBand]
-    .sort((a, b) => {
-      const la = a.pageLeft ?? Number.MAX_SAFE_INTEGER;
-      const lb = b.pageLeft ?? Number.MAX_SAFE_INTEGER;
-      // Group items on the same front page (within 600px horizontal band) by largest hero box area
-      const pageDiff = Math.floor(la / 600) - Math.floor(lb / 600);
-      if (pageDiff !== 0) return pageDiff;
-      return (b.area ?? 0) - (a.area ?? 0);
-    })
-    .slice(0, count);
+  // "cover": front-page hero deals matching the "cover" sort order 1-to-1
+  return [...pool].sort(compareCoverPriority).slice(0, count);
 }
 
 interface FlyerEditorModalProps {
@@ -228,6 +260,7 @@ export function FlyerEditorModal({
   const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
   const copyTimerRef = useRef<number | null>(null);
   const quickPickMenuRef = useRef<HTMLDivElement | null>(null);
+  const listScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Load full flyer product checklist on mount
   async function loadFlyerItems(refresh = false) {
@@ -386,20 +419,16 @@ export function FlyerEditorModal({
   }
 
   const sortedItems = useMemo(() => {
-    if (itemSort === "cover") return items;
     const copy = [...items];
     copy.sort((a, b) => {
+      if (itemSort === "cover") {
+        return compareCoverPriority(a, b);
+      }
       if (itemSort === "discount_desc") {
-        const da = typeof a.discountPct === "number" && a.discountPct > 0 ? a.discountPct : -1;
-        const db = typeof b.discountPct === "number" && b.discountPct > 0 ? b.discountPct : -1;
-        if (da !== db) return db - da;
-        return (b.area ?? 0) - (a.area ?? 0);
+        return compareDiscountDesc(a, b);
       }
       if (itemSort === "price_asc") {
-        const pa = typeof a.priceNum === "number" && a.priceNum > 0 ? a.priceNum : Number.POSITIVE_INFINITY;
-        const pb = typeof b.priceNum === "number" && b.priceNum > 0 ? b.priceNum : Number.POSITIVE_INFINITY;
-        if (pa !== pb) return pa - pb;
-        return (a.pageLeft ?? Number.MAX_SAFE_INTEGER) - (b.pageLeft ?? Number.MAX_SAFE_INTEGER);
+        return comparePriceAsc(a, b);
       }
       if (itemSort === "price_desc") {
         const pa = typeof a.priceNum === "number" && a.priceNum > 0 ? a.priceNum : -1;
@@ -407,10 +436,16 @@ export function FlyerEditorModal({
         if (pa !== pb) return pb - pa;
         return (a.pageLeft ?? Number.MAX_SAFE_INTEGER) - (b.pageLeft ?? Number.MAX_SAFE_INTEGER);
       }
+      if (itemSort === "selected_first") {
+        const sa = selectedIds.has(a.id) ? 1 : 0;
+        const sb = selectedIds.has(b.id) ? 1 : 0;
+        if (sa !== sb) return sb - sa;
+        return compareCoverPriority(a, b);
+      }
       return a.name.localeCompare(b.name, "zh-Hant");
     });
     return copy;
-  }, [items, itemSort]);
+  }, [items, itemSort, selectedIds]);
 
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
@@ -472,7 +507,9 @@ export function FlyerEditorModal({
 
     setSelectedIds(new Set(picked.map((i) => i.id)));
     setItemSearch("");
-    setShowSelectedOnly(true);
+    setShowSelectedOnly(false);
+    handleItemSortChange(QUICK_PICK_SORT_MAP[mode]);
+    listScrollRef.current?.scrollTo({ top: 0 });
 
     if (mode === "discount") {
       const maxPct = Math.max(...picked.map((i) => i.discountPct ?? 0));
@@ -836,6 +873,25 @@ export function FlyerEditorModal({
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${loadingItems ? "animate-spin" : ""}`} />
                   </button>
+
+                  <button
+                    type="button"
+                    disabled={generating || loadingItems || !merchant.trim()}
+                    onClick={() => void handleGenerate()}
+                    title={
+                      content.trim()
+                        ? `重新生成${selectedIds.size > 0 ? `（${selectedIds.size} 項）` : ""}`
+                        : `生成帖文${selectedIds.size > 0 ? `（${selectedIds.size} 項）` : ""}`
+                    }
+                    aria-label={content.trim() ? "重新生成" : "生成帖文"}
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-xs transition hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                  >
+                    {generating ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                  </button>
                 </div>
               </div>
 
@@ -875,6 +931,7 @@ export function FlyerEditorModal({
                       <option value="discount_desc">優惠比率高至低</option>
                       <option value="price_asc">價格低至高</option>
                       <option value="price_desc">價格高至低</option>
+                      <option value="selected_first">已勾選優先</option>
                       <option value="name_asc">名稱 A–Z</option>
                     </select>
                   </div>
@@ -882,7 +939,10 @@ export function FlyerEditorModal({
               )}
 
               {/* Checklist Box */}
-              <div className="max-h-56 overflow-y-auto rounded-xl border border-slate-200/90 bg-white divide-y divide-slate-100">
+              <div
+                ref={listScrollRef}
+                className="max-h-56 overflow-y-auto rounded-xl border border-slate-200/90 bg-white divide-y divide-slate-100"
+              >
                 {loadingItems ? (
                   <div className="flex items-center justify-center py-8 text-xs text-slate-500">
                     <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-600" />
@@ -890,7 +950,7 @@ export function FlyerEditorModal({
                   </div>
                 ) : items.length === 0 ? (
                   <div className="px-3 py-6 text-center text-xs text-slate-400">
-                    此傳單未提供個別商品清單，仍可直接點擊下方生成傳單簡介帖文。
+                    此傳單未提供個別商品清單，仍可直接點擊右上方 ✨ 生成傳單簡介帖文。
                   </div>
                 ) : filteredItems.length === 0 ? (
                   <div className="px-3 py-6 text-center text-xs text-slate-400">
@@ -953,34 +1013,11 @@ export function FlyerEditorModal({
                 )}
               </div>
 
-              {/* Generate Bar */}
-              <div className="flex items-center justify-between gap-2 pt-0.5">
-                {selectedIds.size > 8 ? (
-                  <p className="text-[11px] font-medium text-amber-700">
-                    已勾選 {selectedIds.size} 項（建議 3–8 項，避免精簡過度）
-                  </p>
-                ) : (
-                  <span />
-                )}
-                <button
-                  type="button"
-                  disabled={generating || loadingItems || !merchant.trim()}
-                  onClick={() => void handleGenerate()}
-                  title={
-                    content.trim()
-                      ? `重新生成${selectedIds.size > 0 ? `（${selectedIds.size} 項）` : ""}`
-                      : `生成帖文${selectedIds.size > 0 ? `（${selectedIds.size} 項）` : ""}`
-                  }
-                  aria-label={content.trim() ? "重新生成" : "生成帖文"}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-xs transition hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
-                >
-                  {generating ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
+              {selectedIds.size > 8 && (
+                <p className="pt-0.5 text-[11px] font-medium text-amber-700">
+                  已勾選 {selectedIds.size} 項（建議 3–8 項，避免精簡過度）
+                </p>
+              )}
             </div>
 
             {/* Post Body Textarea */}
@@ -1003,7 +1040,7 @@ export function FlyerEditorModal({
                 rows={7}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
-                placeholder="勾選上方產品並點擊「生成帖文」，或直接在此編輯內容..."
+                placeholder="勾選上方產品並點擊 ✨ 生成帖文，或直接在此編輯內容..."
                 className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
                   isOverLimit
                     ? "border-rose-400 focus:border-rose-600"
