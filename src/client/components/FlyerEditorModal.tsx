@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   Award,
   Calendar,
   Check,
@@ -35,11 +36,32 @@ import { api } from "../api";
 import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
 
 type QuickPickMode = "cover" | "discount" | "lowest_price" | "random";
+type ProductSortKey = "cover" | "discount_desc" | "price_asc" | "price_desc" | "name_asc";
 
 const DEFAULT_QUICK_PICK_COUNT = 5;
 const MIN_QUICK_PICK_COUNT = 1;
 const MAX_QUICK_PICK_COUNT = 20;
 const QUICK_PICK_STORAGE_KEY = "yvr_flyer_quick_pick_count";
+const ITEM_SORT_STORAGE_KEY = "yvr_flyer_items_sort";
+const VALID_ITEM_SORT_KEYS: readonly ProductSortKey[] = [
+  "cover",
+  "discount_desc",
+  "price_asc",
+  "price_desc",
+  "name_asc",
+];
+
+function readStoredItemSort(): ProductSortKey {
+  try {
+    const raw = window.localStorage.getItem(ITEM_SORT_STORAGE_KEY);
+    if (raw && VALID_ITEM_SORT_KEYS.includes(raw as ProductSortKey)) {
+      return raw as ProductSortKey;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return "cover";
+}
 
 function clampQuickPickCount(n: number): number {
   if (!Number.isFinite(n)) return DEFAULT_QUICK_PICK_COUNT;
@@ -176,6 +198,7 @@ export function FlyerEditorModal({
   const [items, setItems] = useState<FlippFlyerItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(true);
   const [itemSearch, setItemSearch] = useState("");
+  const [itemSort, setItemSort] = useState<ProductSortKey>(() => readStoredItemSort());
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [quickPickOpen, setQuickPickOpen] = useState(false);
@@ -353,9 +376,45 @@ export function FlyerEditorModal({
     [items]
   );
 
+  function handleItemSortChange(next: ProductSortKey) {
+    setItemSort(next);
+    try {
+      window.localStorage.setItem(ITEM_SORT_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+
+  const sortedItems = useMemo(() => {
+    if (itemSort === "cover") return items;
+    const copy = [...items];
+    copy.sort((a, b) => {
+      if (itemSort === "discount_desc") {
+        const da = typeof a.discountPct === "number" && a.discountPct > 0 ? a.discountPct : -1;
+        const db = typeof b.discountPct === "number" && b.discountPct > 0 ? b.discountPct : -1;
+        if (da !== db) return db - da;
+        return (b.area ?? 0) - (a.area ?? 0);
+      }
+      if (itemSort === "price_asc") {
+        const pa = typeof a.priceNum === "number" && a.priceNum > 0 ? a.priceNum : Number.POSITIVE_INFINITY;
+        const pb = typeof b.priceNum === "number" && b.priceNum > 0 ? b.priceNum : Number.POSITIVE_INFINITY;
+        if (pa !== pb) return pa - pb;
+        return (a.pageLeft ?? Number.MAX_SAFE_INTEGER) - (b.pageLeft ?? Number.MAX_SAFE_INTEGER);
+      }
+      if (itemSort === "price_desc") {
+        const pa = typeof a.priceNum === "number" && a.priceNum > 0 ? a.priceNum : -1;
+        const pb = typeof b.priceNum === "number" && b.priceNum > 0 ? b.priceNum : -1;
+        if (pa !== pb) return pb - pa;
+        return (a.pageLeft ?? Number.MAX_SAFE_INTEGER) - (b.pageLeft ?? Number.MAX_SAFE_INTEGER);
+      }
+      return a.name.localeCompare(b.name, "zh-Hant");
+    });
+    return copy;
+  }, [items, itemSort]);
+
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
-    return items.filter((item) => {
+    return sortedItems.filter((item) => {
       if (showSelectedOnly && !selectedIds.has(item.id)) return false;
       if (!q) return true;
       return (
@@ -365,11 +424,11 @@ export function FlyerEditorModal({
         (item.saleStory ?? "").toLowerCase().includes(q)
       );
     });
-  }, [items, itemSearch, showSelectedOnly, selectedIds]);
+  }, [sortedItems, itemSearch, showSelectedOnly, selectedIds]);
 
   const selectedItemsList = useMemo(
-    () => items.filter((item) => selectedIds.has(item.id)),
-    [items, selectedIds]
+    () => sortedItems.filter((item) => selectedIds.has(item.id)),
+    [sortedItems, selectedIds]
   );
 
   function toggleItem(id: string) {
@@ -780,27 +839,45 @@ export function FlyerEditorModal({
                 </div>
               </div>
 
-              {/* Product Search */}
-              {items.length > 6 && (
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={itemSearch}
-                    onChange={(e) => setItemSearch(e.target.value)}
-                    placeholder="搜尋產品名稱、品牌或價格..."
-                    className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
-                  />
-                  {itemSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setItemSearch("")}
-                      aria-label="清除搜尋"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              {/* Product Search & Sort */}
+              {items.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="relative min-w-0 flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={itemSearch}
+                      onChange={(e) => setItemSearch(e.target.value)}
+                      placeholder="搜尋產品名稱、品牌或價格..."
+                      className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                    />
+                    {itemSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setItemSearch("")}
+                        aria-label="清除搜尋"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5">
+                    <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <select
+                      aria-label="產品排序方式"
+                      value={itemSort}
+                      onChange={(e) => handleItemSortChange(e.target.value as ProductSortKey)}
+                      className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
                     >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                      <option value="cover">封面優先</option>
+                      <option value="discount_desc">優惠比率高至低</option>
+                      <option value="price_asc">價格低至高</option>
+                      <option value="price_desc">價格高至低</option>
+                      <option value="name_asc">名稱 A–Z</option>
+                    </select>
+                  </div>
                 </div>
               )}
 

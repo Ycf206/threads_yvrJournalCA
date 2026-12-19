@@ -409,7 +409,6 @@ export function App() {
                   <AmazonTab
                     channels={channels}
                     initialStyleReference={status.amazonStyleReference}
-                    defaultEmoji={status.geminiDefaultEmoji}
                     username={status.threadsToken.username ?? "yvr_journal.ca"}
                     r2UploadsConfigured={status.secrets.r2UploadsConfigured}
                     onPublished={() => {

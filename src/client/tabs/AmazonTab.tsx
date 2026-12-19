@@ -1,9 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Eraser,
@@ -17,17 +15,13 @@ import {
   Send,
   ShoppingBag,
   Sparkles,
-  Tag,
   Trash2,
   Upload,
   X,
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
-  EMOJI_LEVEL_OPTIONS,
-  PRESET_TOPIC_TAGS,
   type Channel,
-  type EmojiLevel,
   type LinkPreviewData,
 } from "../../shared/types";
 import { api } from "../api";
@@ -41,28 +35,29 @@ import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from 
 interface AmazonTabProps {
   channels: Channel[];
   initialStyleReference: string;
-  defaultEmoji: EmojiLevel;
   username: string | null;
   r2UploadsConfigured: boolean;
   onPublished: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-function findDefaultShoppingChannelId(channels: Channel[]): string {
-  const shopping = channels.find(
-    (c) =>
-      c.slug.toLowerCase() === "shopping" ||
-      c.slug.toLowerCase().includes("deal") ||
-      c.name.includes("購物") ||
-      c.name.includes("優惠")
+function findShoppingChannel(channels: Channel[]): Channel | null {
+  return (
+    channels.find(
+      (c) =>
+        c.slug.toLowerCase() === "shopping" ||
+        c.slug.toLowerCase().includes("deal") ||
+        c.name.includes("購物") ||
+        c.name.includes("優惠")
+    ) ??
+    channels[0] ??
+    null
   );
-  return shopping?.id ?? channels[0]?.id ?? "";
 }
 
 export function AmazonTab({
   channels,
   initialStyleReference,
-  defaultEmoji,
   username,
   r2UploadsConfigured,
   onPublished,
@@ -81,15 +76,6 @@ export function AmazonTab({
   const [useCoupon, setUseCoupon] = useState(false);
   const [couponSavings, setCouponSavings] = useState("");
   const [customInstruction, setCustomInstruction] = useState("");
-  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
-    defaultEmoji === "none" ? "none" : "light"
-  );
-
-  const [channelId, setChannelId] = useState<string>(() => findDefaultShoppingChannelId(channels));
-  const initializedChannelRef = useRef(Boolean(findDefaultShoppingChannelId(channels)));
-
-  const [topicTag, setTopicTag] = useState(DEFAULT_TOPIC_TAG);
-  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
 
   const [content, setContent] = useState("");
   const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">("TEXT");
@@ -117,13 +103,8 @@ export function AmazonTab({
   const imagesRef = useRef<ComposerImageItem[]>([]);
   imagesRef.current = images;
 
-  // Sync default shopping channel once if channels arrive after mount
-  useEffect(() => {
-    if (!initializedChannelRef.current && channels.length > 0) {
-      setChannelId(findDefaultShoppingChannelId(channels));
-      initializedChannelRef.current = true;
-    }
-  }, [channels]);
+  // Fixed channel: Shopping (購物台), fixed emoji: light (少量), fixed topic tag: 加拿大加拿大加拿大
+  const selectedChannel = useMemo(() => findShoppingChannel(channels), [channels]);
 
   // Sync initialStyleReference when refreshed externally if user hasn't modified locally
   useEffect(() => {
@@ -148,7 +129,6 @@ export function AmazonTab({
   }, []);
 
   const uploadingImage = uploadingCount > 0;
-  const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
   const cleanPaidLink = paidLink.trim().replace(/^Paid\s+link\s*:\s*/i, "").trim();
 
   const hasPreviewContent = Boolean(content.trim() || cleanPaidLink);
@@ -447,8 +427,8 @@ export function AmazonTab({
         productTitle: productTitle.trim(),
         productInfo: productInfo.trim(),
         paidLink: cleanPaidLink,
-        channelId: channelId || null,
-        emojiLevel,
+        channelId: selectedChannel?.id ?? null,
+        emojiLevel: "light",
         customInstruction: customInstruction.trim() || undefined,
         dealOptions: hasDealOptions
           ? {
@@ -487,13 +467,13 @@ export function AmazonTab({
 
       await api.publishDirectPost({
         content,
-        channel_id: channelId || null,
+        channel_id: selectedChannel?.id ?? null,
         feed_item_id: null,
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
         image_urls: finalUrls,
         link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
-        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
+        topic_tag: DEFAULT_TOPIC_TAG,
         source_url: cleanPaidLink || null,
         include_source_url: Boolean(cleanPaidLink),
         source_url_prefix: cleanPaidLink ? "Paid link: " : null,
@@ -813,103 +793,6 @@ export function AmazonTab({
 
         {/* Card 2: Post Content Editor & Multi-Image Upload */}
         <section className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-5 shadow-xs space-y-3.5">
-          {/* Channel, Emoji & Topic Tag */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
-              <select
-                value={channelId}
-                onChange={(e) => setChannelId(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-              >
-                <option value="">不指定分台</option>
-                {channels.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {ch.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">Emoji</label>
-              <select
-                value={emojiLevel}
-                onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-              >
-                {EMOJI_LEVEL_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="relative">
-              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  type="text"
-                  role="combobox"
-                  aria-expanded={topicMenuOpen}
-                  aria-autocomplete="list"
-                  value={topicTag}
-                  onFocus={() => setTopicMenuOpen(true)}
-                  onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                  onChange={(e) => setTopicTag(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setTopicMenuOpen(false);
-                  }}
-                  placeholder={DEFAULT_TOPIC_TAG}
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-9 py-2.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="展開預設主題標籤"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setTopicMenuOpen((open) => !open);
-                  }}
-                  className="absolute right-1.5 inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
-              </div>
-              {topicMenuOpen && (
-                <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                  {PRESET_TOPIC_TAGS.map((tag) => {
-                    const active = topicTag.trim() === tag;
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          setTopicTag(tag);
-                          setTopicMenuOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between px-3 py-2.5 sm:py-1.5 text-left text-sm sm:text-xs transition ${
-                          active
-                            ? "bg-slate-100 font-semibold text-slate-900"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        <span>{tag}</span>
-                        {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
           {/* Post Content */}
           <div>
             <div className="mb-1 flex items-center justify-between">
@@ -1176,11 +1059,9 @@ export function AmazonTab({
                   <span className="shrink-0 text-xs font-semibold text-slate-900">
                     {username ? `@${username}` : "@yvr_journal.ca"}
                   </span>
-                  {topicTag.trim() && (
-                    <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-                      {topicTag.trim()}
-                    </span>
-                  )}
+                  <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
+                    {DEFAULT_TOPIC_TAG}
+                  </span>
                   <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-slate-400">
                     剛剛
                   </span>
