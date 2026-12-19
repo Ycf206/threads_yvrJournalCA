@@ -38,7 +38,7 @@ const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
   "xhigh",
 ];
 
-const VALID_TONES: readonly PostTone[] = ["casual", "serious", "concise", "energetic"];
+const VALID_TONES: readonly PostTone[] = ["casual", "serious"];
 
 function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
   const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
@@ -46,8 +46,10 @@ function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): T
 }
 
 function parseTone(raw: string | undefined, fallback: PostTone): PostTone {
-  const lower = (raw ?? "").toLowerCase() as PostTone;
-  return VALID_TONES.includes(lower) ? lower : fallback;
+  const lower = (raw ?? "").toLowerCase();
+  if (lower === "serious") return "serious";
+  if (lower === "casual" || lower === "concise" || lower === "energetic") return "casual";
+  return VALID_TONES.includes(fallback) ? fallback : "casual";
 }
 
 function parseEmoji(raw: string | undefined, fallback: EmojiLevel): EmojiLevel {

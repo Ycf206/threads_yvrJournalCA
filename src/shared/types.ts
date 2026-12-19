@@ -55,7 +55,7 @@ export type PostStatus = "draft" | "published" | "failed";
 
 export type EmojiLevel = "none" | "light" | "moderate" | "high";
 
-export type PostTone = "casual" | "serious" | "concise" | "energetic";
+export type PostTone = "casual" | "serious";
 
 export interface PostToneOption {
   id: PostTone;
@@ -68,30 +68,69 @@ export const POST_TONE_OPTIONS: readonly PostToneOption[] = [
   {
     id: "casual",
     label: "日常隨和",
-    description: "親切自然、輕鬆好讀的書面語，適合生活、美食與活動分享",
+    description: "親切自然、輕鬆好讀的書面語，適合生活、美食、活動與優惠分享",
     promptRule:
-      "語氣日常隨和、親切自然，像熟悉溫哥華生活的朋友在分享資訊，行文流暢有溫度，結尾可自然帶出輕鬆的互動提問。",
+      "語氣日常隨和、親切自然，像熟悉溫哥華生活的朋友在分享資訊，行文流暢有溫度。",
   },
   {
     id: "serious",
     label: "嚴肅專業",
-    description: "客觀克制、準確持平的新聞口吻，適合時事、政策與突發事件",
+    description: "客觀克制、準確持平的新聞口吻，適合時事、政策、召回與突發事件",
     promptRule:
-      "語氣嚴肅專業、客觀克制且準確，不誇張、不嬉笑，以清晰的事實脈絡與重點整理呈現，展現公信力。",
+      "語氣嚴肅專業、客觀克制且準確，不誇張、不嬉笑，以清晰的事實脈絡呈現，展現公信力。",
   },
+];
+
+export type PostDetailLevel = "concise" | "standard" | "detailed";
+
+export interface PostDetailOption {
+  id: PostDetailLevel;
+  label: string;
+  description: string;
+  promptRule: string;
+}
+
+export const POST_DETAIL_OPTIONS: readonly PostDetailOption[] = [
   {
     id: "concise",
-    label: "快訊精簡",
-    description: "開門見山、條列時間地點影響，適合交通警報與即時公告",
+    label: "精簡快報",
+    description: "2–3 行直擊核心重點與最關鍵數字，少鋪陳",
     promptRule:
-      "語氣簡潔俐落、開門見山，優先列出時間、地點、影響範圍與應對建議，減少鋪陳與贅字。",
+      "篇幅精簡俐落（約 2–3 行、80–180 字內），開門見山直擊核心結論與最關鍵的價格／時間／地點，刪除鋪陳與多餘形容詞。",
   },
   {
-    id: "energetic",
-    label: "優惠活潑",
-    description: "節奏明快、突出價格折扣與期限，適合超市傳單與購物優惠",
+    id: "standard",
+    label: "標準",
+    description: "平衡重點摘要與關鍵數據，適合大多數資訊帖文",
     promptRule:
-      "語氣明快有吸引力、真誠不浮誇，開頭突出商店名稱、核心折扣與優惠期限，方便讀者一眼掌握重點。",
+      "篇幅適中，清楚交代重點並保留原文核心數據（價格、日期、地點、品牌／單位），結構清晰易讀。",
+  },
+  {
+    id: "detailed",
+    label: "詳盡數據",
+    description: "完整提取原文價格對比、日期時段、地點與方式等具體細節",
+    promptRule:
+      "請充分善用字數上限，盡可能完整保留並條理呈現原文中的所有關鍵數據與實用細節——包括具體金額、原價／平時價格對比、折扣幅度、適用日期與時段、城市／地點、航空公司／品牌名稱、訂購或參加方式與注意事項，切勿用籠統說法略過具體數字。",
+  },
+];
+
+export const GEMINI_QUICK_REFINE_CHIPS: ReadonlyArray<{ label: string; instruction: string }> = [
+  {
+    label: "補原文數據",
+    instruction:
+      "請從原文補充更多具體數據與細節（例如確切價格、原價對比、適用日期、地點、航空／品牌或訂購方式），不要只寫籠統摘要。",
+  },
+  {
+    label: "改列點",
+    instruction: "請改用清晰的重點條列格式整理內容，讓讀者一眼看懂重點與數據。",
+  },
+  {
+    label: "更精簡",
+    instruction: "請精簡壓縮至 2–3 行重點快報，只保留最核心事實與關鍵數字。",
+  },
+  {
+    label: "吸睛開頭",
+    instruction: "請重寫第一句開頭，讓開場更有吸引力與資訊亮點，同時保留核心事實與數據。",
   },
 ];
 
@@ -288,6 +327,7 @@ export interface PostComposeDraft {
   feed_title: string | null;
   channel_id: string | null;
   tone: PostTone;
+  detail_level?: PostDetailLevel;
   emoji_level?: EmojiLevel;
   content: string;
   media_type: "TEXT" | "IMAGE";
@@ -296,6 +336,7 @@ export interface PostComposeDraft {
   source_url: string | null;
   include_source_url: boolean;
   pastPostsUsed?: number;
+  articleEnriched?: boolean;
 }
 
 /** Optional extra discount options for Amazon deal post generation */

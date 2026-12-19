@@ -13,6 +13,7 @@ import {
   type FrequencyMinutes,
   type Post,
   type PostComposeDraft,
+  type PostDetailLevel,
   type PostTone,
   type SourceConfig,
   type SystemLog,
@@ -673,7 +674,7 @@ app.put("/api/settings", async (c) => {
   }
   if (
     typeof body.geminiDefaultTone === "string" &&
-    ["casual", "serious", "concise", "energetic"].includes(body.geminiDefaultTone)
+    ["casual", "serious"].includes(body.geminiDefaultTone)
   ) {
     updates.push(["gemini_default_tone", body.geminiDefaultTone]);
   }
@@ -953,15 +954,33 @@ async function cleanupManagedReferenceImages(env: WorkerEnv, keys: string[]): Pr
   return deleted;
 }
 
+function shouldAutoFetchFullArticle(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed || !isSafePublicPreviewUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    // Skip synthetic multi-item fragment URLs (TransLink alerts/banners, T&T eFlyers) & Flipp flyers
+    if (/^#(?:alert|banner|eflyer)-/i.test(parsed.hash)) return false;
+    if (host.includes("flipp.com") || host.includes("tntsupermarket.com")) return false;
+    if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // One-click Gemini Post Generation (returns transient compose draft without polluting posts DB)
 app.post("/api/feed/:id/generate", async (c) => {
   const id = c.req.param("id");
   const body = (await c.req.json().catch(() => ({}))) as {
     channelId?: string | null;
     tone?: PostTone;
+    detailLevel?: PostDetailLevel;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
+    currentContent?: string;
     referenceImageKeys?: string[];
   };
 
@@ -1021,6 +1040,7 @@ app.post("/api/feed/:id/generate", async (c) => {
 
     let parsedMeta: Record<string, unknown> = {};
     let officialWebsite: string | null = null;
+    let cachedArticleText = "";
     try {
       parsedMeta = JSON.parse(item.metadata_json || "{}") as Record<string, unknown>;
       if (
@@ -1032,6 +1052,9 @@ app.post("/api/feed/:id/generate", async (c) => {
       ) {
         officialWebsite = parsedMeta.officialWebsite.trim();
       }
+      if (typeof parsedMeta.articleText === "string" && parsedMeta.articleText.trim().length >= 120) {
+        cachedArticleText = parsedMeta.articleText.trim();
+      }
     } catch {
       parsedMeta = {};
     }
@@ -1040,30 +1063,73 @@ app.post("/api/feed/:id/generate", async (c) => {
       !officialWebsite &&
       /^https?:\/\/(?:www\.)?destinationvancouver\.com\/events\/listings\//i.test(item.url);
 
-    const [generated, dvLookup] = await Promise.all([
-      generateThreadsPostWithGemini(c.env.DB, c.env, {
-        item,
-        channel,
-        tone: body.tone,
-        emojiLevel: body.emojiLevel,
-        includeSourceUrl,
-        customInstruction: body.customInstruction,
-        referenceImages: refBundle.images,
-        preloadedSettings,
-      }),
+    // Auto-fetch full original webpage text once (cached into metadata_json) so Gemini has real
+    // prices, dates, airlines, venues, and details instead of a 1-sentence RSS teaser.
+    const needsArticleFetch =
+      !cachedArticleText &&
+      item.summary.trim().length < 1800 &&
+      shouldAutoFetchFullArticle(item.url);
+
+    const [fetchedPage, dvLookup] = await Promise.all([
+      needsArticleFetch
+        ? fetchPageContentForGemini(item.url, 6_500).catch(() => null)
+        : Promise.resolve(null),
       needsDvLookup
         ? fetchDestinationVancouverOfficialWebsite(item.url)
         : Promise.resolve({ officialWebsite: null, bookingLink: null }),
     ]);
 
+    let articleText = cachedArticleText;
+    let newlyFetchedArticle = false;
+    if (!articleText && fetchedPage?.bodyText && fetchedPage.bodyText.trim().length >= 100) {
+      articleText = fetchedPage.bodyText.trim().slice(0, 4500);
+      newlyFetchedArticle = true;
+    }
+
+    const articleEnriched = Boolean(articleText);
+    const mergedSummary = (() => {
+      if (!articleText) return item.summary;
+      const baseSummary = item.summary.trim();
+      // Preserve structured event header lines (活動日期 / 地點) ahead of full webpage body
+      if (baseSummary && /^(?:活動日期|地點|商店名稱|優惠期)：/m.test(baseSummary)) {
+        const headerLines = baseSummary
+          .split(/\r?\n/)
+          .filter((l) => /^(?:活動日期|地點|商店名稱|優惠期|影響方向|狀態)：/.test(l.trim()))
+          .join("\n");
+        if (headerLines) {
+          return `${headerLines}\n\n${articleText}`.slice(0, 4800);
+        }
+      }
+      return articleText;
+    })();
+
+    const enrichedItem: FeedItem = articleEnriched ? { ...item, summary: mergedSummary } : item;
+
+    const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
+      item: enrichedItem,
+      channel,
+      tone: body.tone,
+      detailLevel: body.detailLevel,
+      emojiLevel: body.emojiLevel,
+      includeSourceUrl,
+      customInstruction: body.customInstruction,
+      currentContent: body.currentContent,
+      articleEnriched,
+      referenceImages: refBundle.images,
+      preloadedSettings,
+    });
+
     // Run temporary R2 reference cleanup + feed item metadata/channel updates in parallel
     const postUpdateStmts: D1PreparedStatement[] = [];
-    if (dvLookup.officialWebsite) {
-      officialWebsite = dvLookup.officialWebsite;
+    if (dvLookup.officialWebsite || newlyFetchedArticle) {
+      if (dvLookup.officialWebsite) {
+        officialWebsite = dvLookup.officialWebsite;
+      }
       const updatedMeta = {
         ...parsedMeta,
-        officialWebsite: dvLookup.officialWebsite,
+        ...(dvLookup.officialWebsite ? { officialWebsite: dvLookup.officialWebsite } : {}),
         ...(dvLookup.bookingLink ? { bookingLink: dvLookup.bookingLink } : {}),
+        ...(newlyFetchedArticle ? { articleText } : {}),
       };
       postUpdateStmts.push(
         c.env.DB.prepare(`UPDATE feed_items SET metadata_json = ? WHERE id = ?`).bind(
@@ -1091,6 +1157,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       feed_title: item.title,
       channel_id: channel?.id ?? null,
       tone: generated.tone,
+      detail_level: generated.detailLevel,
       emoji_level: generated.emojiLevel,
       content: generated.content,
       media_type: "TEXT",
@@ -1099,6 +1166,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       source_url: item.affiliate_url || officialWebsite || item.url,
       include_source_url: includeSourceUrl,
       pastPostsUsed: generated.pastPostsUsed,
+      articleEnriched,
     };
 
     return c.json({
@@ -1106,6 +1174,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       draft,
       model: generated.model,
       pastPostsUsed: generated.pastPostsUsed,
+      articleEnriched,
       cleanedReferenceImages,
     });
   } catch (err) {
@@ -1436,9 +1505,11 @@ app.post("/api/posts/generate-from-url", async (c) => {
     sourceText?: string;
     channelId?: string | null;
     tone?: PostTone;
+    detailLevel?: PostDetailLevel;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
+    currentContent?: string;
     referenceImageKeys?: string[];
   };
 
@@ -1576,9 +1647,12 @@ app.post("/api/posts/generate-from-url", async (c) => {
       item: syntheticItem,
       channel,
       tone: body.tone,
+      detailLevel: body.detailLevel,
       emojiLevel: body.emojiLevel,
       includeSourceUrl: body.includeSourceUrl ?? Boolean(rawUrl),
       customInstruction: body.customInstruction,
+      currentContent: body.currentContent,
+      articleEnriched: useUrl,
       referenceImages: refBundle.images,
       preloadedSettings,
     });
@@ -1591,6 +1665,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
       content: generated.content,
       model: generated.model,
       tone: generated.tone,
+      detailLevel: generated.detailLevel,
       emojiLevel: generated.emojiLevel,
       pastPostsUsed: generated.pastPostsUsed,
       cleanedReferenceImages,

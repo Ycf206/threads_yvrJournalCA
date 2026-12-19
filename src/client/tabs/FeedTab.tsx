@@ -107,7 +107,9 @@ export function FeedTab({
   // Filters & Pagination (fixed today-only)
   const [sourceId, setSourceId] = useState("");
   const [search, setSearch] = useState("");
-  const [selectedTone, setSelectedTone] = useState<PostTone>(defaultTone);
+  const [selectedTone, setSelectedTone] = useState<PostTone>(
+    defaultTone === "serious" ? "serious" : "casual"
+  );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -135,7 +137,7 @@ export function FeedTab({
   }, [initialFeed, onInitialFeedConsumed]);
 
   useEffect(() => {
-    setSelectedTone(defaultTone);
+    setSelectedTone(defaultTone === "serious" ? "serious" : "casual");
   }, [defaultTone]);
 
   const loadFeed = useCallback(
@@ -332,10 +334,13 @@ export function FeedTab({
         tone: selectedTone,
         includeSourceUrl: Boolean(item.affiliate_url),
       });
+      const metaBits: string[] = [];
+      if (res.articleEnriched) metaBits.push("已讀取原文");
+      if (res.pastPostsUsed > 0) metaBits.push(`參考 ${res.pastPostsUsed} 篇過往帖文`);
       notify(
         "success",
-        res.pastPostsUsed > 0
-          ? `已由 Gemini 生成帖文（參考 ${res.pastPostsUsed} 篇過往帖文）`
+        metaBits.length > 0
+          ? `已由 Gemini 生成帖文（${metaBits.join(" · ")}）`
           : "已由 Gemini 生成帖文"
       );
       onOpenPostComposer(res.draft);

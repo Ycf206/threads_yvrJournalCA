@@ -1,11 +1,13 @@
 import {
   DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
+  POST_DETAIL_OPTIONS,
   POST_TONE_OPTIONS,
   type AmazonDealOptions,
   type Channel,
   type EmojiLevel,
   type FeedItem,
+  type PostDetailLevel,
   type PostTone,
   type ThinkingLevel,
 } from "../../shared/types";
@@ -25,6 +27,7 @@ export interface GeneratedPostResult {
   model: string;
   thinkingLevel: ThinkingLevel;
   tone: PostTone;
+  detailLevel: PostDetailLevel;
   emojiLevel: EmojiLevel;
   pastPostsUsed: number;
 }
@@ -82,24 +85,45 @@ export function buildFinalThreadsContent(params: {
 
 export function buildGeminiSystemInstruction(params: {
   tone: PostTone;
+  detailLevel?: PostDetailLevel;
   emojiLevel: EmojiLevel;
   maxBodyLength: number;
   channel: Channel | null;
   pastPosts: string[];
   writingRules?: string[];
+  hasCustomInstruction?: boolean;
+  hasCurrentDraft?: boolean;
 }): string {
   const toneMeta =
     POST_TONE_OPTIONS.find((t) => t.id === params.tone) ?? POST_TONE_OPTIONS[0];
+  const detailMeta =
+    POST_DETAIL_OPTIONS.find((d) => d.id === (params.detailLevel ?? "standard")) ??
+    POST_DETAIL_OPTIONS[1];
 
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者。",
   ];
 
-  // Put authentic past-post style & formatting imitation FIRST so Gemini strictly follows the user's real layout!
+  if (params.hasCustomInstruction) {
+    lines.push(
+      "【最高優先規則 — 嚴格執行本次額外／修改指令】",
+      params.hasCurrentDraft
+        ? "使用者提供了【目前編輯中的上一版草稿】與【本次最高優先修改／額外指令】。請直接以原文完整內容為事實依據，針對上一版草稿執行使用者的每一項修改或補充要求（例如補充機票價格、原價對比、日期、改條列或縮短篇幅）。當本次指令與過往範例的字數或排版習慣衝突時，一律以本次指令為最高優先，切勿交出與上一版雷同的結果。"
+        : "使用者提供了【本次最高優先修改／額外指令】。當本次指令與過往範例的字數或排版習慣衝突時，一律以本次指令為最高優先，務必完整落實。",
+      ""
+    );
+  }
+
+  lines.push(
+    "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如確切價格、原價對比、折扣幅度、日期時段、城市地點、航空／品牌名稱與訂購方式）；嚴禁憑空捏造原文未提及的數字或細節，亦勿在原文已有具體數據時僅用空泛字眼帶過。",
+    ""
+  );
+
+  // Authentic past-post style imitation (expressly subordinate to explicit detailLevel / customInstruction)
   if (params.pastPosts.length > 0) {
     lines.push(
-      "【首要任務 — 高度還原帳號原有風格與排版格式】",
-      `以下提供本帳號過往實際發佈的 ${params.pastPosts.length} 篇 Threads 帖文。請仔細學習並嚴格模仿這些過往帖文的「排版結構、空行換行方式、開頭標題風格、列點符號、標點習慣、字數篇幅與收尾方式」，讓新生成的帖文看起來完全像是同一位作者在同一個帳號所寫（請勿擅自套用與範例風格不符的制式範本或硬塞無關的結尾提問）。`,
+      "【帳號語感與排版風格參考】",
+      `以下提供本帳號過往實際發佈的 ${params.pastPosts.length} 篇 Threads 帖文。請學習這些範例的用詞口吻、空行節奏、標點習慣與自然收尾方式，讓帖文像同一位作者所寫（勿套用制式範本或硬塞無關的結尾提問）；若本次「內容詳盡度」或「本次最高優先指令」要求補充更多數據或調整格式，請優先滿足本次要求，不受範例短篇幅限制。`,
       ""
     );
     params.pastPosts.forEach((sample, idx) => {
@@ -109,7 +133,8 @@ export function buildGeminiSystemInstruction(params: {
   }
 
   lines.push(
-    `【本次語氣調整（${toneMeta.label}）】：在維持本帳號原有排版格式的前提下，語氣偏向「${toneMeta.label}」——${toneMeta.promptRule}`,
+    `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
+    `【本次內容詳盡度（${detailMeta.label}）】：${detailMeta.promptRule}`,
     params.channel
       ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
       : "請勿於開頭自行加入【XX台】前綴。",
@@ -131,6 +156,43 @@ export function buildGeminiSystemInstruction(params: {
   );
 
   return lines.join("\n");
+}
+
+/**
+ * Builds the structured user prompt for Threads post generation, combining full article content,
+ * optional current draft (for targeted rewrites), reference image hints, and high-priority instructions.
+ */
+export function buildThreadsUserPrompt(params: {
+  item: Pick<FeedItem, "source_name" | "title" | "price_text" | "summary" | "published_at">;
+  referenceImageCount?: number;
+  currentContent?: string;
+  customInstruction?: string;
+  articleEnriched?: boolean;
+}): string {
+  const cleanCurrent = params.currentContent?.trim() ?? "";
+  const cleanInstruction = params.customInstruction?.trim() ?? "";
+  const refCount = params.referenceImageCount ?? 0;
+
+  const parts = [
+    `【資料來源】：${params.item.source_name ?? "新聞/優惠來源"}`,
+    params.item.title ? `【標題】：${params.item.title}` : "",
+    params.item.price_text ? `【價格與優惠期】：${params.item.price_text}` : "",
+    params.item.summary
+      ? `${params.articleEnriched ? "【原文完整內容與重點資訊】" : "【摘要與資訊內容】"}：\n${params.item.summary}`
+      : "",
+    params.item.published_at ? `【發佈時間】：${params.item.published_at}` : "",
+    refCount > 0
+      ? `【附帶參考圖片（共 ${refCount} 張）】：請仔細閱讀附圖中的文字、日期、地點、價格、優惠內容或重點細節，並結合上述資訊撰寫準確流暢的 Threads 帖文。`
+      : "",
+    cleanCurrent
+      ? `【目前編輯中的上一版草稿（供修改參考，請依下方指令明確改寫或補充內容，切勿直接原封不動照抄）】：\n${cleanCurrent}`
+      : "",
+    cleanInstruction
+      ? `【本次最高優先修改／額外指令（務必嚴格逐項落實）】：\n${cleanInstruction}`
+      : "",
+  ].filter(Boolean);
+
+  return parts.join("\n\n");
 }
 
 /**
@@ -286,9 +348,12 @@ export async function generateThreadsPostWithGemini(
     item: FeedItem;
     channel: Channel | null;
     tone?: PostTone;
+    detailLevel?: PostDetailLevel;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
+    currentContent?: string;
+    articleEnriched?: boolean;
     referenceImages?: GeminiReferenceImage[];
     preloadedSettings?: SettingsMap;
   }
@@ -300,7 +365,12 @@ export async function generateThreadsPostWithGemini(
   const settings = params.preloadedSettings ?? (await getAllSettings(db, env));
   const model = settings.gemini_model || "gemini-4-hydrogen";
   const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
-  const tone: PostTone = params.tone || settings.gemini_default_tone || "casual";
+  const rawTone = params.tone || settings.gemini_default_tone || "casual";
+  const tone: PostTone = rawTone === "serious" ? "serious" : "casual";
+  const detailLevel: PostDetailLevel =
+    params.detailLevel === "concise" || params.detailLevel === "detailed"
+      ? params.detailLevel
+      : "standard";
   const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const linkToUse = params.item.affiliate_url || params.item.url;
@@ -318,33 +388,33 @@ export async function generateThreadsPostWithGemini(
     ? await loadPastThreadsSamples(db, params.channel, settings.gemini_past_posts_limit)
     : [];
 
+  const cleanCustomInstruction = params.customInstruction?.trim() ?? "";
+  const cleanCurrentContent = params.currentContent?.trim() ?? "";
+
   const systemInstruction = buildGeminiSystemInstruction({
     tone,
+    detailLevel,
     emojiLevel,
     maxBodyLength,
     channel: params.channel,
     pastPosts,
     writingRules: settings.gemini_writing_rules,
+    hasCustomInstruction: Boolean(cleanCustomInstruction),
+    hasCurrentDraft: Boolean(cleanCurrentContent),
   });
 
   const refImages = (params.referenceImages ?? []).slice(0, 4);
-  const userPromptParts = [
-    `【資料來源】：${params.item.source_name ?? "新聞/優惠來源"}`,
-    params.item.title ? `【標題】：${params.item.title}` : "",
-    params.item.price_text ? `【價格與優惠期】：${params.item.price_text}` : "",
-    params.item.summary ? `【摘要內容】：\n${params.item.summary}` : "",
-    params.item.published_at ? `【發佈時間】：${params.item.published_at}` : "",
-    refImages.length > 0
-      ? `【附帶參考圖片（共 ${refImages.length} 張）】：請仔細閱讀附圖中的文字、日期、地點、價格、優惠內容或重點細節，並結合上述資訊撰寫準確流暢的 Threads 帖文。`
-      : "",
-    params.customInstruction?.trim()
-      ? `【本次額外指示】：${params.customInstruction.trim()}`
-      : "",
-  ].filter(Boolean);
+  const userPromptText = buildThreadsUserPrompt({
+    item: params.item,
+    referenceImageCount: refImages.length,
+    currentContent: cleanCurrentContent || undefined,
+    customInstruction: cleanCustomInstruction || undefined,
+    articleEnriched: params.articleEnriched,
+  });
 
   const userParts: Array<
     { text: string } | { inlineData: { mimeType: string; data: string } }
-  > = [{ text: userPromptParts.join("\n") }];
+  > = [{ text: userPromptText }];
   for (const img of refImages) {
     userParts.push({
       inlineData: {
@@ -373,7 +443,7 @@ export async function generateThreadsPostWithGemini(
         },
       ],
       generationConfig: {
-        temperature: tone === "serious" || tone === "concise" ? 0.5 : 0.7,
+        temperature: cleanCustomInstruction ? 0.75 : tone === "serious" ? 0.5 : 0.7,
         maxOutputTokens: 2048,
         thinkingConfig: {
           thinkingLevel: thinkingLevel.toUpperCase(),
@@ -421,13 +491,17 @@ export async function generateThreadsPostWithGemini(
     db,
     "success",
     "gemini",
-    `已使用 ${model} (${tone}) 生成帖文（打包參考 ${pastPosts.length} 篇過往帖文${
+    `已使用 ${model} (${tone}/${detailLevel}) 生成帖文（${params.articleEnriched ? "含原文全文 · " : ""}打包參考 ${pastPosts.length} 篇過往帖文${
       refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
     }）`,
     {
       itemId: params.item.id,
       channel: params.channel?.name ?? null,
       tone,
+      detailLevel,
+      articleEnriched: Boolean(params.articleEnriched),
+      hasCurrentDraft: Boolean(cleanCurrentContent),
+      hasCustomInstruction: Boolean(cleanCustomInstruction),
       pastPostsUsed: pastPosts.length,
       referenceImagesCount: refImages.length,
       samplePreviews: pastPosts.slice(0, 3).map((s) => s.slice(0, 40)),
@@ -442,6 +516,7 @@ export async function generateThreadsPostWithGemini(
     model,
     thinkingLevel,
     tone,
+    detailLevel,
     emojiLevel,
     pastPostsUsed: pastPosts.length,
   };
@@ -688,7 +763,8 @@ export async function generateAmazonPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    tone: "energetic",
+    tone: "casual",
+    detailLevel: "standard",
     emojiLevel,
     pastPostsUsed: 0,
   };

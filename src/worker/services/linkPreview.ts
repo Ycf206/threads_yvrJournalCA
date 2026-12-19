@@ -5,7 +5,7 @@ const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 const MAX_PREVIEW_HTML_BYTES = 96 * 1024; // 96 KB is plenty for <head> Open Graph tags
-const MAX_ARTICLE_HTML_BYTES = 256 * 1024; // 256 KB keeps Worker CPU well within Free Tier limits
+const MAX_ARTICLE_HTML_BYTES = 512 * 1024; // 512 KB catches heavy WordPress/news articles (e.g. 604 Now) cleanly
 
 export interface ExtractedPageContent {
   url: string;
@@ -344,13 +344,16 @@ export function extractPageContentFromHtml(html: string, finalUrl: string): Extr
 
   const paragraphs: string[] = [];
   const seenParagraphs = new Set<string>();
-  const blockRe = /<(?:p|h1|h2|h3|li)\b[^>]*>([\s\S]*?)<\/(?:p|h1|h2|h3|li)>/gi;
+  const noiseLineRe =
+    /^(?:related:|you might also like|read more:|photo:|image:|credit:|advertisement|sign up for|subscribe to|follow us on|the post .+ appeared first on )/i;
+  const blockRe = /<(?:p|h1|h2|h3|li|tr)\b[^>]*>([\s\S]*?)<\/(?:p|h1|h2|h3|li|tr)>/gi;
   let bMatch: RegExpExecArray | null;
   let totalChars = 0;
 
-  while ((bMatch = blockRe.exec(strippedHtml)) !== null && totalChars < 3200) {
+  while ((bMatch = blockRe.exec(strippedHtml)) !== null && totalChars < 4200) {
     const cleaned = cleanTextFragment(bMatch[1]);
     if (cleaned.length < 18) continue;
+    if (noiseLineRe.test(cleaned)) continue;
     if (seenParagraphs.has(cleaned)) continue;
     seenParagraphs.add(cleaned);
     paragraphs.push(cleaned);
@@ -377,18 +380,20 @@ export function extractPageContentFromHtml(html: string, finalUrl: string): Extr
   if (jsonLd.location) bodyParts.push(`地點：${jsonLd.location}`);
   if (jsonLd.price) bodyParts.push(`價格：${jsonLd.price}`);
   if (description) bodyParts.push(description);
-  if (jsonLd.articleBody) {
+  if (jsonLd.articleBody && jsonLd.articleBody.length >= 260) {
     bodyParts.push(jsonLd.articleBody);
   } else if (paragraphs.length > 0) {
     bodyParts.push(paragraphs.join("\n"));
+  } else if (jsonLd.articleBody) {
+    bodyParts.push(jsonLd.articleBody);
   } else {
-    const fallbackText = cleanTextFragment(strippedHtml).slice(0, 2000);
+    const fallbackText = cleanTextFragment(strippedHtml).slice(0, 2600);
     if (fallbackText.length >= 40) {
       bodyParts.push(fallbackText);
     }
   }
 
-  const bodyText = bodyParts.join("\n\n").slice(0, 3500).trim();
+  const bodyText = bodyParts.join("\n\n").slice(0, 4500).trim();
   const publishedAt =
     getMetaTagContent(html, [
       "article:published_time",
@@ -462,7 +467,10 @@ async function fetchSafePublicUrl(
   throw new Error("網頁轉址次數過多，無法讀取內容");
 }
 
-export async function fetchPageContentForGemini(rawUrl: string): Promise<ExtractedPageContent> {
+export async function fetchPageContentForGemini(
+  rawUrl: string,
+  timeoutMs = 12_000
+): Promise<ExtractedPageContent> {
   if (!isSafePublicPreviewUrl(rawUrl)) {
     throw new Error("請輸入有效的公開網頁連結（https://...）");
   }
@@ -474,7 +482,7 @@ export async function fetchPageContentForGemini(rawUrl: string): Promise<Extract
       Accept: "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
       "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
     },
-    12_000
+    timeoutMs
   );
 
   if (resp.status === 401 || resp.status === 403 || resp.status === 429) {

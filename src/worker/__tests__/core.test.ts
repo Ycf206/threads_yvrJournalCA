@@ -42,6 +42,7 @@ import {
   buildAmazonUserPrompt,
   buildFinalThreadsContent,
   buildGeminiSystemInstruction,
+  buildThreadsUserPrompt,
   extractGeminiPostText,
   resolveValidThinkingLevel,
   selectPastThreadsSamples,
@@ -69,6 +70,9 @@ import {
 } from "../services/threads";
 import {
   EMOJI_LEVEL_OPTIONS,
+  GEMINI_QUICK_REFINE_CHIPS,
+  POST_DETAIL_OPTIONS,
+  POST_TONE_OPTIONS,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
 } from "../../shared/types";
@@ -532,7 +536,8 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
       pastPosts: ["省政府今日公布最新交通撥款方案。"],
       writingRules: ["必須使用流暢自然的繁體中文書面語撰寫", "金額統一以加幣標示"],
     });
-    expect(prompt).toContain("首要任務");
+    expect(prompt).toContain("事實與數據準確性");
+    expect(prompt).toContain("帳號語感與排版風格參考");
     expect(prompt).toContain("繁體中文書面語");
     expect(prompt).toContain("金額統一以加幣標示");
     expect(prompt).toContain("嚴肅專業");
@@ -1143,5 +1148,60 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(uncheckedPrompt).not.toContain("IGNORED");
     expect(uncheckedPrompt).not.toContain("$30");
     expect(uncheckedPrompt).not.toContain("額外優惠選項");
+  });
+
+  it("restricts tones to casual/serious, supports detail levels, draft-aware refinement, and richer article extraction", () => {
+    expect(POST_TONE_OPTIONS.map((t) => t.id)).toEqual(["casual", "serious"]);
+    expect(POST_DETAIL_OPTIONS.map((d) => d.id)).toEqual(["concise", "standard", "detailed"]);
+    expect(GEMINI_QUICK_REFINE_CHIPS.length).toBeGreaterThanOrEqual(4);
+
+    // Legacy tones in D1 safely normalize to casual
+    expect(parseSettingsRows([{ key: "gemini_default_tone", value: "energetic" }], {}).gemini_default_tone).toBe("casual");
+    expect(parseSettingsRows([{ key: "gemini_default_tone", value: "concise" }], {}).gemini_default_tone).toBe("casual");
+    expect(parseSettingsRows([{ key: "gemini_default_tone", value: "serious" }], {}).gemini_default_tone).toBe("serious");
+
+    const sysPrompt = buildGeminiSystemInstruction({
+      tone: "casual",
+      detailLevel: "detailed",
+      emojiLevel: "light",
+      maxBodyLength: 420,
+      channel: null,
+      pastPosts: ["溫哥華這週週末有個不錯的小活動。"],
+      hasCustomInstruction: true,
+      hasCurrentDraft: true,
+    });
+    expect(sysPrompt).toContain("最高優先規則");
+    expect(sysPrompt).toContain("詳盡數據");
+    expect(sysPrompt).toContain("目前編輯中的上一版草稿");
+
+    const userPrompt = buildThreadsUserPrompt({
+      item: {
+        source_name: "604 Now",
+        title: "Save Almost $1,200 On Roundtrip Flights From Vancouver To Italy",
+        price_text: null,
+        summary: "Tickets for this flight deal go for $934 to Naples on British Airways ($944 direct), vs $1,700 to $5,400 usual.",
+        published_at: "2026-12-18T17:08:10.000Z",
+      },
+      currentContent: "溫哥華飛義大利機票特價省將近 $1,200！",
+      customInstruction: "請加入機票價格數據與航空公司",
+      articleEnriched: true,
+    });
+    expect(userPrompt).toContain("【原文完整內容與重點資訊】");
+    expect(userPrompt).toContain("$934");
+    expect(userPrompt).toContain("【目前編輯中的上一版草稿");
+    expect(userPrompt).toContain("【本次最高優先修改／額外指令");
+
+    // extractPageContentFromHtml filters RELATED/Photo noise while preserving pricing data
+    const sampleHtml = `<html><head><title>Flight Deal</title></head><body><article>
+      <p>RELATED: New Flight Deal Saves You $1,200 On Roundtrip Tickets To Bali</p>
+      <p>Photo: ronnybas / Getty Images</p>
+      <p>Tickets for this flight deal go for $934 to Naples in late-March to early-April 2027.</p>
+      <p>You can also book directly through British Airways for $944 instead of $1,700 to $5,400.</p>
+    </article></body></html>`;
+    const extracted = extractPageContentFromHtml(sampleHtml, "https://604now.com/flight-deal-vancouver-italy/");
+    expect(extracted.bodyText).toContain("$934");
+    expect(extracted.bodyText).toContain("British Airways");
+    expect(extracted.bodyText).not.toContain("RELATED:");
+    expect(extracted.bodyText).not.toContain("Getty Images");
   });
 });

@@ -437,9 +437,19 @@ export function parseRssOrAtomXml(
     const url = resolveUrl(stripHtmlTags(rawLink), baseUrl);
     if (!url) continue;
 
-    const rawSummary =
-      extractTagContent(block, ["description", "summary", "content:encoded", "content"]) || "";
-    const summary = stripHtmlTags(rawSummary).slice(0, 600);
+    const rawDesc = extractTagContent(block, ["description", "summary"]) || "";
+    const rawEncoded = extractTagContent(block, ["content:encoded", "content"]) || "";
+    const cleanRssBody = (raw: string) =>
+      stripHtmlTags(raw)
+        .replace(/The post .+? appeared first on .+$/i, "")
+        .replace(/\s*\[\.\.\.\]\s*$/i, "…")
+        .trim();
+    const cleanedDesc = cleanRssBody(rawDesc);
+    const cleanedEncoded = cleanRssBody(rawEncoded);
+    const rawSummary = rawEncoded || rawDesc;
+    const summary = (
+      cleanedEncoded.length > cleanedDesc.length + 40 ? cleanedEncoded : cleanedDesc || cleanedEncoded
+    ).slice(0, 1200);
     const guid = stripHtmlTags(extractTagContent(block, ["guid", "id"])) || null;
     const author =
       stripHtmlTags(extractTagContent(block, ["dc:creator", "author", "creator"])) || null;

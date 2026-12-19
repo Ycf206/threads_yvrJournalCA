@@ -24,12 +24,15 @@ import {
 import {
   DEFAULT_TOPIC_TAG,
   EMOJI_LEVEL_OPTIONS,
+  GEMINI_QUICK_REFINE_CHIPS,
+  POST_DETAIL_OPTIONS,
   POST_TONE_OPTIONS,
   PRESET_TOPIC_TAGS,
   type Channel,
   type EmojiLevel,
   type LinkPreviewData,
   type PostComposeDraft,
+  type PostDetailLevel,
   type PostTone,
 } from "../../shared/types";
 import { api } from "../api";
@@ -65,7 +68,12 @@ export function PostEditorModal({
 }: PostEditorModalProps) {
   const [content, setContent] = useState(draft?.content ?? "");
   const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
-  const [tone, setTone] = useState<PostTone>(draft?.tone ?? defaultTone);
+  const [tone, setTone] = useState<PostTone>(
+    (draft?.tone ?? defaultTone) === "serious" ? "serious" : "casual"
+  );
+  const [detailLevel, setDetailLevel] = useState<PostDetailLevel>(
+    draft?.detail_level ?? "standard"
+  );
   const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
     (draft?.emoji_level ?? defaultEmoji) === "none" ? "none" : "light"
   );
@@ -91,6 +99,7 @@ export function PostEditorModal({
   const [uploadingRefCount, setUploadingRefCount] = useState(0);
   const [dragActive, setDragActive] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [activeQuickChip, setActiveQuickChip] = useState<string | null>(null);
   const [generateFromUrlMode, setGenerateFromUrlMode] = useState(true);
   const [manualSourceText, setManualSourceText] = useState("");
   const [fetchedPageTitle, setFetchedPageTitle] = useState<string | null>(null);
@@ -512,11 +521,12 @@ export function PostEditorModal({
     setGenerateFromUrlMode(nextUseUrl);
   }
 
-  async function handleGenerateManual() {
+  async function handleGenerateManual(overrideInstruction?: string, chipLabel?: string) {
     const useUrl = generateFromUrlMode;
     const targetUrl = sourceUrl.trim();
     const trimmedManual = manualSourceText.trim();
-    const trimmedCustom = customInstruction.trim();
+    const trimmedCustom = (overrideInstruction ?? customInstruction).trim();
+    const currentDraft = content.trim();
     const refKeys = geminiRefImages
       .map((img) => img.r2Key)
       .filter((k): k is string => Boolean(k));
@@ -532,6 +542,7 @@ export function PostEditorModal({
     }
 
     setRegenerating(true);
+    setActiveQuickChip(chipLabel ?? null);
     try {
       const res = await api.generatePostFromUrl({
         url: targetUrl || undefined,
@@ -539,9 +550,11 @@ export function PostEditorModal({
         sourceText: useUrl ? undefined : trimmedManual || undefined,
         channelId: channelId || null,
         tone,
+        detailLevel,
         emojiLevel,
         includeSourceUrl: includeSourceUrl && Boolean(targetUrl),
         customInstruction: trimmedCustom || undefined,
+        currentContent: currentDraft || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
       setContent(res.content);
@@ -555,9 +568,11 @@ export function PostEditorModal({
           : "";
       notify(
         "success",
-        useUrl
-          ? `已讀取連結並以 ${res.model} 生成帖文${refSuffix}`
-          : `已以 ${res.model} 生成帖文${refSuffix}`
+        chipLabel
+          ? `已依「${chipLabel}」重新生成${refSuffix}`
+          : useUrl
+            ? `已讀取連結並以 ${res.model} 生成帖文${refSuffix}`
+            : `已以 ${res.model} 生成帖文${refSuffix}`
       );
     } catch (err) {
       const errMsg =
@@ -580,25 +595,31 @@ export function PostEditorModal({
       }
     } finally {
       setRegenerating(false);
+      setActiveQuickChip(null);
     }
   }
 
-  async function handleRegenerate() {
+  async function handleRegenerate(overrideInstruction?: string, chipLabel?: string) {
     if (!draft?.feed_item_id) {
-      await handleGenerateManual();
+      await handleGenerateManual(overrideInstruction, chipLabel);
       return;
     }
     const refKeys = geminiRefImages
       .map((img) => img.r2Key)
       .filter((k): k is string => Boolean(k));
+    const effectiveInstruction = (overrideInstruction ?? customInstruction).trim();
+    const currentDraft = content.trim();
     setRegenerating(true);
+    setActiveQuickChip(chipLabel ?? null);
     try {
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
         tone,
+        detailLevel,
         emojiLevel,
         includeSourceUrl,
-        customInstruction: customInstruction.trim() || undefined,
+        customInstruction: effectiveInstruction || undefined,
+        currentContent: currentDraft || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
       setContent(res.draft.content);
@@ -609,11 +630,17 @@ export function PostEditorModal({
         (res.cleanedReferenceImages ?? 0) > 0
           ? `（已清除 ${res.cleanedReferenceImages} 張 R2 參考圖）`
           : "";
-      notify("success", `已以 Gemini 重新生成${refSuffix}`);
+      notify(
+        "success",
+        chipLabel
+          ? `已依「${chipLabel}」重新生成${refSuffix}`
+          : `已以 Gemini 重新生成${refSuffix}`
+      );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
     } finally {
       setRegenerating(false);
+      setActiveQuickChip(null);
     }
   }
 
@@ -873,13 +900,13 @@ export function PostEditorModal({
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
                 <select
                   value={channelId}
                   onChange={(e) => setChannelId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 >
                   <option value="">不指定分台</option>
                   {channels.map((ch) => (
@@ -894,7 +921,7 @@ export function PostEditorModal({
                 <select
                   value={tone}
                   onChange={(e) => setTone(e.target.value as PostTone)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 >
                   {POST_TONE_OPTIONS.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -904,11 +931,25 @@ export function PostEditorModal({
                 </select>
               </div>
               <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">詳盡度</label>
+                <select
+                  value={detailLevel}
+                  onChange={(e) => setDetailLevel(e.target.value as PostDetailLevel)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                >
+                  {POST_DETAIL_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">Emoji</label>
                 <select
                   value={emojiLevel}
                   onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
                 >
                   {EMOJI_LEVEL_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -1102,6 +1143,35 @@ export function PostEditorModal({
                           <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                         )}
                       </button>
+                    </div>
+                  )}
+
+                  {/* Quick one-click refinement chips (immediately apply targeted edits with Gemini) */}
+                  {(!isManualTextMode || canRunGemini || Boolean(content.trim())) && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                      {GEMINI_QUICK_REFINE_CHIPS.map((chip) => {
+                        const chipEnabled = isManualTextMode
+                          ? canRunGemini || Boolean(content.trim())
+                          : canRunGemini;
+                        const isRunningChip = regenerating && activeQuickChip === chip.label;
+                        return (
+                          <button
+                            key={chip.label}
+                            type="button"
+                            disabled={regenerating || uploadingRefImage || !chipEnabled}
+                            onClick={() => void handleRegenerate(chip.instruction, chip.label)}
+                            title={chip.instruction}
+                            className="inline-flex items-center gap-1 rounded-full border border-indigo-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-indigo-800 transition hover:border-indigo-400 hover:bg-indigo-100/70 disabled:opacity-40"
+                          >
+                            {isRunningChip ? (
+                              <Loader2 className="h-3 w-3 animate-spin text-indigo-600" />
+                            ) : (
+                              <Sparkles className="h-2.5 w-2.5 text-indigo-500" />
+                            )}
+                            <span>{chip.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
 
