@@ -70,6 +70,7 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
 
   function applyPresetDays(days: number) {
     setActivePreset(days);
+    setHoveredIdx(null);
     setFromDate(getVancouverDateOffset(days - 1));
     setToDate(getVancouverDateOffset(0));
   }
@@ -102,7 +103,8 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
   }
 
   const acct = analytics?.account;
-  const snapshots = analytics?.snapshots ?? [];
+  const todayStr = getVancouverDateOffset(0);
+  const snapshots = (analytics?.snapshots ?? []).filter((s) => s.snapshot_date < todayStr);
   const byChannel = analytics?.byChannel ?? [];
   const maxChannelViews = Math.max(
     1,
@@ -118,12 +120,12 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
             <div className="rounded-xl bg-indigo-50 p-2 text-indigo-600 shrink-0">
               <BarChart3 className="h-4 w-4" />
             </div>
-            <div className="min-w-0">
+            <div className="flex flex-wrap items-baseline gap-2 min-w-0">
               <h2 className="text-sm sm:text-base font-semibold text-slate-900">
                 Threads 帳號數據分析
               </h2>
               {acct?.syncedAt && (
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-slate-400 whitespace-nowrap">
                   {analytics?.range.fromCache ? "快取於" : "更新於"}{" "}
                   {formatVancouverTime(acct.syncedAt)}
                 </span>
@@ -134,18 +136,23 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
           <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {/* Quick Range Presets */}
             <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
-              {[7, 14, 30].map((d) => (
+              {[
+                { days: 7, label: "7 天" },
+                { days: 14, label: "14 天" },
+                { days: 30, label: "30 天" },
+                { days: 365, label: "1 年" },
+              ].map((preset) => (
                 <button
-                  key={d}
+                  key={preset.days}
                   type="button"
-                  onClick={() => applyPresetDays(d)}
+                  onClick={() => applyPresetDays(preset.days)}
                   className={`rounded-lg px-2 py-1 font-medium transition ${
-                    activePreset === d
+                    activePreset === preset.days
                       ? "bg-slate-900 text-white"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
-                  {d} 天
+                  {preset.label}
                 </button>
               ))}
             </div>
@@ -455,11 +462,12 @@ function ViewsLineChart({
             </>
           )}
 
-          {/* Data points */}
+          {/* Data points (hide dense non-focused dots on >45d ranges so 1-year line stays crisp) */}
           {snapshots.map((s, idx) => {
             const cx = xAt(idx);
             const cy = yAt(s.views);
             const isFocus = idx === focusIdx;
+            if (!isFocus && snapshots.length > 45) return null;
             return (
               <circle
                 key={s.snapshot_date}
@@ -486,7 +494,7 @@ function ViewsLineChart({
                 fill="#94a3b8"
                 fontFamily="ui-monospace, monospace"
               >
-                {s.snapshot_date.slice(5)}
+                {snapshots.length > 90 ? s.snapshot_date.slice(2, 7) : s.snapshot_date.slice(5)}
               </text>
             );
           })}

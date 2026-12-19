@@ -74,6 +74,7 @@ import {
   isTransientThreadsError,
   parsePostInsightsMetrics,
   pruneInsightsCache,
+  splitInsightsDateChunks,
 } from "../services/threads";
 import {
   EMOJI_LEVEL_OPTIONS,
@@ -441,6 +442,18 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(bounds.safeTo).toBe("2026-12-13");
     expect(bounds.safeFrom).toBe("2026-09-15");
     expect(bounds.untilSec - bounds.sinceSec).toBeGreaterThanOrEqual(3600);
+
+    // 1-year range splits cleanly into sequential non-overlapping <=90-day chunks
+    const shortChunks = splitInsightsDateChunks("2026-11-20", "2026-12-19");
+    expect(shortChunks).toEqual([{ from: "2026-11-20", to: "2026-12-19" }]);
+
+    const yearChunks = splitInsightsDateChunks("2025-12-20", "2026-12-19");
+    expect(yearChunks).toHaveLength(5);
+    expect(yearChunks[0].from).toBe("2025-12-20");
+    expect(yearChunks[yearChunks.length - 1].to).toBe("2026-12-19");
+    for (let i = 1; i < yearChunks.length; i++) {
+      expect(yearChunks[i].from > yearChunks[i - 1].to).toBe(true);
+    }
 
     // Cache pruning keeps the most recently fetched ranges only
     const pruned = pruneInsightsCache(

@@ -23,6 +23,8 @@ const FIRST_PASS_POST_METRICS_LIMIT = 20; // Safe under 50-subrequest cap even w
 const BATCH_POST_METRICS_LIMIT = 25; // Dedicated per-post metrics batch cap (< 50 subrequests even on retries)
 const MAX_CACHED_RANGES = 8;
 const MAX_INSIGHTS_RANGE_DAYS = 90;
+const MAX_TOTAL_INSIGHTS_DAYS = 366;
+const THREADS_INSIGHTS_MIN_DATE = "2024-04-13";
 
 export interface CachedRangeInsights {
   fromDate: string;
@@ -82,6 +84,47 @@ export function buildSafeInsightsDateBounds(
   const sinceSec = Math.max(THREADS_INSIGHTS_MIN_SINCE, Math.floor(fromUtcMs / 1000));
   const untilSec = Math.min(nowSec, Math.max(sinceSec + 3600, Math.floor(toUtcEndMs / 1000)));
   return { safeFrom, safeTo, sinceSec, untilSec };
+}
+
+/**
+ * Splits a multi-month / 1-year date range into sequential non-overlapping <=90-day chunks
+ * so Meta Threads Insights API (which caps single calls at 90 days) can accurately return up to 1 year.
+ */
+export function splitInsightsDateChunks(
+  fromDate: string,
+  toDate: string,
+  maxTotalDays = MAX_TOTAL_INSIGHTS_DAYS,
+  maxChunkDays = MAX_INSIGHTS_RANGE_DAYS
+): Array<{ from: string; to: string }> {
+  const safeTo = toDate >= fromDate ? toDate : fromDate;
+  const rawFrom = fromDate <= toDate ? fromDate : toDate;
+
+  const [ty, tm, td] = safeTo.split("-").map(Number);
+  const earliestBySpan = new Date(Date.UTC(ty, tm - 1, td - (maxTotalDays - 1), 12, 0, 0))
+    .toISOString()
+    .slice(0, 10);
+
+  let cursor = rawFrom < earliestBySpan ? earliestBySpan : rawFrom;
+  if (cursor < THREADS_INSIGHTS_MIN_DATE) {
+    cursor = THREADS_INSIGHTS_MIN_DATE;
+  }
+  if (cursor > safeTo) {
+    return [{ from: safeTo, to: safeTo }];
+  }
+
+  const chunks: Array<{ from: string; to: string }> = [];
+  while (cursor <= safeTo) {
+    const [cy, cm, cd] = cursor.split("-").map(Number);
+    const chunkEnd = new Date(Date.UTC(cy, cm - 1, cd + (maxChunkDays - 1), 12, 0, 0))
+      .toISOString()
+      .slice(0, 10);
+    const to = chunkEnd < safeTo ? chunkEnd : safeTo;
+    chunks.push({ from: cursor, to });
+    if (to >= safeTo) break;
+    const [ey, em, ed] = to.split("-").map(Number);
+    cursor = new Date(Date.UTC(ey, em - 1, ed + 1, 12, 0, 0)).toISOString().slice(0, 10);
+  }
+  return chunks;
 }
 
 async function fetchThreadsApiWithRetry(
@@ -869,8 +912,8 @@ async function persistDailySnapshotsFromInsights(
       .bind(`snap_${todayDate}`, todayDate, followersCount, todayViews, nowIso)
   );
 
-  if (stmts.length > 0) {
-    await db.batch(stmts);
+  for (let i = 0; i < stmts.length; i += 80) {
+    await db.batch(stmts.slice(i, i + 80));
   }
 }
 
@@ -933,11 +976,9 @@ export async function fetchThreadsAccountInsightsRange(
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const force = Boolean(options?.force);
-  const { safeFrom, safeTo, sinceSec, untilSec } = buildSafeInsightsDateBounds(
-    fromDate,
-    toDate,
-    nowMs
-  );
+  const chunks = splitInsightsDateChunks(fromDate, toDate);
+  const safeFrom = chunks[0].from;
+  const safeTo = chunks[chunks.length - 1].to;
   const rangeKey = `${safeFrom}:${safeTo}`;
 
   const cache = await loadInsightsCache(db);
@@ -1032,37 +1073,71 @@ export async function fetchThreadsAccountInsightsRange(
     await sleep(350);
   }
 
-  // 4. Engagement metrics for [safeFrom, safeTo] (1 single call; retry once inside helper on transient 500/429)
-  let engRes = await fetchThreadsApiWithRetry(
-    `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&since=${sinceSec}&until=${untilSec}&access_token=${encodeURIComponent(tokenInfo.token)}`
-  );
+  // 4. Engagement metrics for [safeFrom, safeTo] (1 call for <=90d; <=5 sequential 90d chunks for up to 1 year)
+  let totalViews = 0;
+  let totalLikes = 0;
+  let totalReplies = 0;
+  let totalReposts = 0;
+  let totalQuotes = 0;
+  const mergedDailyViews: Record<string, number> = {};
+  let succeededChunks = 0;
+  let lastChunkErr: { status: number; bodyText: string; isTransient: boolean } | null = null;
 
-  // Only retry without date params if Meta rejected the date params with HTTP 400 (not on 500/429)
-  if (!engRes.ok && engRes.status === 400 && !engRes.isTransient) {
-    await sleep(300);
-    engRes = await fetchThreadsApiWithRetry(
-      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`
+  for (let idx = 0; idx < chunks.length; idx++) {
+    if (idx > 0) {
+      await sleep(250);
+    }
+    const chunk = chunks[idx];
+    const bounds = buildSafeInsightsDateBounds(chunk.from, chunk.to, nowMs);
+    let engRes = await fetchThreadsApiWithRetry(
+      `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&since=${bounds.sinceSec}&until=${bounds.untilSec}&access_token=${encodeURIComponent(tokenInfo.token)}`
     );
+
+    // Only retry without date params for single-window queries if Meta rejected date params with HTTP 400
+    if (chunks.length === 1 && !engRes.ok && engRes.status === 400 && !engRes.isTransient) {
+      await sleep(300);
+      engRes = await fetchThreadsApiWithRetry(
+        `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads_insights?metric=views,likes,replies,reposts,quotes&access_token=${encodeURIComponent(tokenInfo.token)}`
+      );
+    }
+
+    if (engRes.ok && engRes.json && typeof engRes.json === "object") {
+      succeededChunks++;
+      const metrics = ((engRes.json as { data?: InsightMetric[] }).data ?? []);
+      totalViews += extractMetricValue(metrics, "views");
+      totalLikes += extractMetricValue(metrics, "likes");
+      totalReplies += extractMetricValue(metrics, "replies");
+      totalReposts += extractMetricValue(metrics, "reposts");
+      totalQuotes += extractMetricValue(metrics, "quotes");
+      const chunkDaily = extractDailySeries(metrics, "views");
+      for (const [d, v] of Object.entries(chunkDaily)) {
+        if (d >= chunk.from && d <= chunk.to) {
+          mergedDailyViews[d] = v;
+        }
+      }
+    } else {
+      lastChunkErr = {
+        status: engRes.status,
+        bodyText: engRes.bodyText,
+        isTransient: engRes.isTransient,
+      };
+      if (engRes.isTransient) {
+        transientHit = true;
+        break;
+      }
+    }
   }
 
-  if (engRes.ok && engRes.json && typeof engRes.json === "object") {
-    const metrics = ((engRes.json as { data?: InsightMetric[] }).data ?? []);
-    const views = extractMetricValue(metrics, "views");
-    const likes = extractMetricValue(metrics, "likes");
-    const replies = extractMetricValue(metrics, "replies");
-    const reposts = extractMetricValue(metrics, "reposts");
-    const quotes = extractMetricValue(metrics, "quotes");
-    const dailyViewsObj = extractDailySeries(metrics, "views");
-
+  if (succeededChunks > 0) {
     cache.ranges[rangeKey] = {
       fromDate: safeFrom,
       toDate: safeTo,
-      views,
-      likes,
-      replies,
-      reposts,
-      quotes,
-      dailyViews: dailyViewsObj,
+      views: totalViews,
+      likes: totalLikes,
+      replies: totalReplies,
+      reposts: totalReposts,
+      quotes: totalQuotes,
+      dailyViews: mergedDailyViews,
       fetchedAt: nowIso,
     };
     if (!transientHit) {
@@ -1071,7 +1146,7 @@ export async function fetchThreadsAccountInsightsRange(
 
     await Promise.all([
       saveInsightsCache(db, cache),
-      persistDailySnapshotsFromInsights(db, followersCount, dailyViewsObj, nowIso),
+      persistDailySnapshotsFromInsights(db, followersCount, mergedDailyViews, nowIso),
     ]);
 
     return {
@@ -1080,23 +1155,25 @@ export async function fetchThreadsAccountInsightsRange(
       fetchedAt: nowIso,
       backoffUntil: cache.backoffUntil ?? null,
       followersCount,
-      views,
-      likes,
-      replies,
-      reposts,
-      quotes,
-      dailyViews: new Map(Object.entries(dailyViewsObj)),
+      views: totalViews,
+      likes: totalLikes,
+      replies: totalReplies,
+      reposts: totalReposts,
+      quotes: totalQuotes,
+      dailyViews: new Map(Object.entries(mergedDailyViews)),
       errors,
     };
   }
 
-  if (engRes.isTransient) {
+  if (lastChunkErr?.isTransient) {
     transientHit = true;
     errors.push(
-      `Meta Threads 系統暫時異常（區間數據 HTTP ${engRes.status || "timeout"}），已先顯示快取數據，請稍後點擊同步重試`
+      `Meta Threads 系統暫時異常（區間數據 HTTP ${lastChunkErr.status || "timeout"}），已先顯示快取數據，請稍後點擊同步重試`
     );
-  } else {
-    errors.push(`區間數據查詢失敗 (HTTP ${engRes.status}): ${engRes.bodyText.slice(0, 140)}`);
+  } else if (lastChunkErr) {
+    errors.push(
+      `區間數據查詢失敗 (HTTP ${lastChunkErr.status}): ${lastChunkErr.bodyText.slice(0, 140)}`
+    );
   }
 
   if (transientHit) {
