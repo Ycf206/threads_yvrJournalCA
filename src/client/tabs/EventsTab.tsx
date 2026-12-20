@@ -62,11 +62,6 @@ const SOURCE_STYLE_MAP: Record<string, SourceBadgeStyle> = {
     badge: "bg-violet-50 text-violet-700 border-violet-200/70",
     dot: "bg-violet-500",
   },
-  src_via_events: {
-    bar: "bg-sky-100 text-sky-900 border-sky-200/80 hover:bg-sky-200/80",
-    badge: "bg-sky-50 text-sky-700 border-sky-200/70",
-    dot: "bg-sky-500",
-  },
   src_vancity_events: {
     bar: "bg-emerald-100 text-emerald-900 border-emerald-200/80 hover:bg-emerald-200/80",
     badge: "bg-emerald-50 text-emerald-700 border-emerald-200/70",
@@ -96,6 +91,12 @@ function getVancouverTodayDateStr(): string {
     month: "2-digit",
     day: "2-digit",
   }).format(new Date());
+}
+
+function shiftDateStr(dateStr: string, deltaDays: number): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays, 12, 0, 0));
+  return dt.toISOString().slice(0, 10);
 }
 
 function shiftMonthStr(monthStr: string, delta: number): string {
@@ -337,9 +338,10 @@ export const EventsTab = memo(function EventsTab({
   notify,
 }: EventsTabProps) {
   const initialToday = useMemo(() => getVancouverTodayDateStr(), []);
+  const initialTomorrow = useMemo(() => shiftDateStr(initialToday, 1), [initialToday]);
   const [todayDate, setTodayDate] = useState(initialToday);
-  const [currentMonth, setCurrentMonth] = useState(() => initialToday.slice(0, 7));
-  const [selectedDate, setSelectedDate] = useState(initialToday);
+  const [currentMonth, setCurrentMonth] = useState(() => initialTomorrow.slice(0, 7));
+  const [selectedDate, setSelectedDate] = useState(initialTomorrow);
   const [listScope, setListScope] = useState<"day" | "month">("day");
   const [sortBy, setSortBy] = useState<EventSortKey>("date_asc");
   const [page, setPage] = useState(1);
@@ -361,6 +363,9 @@ export const EventsTab = memo(function EventsTab({
   const fetchSeqRef = useRef(0);
   const hiddenIdsRef = useRef<Set<string>>(new Set());
   const prevRemovedSeqRef = useRef<number>(removedFeedNotice?.seq ?? 0);
+  const userSelectedDateRef = useRef(false);
+
+  const tomorrowDate = useMemo(() => shiftDateStr(todayDate, 1), [todayDate]);
 
   const eventSources = useMemo(
     () => sources.filter((src) => (EVENT_SOURCE_IDS as readonly string[]).includes(src.id)),
@@ -381,6 +386,12 @@ export const EventsTab = memo(function EventsTab({
         });
         if (seq !== fetchSeqRef.current) return;
         setTodayDate(res.todayDate);
+        if (!userSelectedDateRef.current) {
+          const serverTomorrow = shiftDateStr(res.todayDate, 1);
+          setSelectedDate((prev) => (prev === serverTomorrow ? prev : serverTomorrow));
+          const serverTomorrowMonth = serverTomorrow.slice(0, 7);
+          setCurrentMonth((prev) => (prev === serverTomorrowMonth ? prev : serverTomorrowMonth));
+        }
         setLastSyncedAt(res.lastSyncedAt);
         setEvents(res.events.filter((ev) => !hiddenIdsRef.current.has(ev.id)));
       } catch (err) {
@@ -533,29 +544,36 @@ export const EventsTab = memo(function EventsTab({
     listScope === "day"
       ? selectedDate === todayDate
         ? "今日活動"
-        : `${formatSelectedDateHeading(selectedDate)} 活動`
+        : selectedDate === tomorrowDate
+          ? "明日活動"
+          : `${formatSelectedDateHeading(selectedDate)} 活動`
       : "今日及未來活動";
 
   function handleChangeMonth(delta: number) {
+    userSelectedDateRef.current = true;
     const nextMonth = shiftMonthStr(currentMonth, delta);
     setCurrentMonth(nextMonth);
     setHighlightedEventId(null);
-    if (nextMonth === todayDate.slice(0, 7)) {
+    if (nextMonth === tomorrowDate.slice(0, 7)) {
+      setSelectedDate(tomorrowDate);
+    } else if (nextMonth === todayDate.slice(0, 7)) {
       setSelectedDate(todayDate);
     } else {
       setSelectedDate(`${nextMonth}-01`);
     }
   }
 
-  function handleJumpToday() {
-    setCurrentMonth(todayDate.slice(0, 7));
-    setSelectedDate(todayDate);
+  function handleJumpTomorrow() {
+    userSelectedDateRef.current = true;
+    setCurrentMonth(tomorrowDate.slice(0, 7));
+    setSelectedDate(tomorrowDate);
     setHighlightedEventId(null);
     setListScope("day");
   }
 
   function handleSelectCell(cell: CalendarCell) {
     if (cell.dateStr < todayDate) return;
+    userSelectedDateRef.current = true;
     if (!cell.inCurrentMonth) {
       setCurrentMonth(cell.dateStr.slice(0, 7));
     }
@@ -565,6 +583,7 @@ export const EventsTab = memo(function EventsTab({
   }
 
   function handleClickSpanBar(seg: WeekBarSegment) {
+    userSelectedDateRef.current = true;
     const evStart = (seg.event.event_start_date || "").slice(0, 10);
     const evEnd = (seg.event.event_end_date || evStart).slice(0, 10);
     if (evStart && evEnd && evStart < seg.selectDateStr && evEnd >= seg.selectDateStr) {
@@ -826,8 +845,8 @@ export const EventsTab = memo(function EventsTab({
             onClick={() => void handleSyncEvents()}
             title={
               lastSyncedAt
-                ? `手動同步 5 個活動來源（上次更新：${formatVancouverTime(lastSyncedAt)}）`
-                : "手動同步 5 個活動來源"
+                ? `手動同步 ${eventSources.length || EVENT_SOURCE_IDS.length} 個活動來源（上次更新：${formatVancouverTime(lastSyncedAt)}）`
+                : `手動同步 ${eventSources.length || EVENT_SOURCE_IDS.length} 個活動來源`
             }
             aria-label="手動同步活動來源"
             className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
@@ -857,8 +876,8 @@ export const EventsTab = memo(function EventsTab({
             onClick={() => void handleSyncEvents()}
             title={
               lastSyncedAt
-                ? `手動同步 5 個活動來源（上次更新：${formatVancouverTime(lastSyncedAt)}）`
-                : "手動同步 5 個活動來源"
+                ? `手動同步 ${eventSources.length || EVENT_SOURCE_IDS.length} 個活動來源（上次更新：${formatVancouverTime(lastSyncedAt)}）`
+                : `手動同步 ${eventSources.length || EVENT_SOURCE_IDS.length} 個活動來源`
             }
             aria-label="手動同步活動來源"
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
@@ -909,9 +928,9 @@ export const EventsTab = memo(function EventsTab({
               </span>
               <button
                 type="button"
-                onClick={handleJumpToday}
-                title="回到今天"
-                aria-label="回到今天"
+                onClick={handleJumpTomorrow}
+                title="回到明天"
+                aria-label="回到明天"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
               >
                 <CalendarCheck className="h-4 w-4" />
@@ -1074,7 +1093,7 @@ export const EventsTab = memo(function EventsTab({
         </section>
 
         {/* Right: Selected Day / Full Month Event List Panel */}
-        <section className="min-w-0 flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs lg:col-span-5 xl:col-span-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]">
+        <section className="min-w-0 flex flex-col overflow-x-clip lg:overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs lg:col-span-5 xl:col-span-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]">
           <div className="shrink-0 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-900">
@@ -1149,7 +1168,7 @@ export const EventsTab = memo(function EventsTab({
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto overscroll-contain">
+          <div className="lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">
             {loading ? (
               <div className="flex items-center justify-center py-10 text-xs text-slate-500">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
@@ -1233,7 +1252,9 @@ export const EventsTab = memo(function EventsTab({
                     {listScope === "day"
                       ? selectedDate === todayDate
                         ? "今日暫無新開始的活動，可展開上方「進行中活動」查看"
-                        : `${formatSelectedDateHeading(selectedDate)} 暫無當日新開始的活動，可展開上方「進行中活動」查看`
+                        : selectedDate === tomorrowDate
+                          ? "明日暫無新開始的活動，可展開上方「進行中活動」查看"
+                          : `${formatSelectedDateHeading(selectedDate)} 暫無當日新開始的活動，可展開上方「進行中活動」查看`
                       : "本月暫無今日及未來新開始的活動，可展開上方「進行中活動」查看"}
                   </div>
                 ) : (

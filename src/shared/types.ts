@@ -57,7 +57,6 @@ export type CustomParserType =
 export const EVENT_SOURCE_IDS = [
   "src_destination_vancouver",
   "src_604now_events",
-  "src_via_events",
   "src_vancity_events",
   "src_active_vancouver_events",
 ] as const;

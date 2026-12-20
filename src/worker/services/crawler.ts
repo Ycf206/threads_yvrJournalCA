@@ -877,6 +877,36 @@ function formatVancouverEventDate(rawIso: string): string {
   return getVancouverDateString(new Date(ms));
 }
 
+const VANCOUVER_TIME_HM_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Vancouver",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function formatIsoTimeInVancouver(rawIso: string): string | null {
+  const trimmed = rawIso.trim();
+  if (!trimmed || /^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return null;
+  const hm = VANCOUVER_TIME_HM_FMT.format(new Date(ms)).replace(/^24:/, "00:");
+  if (hm === "00:00" || hm === "23:59") return null;
+  return hm;
+}
+
+function formatLocalHmTime(rawDateTime: string): string | null {
+  const match = rawDateTime.trim().match(/\b(\d{2}):(\d{2})(?::\d{2})?\b/);
+  if (!match) return null;
+  const hm = `${match[1]}:${match[2]}`;
+  if (hm === "00:00" || hm === "23:59") return null;
+  return hm;
+}
+
+function combineTimeRange(startHm: string | null, endHm: string | null): string | null {
+  if (startHm && endHm && endHm !== startHm) return `${startHm} – ${endHm}`;
+  return startHm || endHm || null;
+}
+
 function normalizeSanityImageUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
@@ -938,6 +968,10 @@ export function parseDestinationVancouverEvents(
       startDate && endDate && endDate !== startDate
         ? `${startDate} 至 ${endDate}`
         : startDate || endDate;
+    const timeText = combineTimeRange(
+      formatIsoTimeInVancouver(startRaw),
+      formatIsoTimeInVancouver(endRaw)
+    );
 
     const venue = stripHtmlTags(String(row.venue ?? "")).trim();
     const address = stripHtmlTags(String(row.address ?? "")).trim();
@@ -953,6 +987,7 @@ export function parseDestinationVancouverEvents(
 
     const summaryParts: string[] = [];
     if (dateRange) summaryParts.push(`活動日期：${dateRange}`);
+    if (timeText) summaryParts.push(`時間：${timeText}`);
     if (venue) {
       summaryParts.push(
         address && !address.toLowerCase().startsWith(venue.toLowerCase())
@@ -982,7 +1017,9 @@ export function parseDestinationVancouverEvents(
         isUpcomingEvent: true,
         startDate,
         endDate,
+        timeText,
         venue,
+        address: address || null,
         officialWebsite,
         bookingLink,
       },
@@ -1079,12 +1116,18 @@ export function parse604NowEventsJson(
 
     const id = String(ev.id ?? "").trim();
     // Tribe Events API returns start_date / end_date in site-local Vancouver time ("YYYY-MM-DD HH:mm:ss")
-    const startDate = formatVancouverEventDate(String(ev.start_date ?? "").slice(0, 10));
-    const endDate = formatVancouverEventDate(String(ev.end_date ?? "").slice(0, 10)) || startDate;
+    const startRaw = String(ev.start_date ?? "");
+    const endRaw = String(ev.end_date ?? "");
+    const startDate = formatVancouverEventDate(startRaw.slice(0, 10));
+    const endDate = formatVancouverEventDate(endRaw.slice(0, 10)) || startDate;
     const dateRange =
       startDate && endDate && endDate !== startDate
         ? `${startDate} 至 ${endDate}`
         : startDate || endDate;
+    const isAllDay = Boolean(ev.all_day);
+    const timeText = isAllDay
+      ? "全天"
+      : combineTimeRange(formatLocalHmTime(startRaw), formatLocalHmTime(endRaw));
 
     const rawVenue =
       ev.venue && !Array.isArray(ev.venue) && typeof ev.venue === "object"
@@ -1106,6 +1149,7 @@ export function parse604NowEventsJson(
 
     const summaryParts: string[] = [];
     if (dateRange) summaryParts.push(`活動日期：${dateRange}`);
+    if (timeText) summaryParts.push(`時間：${timeText}`);
     if (venueName) {
       summaryParts.push(
         addressLine && !venueName.toLowerCase().includes(addressLine.toLowerCase())
@@ -1135,7 +1179,9 @@ export function parse604NowEventsJson(
         isUpcomingEvent: true,
         startDate,
         endDate,
+        timeText,
         venue: venueName,
+        address: addressLine || null,
         officialWebsite,
       },
     });
@@ -1446,36 +1492,12 @@ export async function crawlSingleSource(
     // Keep only items within the Vancouver date window (default: today only),
     // while allowing today's, ongoing, and upcoming events (excluding events ended before today)
     const todayDateStr = getVancouverDateString(now);
-    const [ty, tm, td] = todayDateStr.split("-").map(Number);
-    const editorialEventCutoffStr = new Date(Date.UTC(ty, tm - 1, td - 3, 12, 0, 0))
-      .toISOString()
-      .slice(0, 10);
     const isDedicatedEventSource = (EVENT_SOURCE_IDS as readonly string[]).includes(source.id);
     let skippedOutdated = 0;
     const freshCandidates: CrawledItemCandidate[] = [];
     for (const candidate of candidates) {
       if (isDedicatedEventSource && !candidate.isEvent) {
         candidate.isEvent = true;
-        if (!candidate.eventStartDate) {
-          // For editorial event RSS feeds (e.g. Vancouver Is Awesome Events), extract explicit
-          // event dates from headline/summary when present; otherwise keep fresh (<=3d) roundups active today.
-          const extracted = parseMonthDayRange(`${candidate.title} ${candidate.summary}`, now);
-          if (extracted.startDate && (extracted.endDate || extracted.startDate) >= todayDateStr) {
-            candidate.eventStartDate = extracted.startDate;
-            candidate.eventEndDate = extracted.endDate || extracted.startDate;
-          } else {
-            const pubDateStr = candidate.publishedAt
-              ? getVancouverDateString(new Date(candidate.publishedAt))
-              : todayDateStr;
-            if (pubDateStr >= editorialEventCutoffStr) {
-              candidate.eventStartDate = todayDateStr;
-              candidate.eventEndDate = todayDateStr;
-            } else {
-              candidate.eventStartDate = pubDateStr;
-              candidate.eventEndDate = pubDateStr;
-            }
-          }
-        }
       }
 
       const isEvent = Boolean(candidate.isEvent || candidate.metadata?.isUpcomingEvent);

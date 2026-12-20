@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { estimateFreeTierQuota } from "../../shared/quota";
-import { DEFAULT_AMAZON_WRITING_RULES } from "../../shared/types";
+import { DEFAULT_AMAZON_WRITING_RULES, EVENT_SOURCE_IDS } from "../../shared/types";
 import {
   normalizeAccessTeamDomain,
   parseAllowedEmails,
@@ -1512,7 +1512,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(activeItems[0].priceText).not.toContain("📅");
     expect(activeItems[0].summary).toContain("Robson Square");
 
-    // Verify editorial RSS date extraction (e.g. Vancouver Is Awesome Events)
+    // Verify month-day range date parsing (e.g. Active Vancouver event dates)
     expect(parseMonthDayRange("Holiday light display runs Dec. 19 - Dec. 28 in Vancouver", now)).toEqual({
       startDate: "2026-12-19",
       endDate: "2026-12-28",
@@ -1521,6 +1521,62 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       startDate: null,
       endDate: null,
     });
+
+    // Verify Vancouver Is Awesome Events is removed from EVENT_SOURCE_IDS
+    expect(EVENT_SOURCE_IDS as readonly string[]).not.toContain("src_via_events");
+    expect(EVENT_SOURCE_IDS).toHaveLength(4);
+
+    // Verify 604 Now events extract local event time alongside date and venue
+    const six04Json = JSON.stringify({
+      events: [
+        {
+          id: 901,
+          title: "Winter Lantern Night",
+          url: "https://604now.com/event/winter-lantern-night/",
+          start_date: "2026-12-21 18:30:00",
+          end_date: "2026-12-21 21:30:00",
+          all_day: false,
+          venue: { venue: "Granville Island", address: "1661 Duranleau St", city: "Vancouver" },
+          excerpt: "Join the annual lantern walk.",
+        },
+      ],
+    });
+    const six04Items = parse604NowEventsJson(six04Json, 10, now);
+    expect(six04Items).toHaveLength(1);
+    expect(six04Items[0].summary).toContain("活動日期：2026-12-21");
+    expect(six04Items[0].summary).toContain("時間：18:30 – 21:30");
+    expect(six04Items[0].summary).toContain("地點：Granville Island");
+
+    // Verify event Gemini system + user prompts enforce Date, Time, and Location
+    const eventSys = buildGeminiSystemInstruction({
+      tone: "casual",
+      emojiLevel: "light",
+      maxBodyLength: 400,
+      channel: null,
+      pastPosts: [],
+      isEvent: true,
+      currentYear: 2026,
+    });
+    expect(eventSys).toContain("活動帖文必備基本資料");
+    expect(eventSys).toContain("日期");
+    expect(eventSys).toContain("時間");
+    expect(eventSys).toContain("地點");
+
+    const eventUser = buildThreadsUserPrompt({
+      item: {
+        source_name: "604 Now Events",
+        title: "Winter Lantern Night",
+        price_text: "2026-12-21",
+        summary: "活動日期：2026-12-21\n時間：18:30 – 21:30\n地點：Granville Island",
+        published_at: "2026-12-20T18:00:00.000Z",
+        is_event: 1,
+        event_start_date: "2026-12-21",
+        event_end_date: "2026-12-21",
+      },
+      isEvent: true,
+    });
+    expect(eventUser).toContain("【活動日期】：2026-12-21");
+    expect(eventUser).toContain("「日期」、「時間」與「地點」");
 
     // Verify channel detection strictly matches leading 【XX台】 prefix
     const sampleChannels = [

@@ -1095,24 +1095,58 @@ app.post("/api/feed/:id/generate", async (c) => {
       newlyFetchedArticle = true;
     }
 
+    const isEventItem = Boolean(
+      item.is_event === 1 || (EVENT_SOURCE_IDS as readonly string[]).includes(item.source_id)
+    );
     const articleEnriched = Boolean(articleText);
     const mergedSummary = (() => {
-      if (!articleText) return item.summary;
       const baseSummary = item.summary.trim();
-      // Preserve structured event header lines (活動日期 / 地點) ahead of full webpage body
-      if (baseSummary && /^(?:活動日期|地點|商店名稱|優惠期)：/m.test(baseSummary)) {
-        const headerLines = baseSummary
-          .split(/\r?\n/)
-          .filter((l) => /^(?:活動日期|地點|商店名稱|優惠期|影響方向|狀態)：/.test(l.trim()))
-          .join("\n");
-        if (headerLines) {
-          return `${headerLines}\n\n${articleText}`.slice(0, 4800);
+      const headerLinesList: string[] = [];
+
+      if (baseSummary && /^(?:活動日期|時間|地點|票價|商店名稱|優惠期|影響方向|狀態)：/m.test(baseSummary)) {
+        for (const line of baseSummary.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (/^(?:活動日期|時間|地點|票價|商店名稱|優惠期|影響方向|狀態)：/.test(trimmed)) {
+            headerLinesList.push(trimmed);
+          }
         }
+      }
+
+      if (isEventItem) {
+        const joinedHeaders = headerLinesList.join("\n");
+        if (!/^活動日期：/m.test(joinedHeaders) && item.event_start_date) {
+          const endDate = item.event_end_date && item.event_end_date !== item.event_start_date
+            ? ` 至 ${item.event_end_date}`
+            : "";
+          headerLinesList.push(`活動日期：${item.event_start_date}${endDate}`);
+        }
+        const metaTime = typeof parsedMeta.timeText === "string" ? parsedMeta.timeText.trim() : "";
+        if (metaTime && !/^時間：/m.test(joinedHeaders) && !joinedHeaders.includes(metaTime)) {
+          headerLinesList.push(`時間：${metaTime}`);
+        }
+        if (!/^地點：/m.test(joinedHeaders)) {
+          const metaVenue = typeof parsedMeta.venue === "string" ? parsedMeta.venue.trim() : "";
+          const metaAddress = typeof parsedMeta.address === "string" ? parsedMeta.address.trim() : "";
+          const metaCity = typeof parsedMeta.city === "string" ? parsedMeta.city.trim() : "";
+          const loc = [metaVenue, metaAddress || metaCity].filter(Boolean).join(" · ");
+          if (loc) headerLinesList.push(`地點：${loc}`);
+        }
+      }
+
+      const headerBlock = headerLinesList.join("\n");
+      if (!articleText) {
+        return headerBlock && !baseSummary ? headerBlock : item.summary;
+      }
+      if (headerBlock) {
+        return `${headerBlock}\n\n${articleText}`.slice(0, 4800);
       }
       return articleText;
     })();
 
-    const enrichedItem: FeedItem = articleEnriched ? { ...item, summary: mergedSummary } : item;
+    const enrichedItem: FeedItem =
+      articleEnriched || mergedSummary !== item.summary
+        ? { ...item, summary: mergedSummary }
+        : item;
 
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
       item: enrichedItem,
@@ -1124,6 +1158,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       customInstruction: body.customInstruction,
       currentContent: body.currentContent,
       articleEnriched,
+      isEvent: isEventItem,
       referenceImages: refBundle.images,
       preloadedSettings,
     });

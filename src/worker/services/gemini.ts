@@ -200,7 +200,7 @@ async function ensureContentFitsLimit(params: {
                 : [
                     "你是專業繁體中文社群編輯，負責精簡過長的 Threads 帖文草稿。",
                     `請將下方草稿改寫為不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）的完整帖文：`,
-                    "1. 保留核心事實、商店、日期與具體價格數據，精簡冗字或合併次要敘述。",
+                    "1. 保留核心事實、商店、活動日期、時間、地點與具體價格數據，精簡冗字或合併次要敘述。",
                     "2. 若條列項目過多，請縮短每行措辭（保留品名與價格），確保每一句與每一項條列皆完整收尾。",
                     "3. 嚴禁在句子中途截斷，亦嚴禁使用省略號（... 或 …）。",
                     "4. 切勿加上【XX台】前綴或網址，直接輸出純文字正文即可。",
@@ -320,6 +320,7 @@ export function buildGeminiSystemInstruction(params: {
   writingRules?: string[];
   hasCustomInstruction?: boolean;
   hasCurrentDraft?: boolean;
+  isEvent?: boolean;
   currentYear?: number;
 }): string {
   const year = params.currentYear ?? getCurrentVancouverYear();
@@ -347,6 +348,17 @@ export function buildGeminiSystemInstruction(params: {
     "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如確切價格、原價對比、折扣幅度、日期時段、城市地點、航空／品牌名稱與訂購方式）；嚴禁憑空捏造原文未提及的數字或細節，亦勿在原文已有具體數據時僅用空泛字眼帶過。",
     ""
   );
+
+  if (params.isEvent) {
+    lines.push(
+      "【活動帖文必備基本資料（嚴格遵守）】：這是一篇活動資訊帖文，內容必須清楚包含活動的三大基本資料：",
+      "1. 日期：明確寫出活動日期或起訖日期範圍（依下方日期年份規則，今年日期不加年份）。",
+      "2. 時間：若原文或活動資料有提供開始時間、開放時段或場次時間，務必明確寫出；若為全天活動請註明；若原文確實未註明具體時間，則切勿憑空捏造。",
+      "3. 地點：明確寫出活動場地名稱、地址或所在城市區域（依原文資訊準確呈現）。",
+      "請確保這三項基本資料清晰易讀（可自然融入內文或以簡潔條列呈現），不可遺漏。",
+      ""
+    );
+  }
 
   // Authentic past-post style imitation (expressly subordinate to explicit detailLevel / customInstruction)
   if (params.pastPosts.length > 0) {
@@ -394,22 +406,44 @@ export function buildGeminiSystemInstruction(params: {
  * optional current draft (for targeted rewrites), reference image hints, and high-priority instructions.
  */
 export function buildThreadsUserPrompt(params: {
-  item: Pick<FeedItem, "source_name" | "title" | "price_text" | "summary" | "published_at">;
+  item: Pick<
+    FeedItem,
+    | "source_name"
+    | "title"
+    | "price_text"
+    | "summary"
+    | "published_at"
+    | "is_event"
+    | "event_start_date"
+    | "event_end_date"
+  >;
   referenceImageCount?: number;
   currentContent?: string;
   customInstruction?: string;
   articleEnriched?: boolean;
+  isEvent?: boolean;
 }): string {
   const cleanCurrent = params.currentContent?.trim() ?? "";
   const cleanInstruction = params.customInstruction?.trim() ?? "";
   const refCount = params.referenceImageCount ?? 0;
+  const isEventPost = Boolean(params.isEvent || params.item.is_event === 1);
+  const eventDateSpan =
+    params.item.event_start_date &&
+    params.item.event_end_date &&
+    params.item.event_end_date !== params.item.event_start_date
+      ? `${params.item.event_start_date} 至 ${params.item.event_end_date}`
+      : params.item.event_start_date || params.item.event_end_date || "";
 
   const parts = [
     `【資料來源】：${params.item.source_name ?? "新聞/優惠來源"}`,
     params.item.title ? `【標題】：${params.item.title}` : "",
+    isEventPost && eventDateSpan ? `【活動日期】：${eventDateSpan}` : "",
     params.item.price_text ? `【價格與優惠期】：${params.item.price_text}` : "",
     params.item.summary
       ? `${params.articleEnriched ? "【原文完整內容與重點資訊】" : "【摘要與資訊內容】"}：\n${params.item.summary}`
+      : "",
+    isEventPost
+      ? "【活動基本資料提醒】：請務必從上方資料提取並於帖文中清楚呈現「日期」、「時間」與「地點」（原文有提供者不可遺漏，未提及者切勿捏造）。"
       : "",
     params.item.published_at ? `【發佈時間】：${params.item.published_at}` : "",
     refCount > 0
@@ -585,6 +619,7 @@ export async function generateThreadsPostWithGemini(
     customInstruction?: string;
     currentContent?: string;
     articleEnriched?: boolean;
+    isEvent?: boolean;
     referenceImages?: GeminiReferenceImage[];
     preloadedSettings?: SettingsMap;
   }
@@ -621,6 +656,7 @@ export async function generateThreadsPostWithGemini(
 
   const cleanCustomInstruction = params.customInstruction?.trim() ?? "";
   const cleanCurrentContent = params.currentContent?.trim() ?? "";
+  const isEventPost = Boolean(params.isEvent || params.item.is_event === 1);
 
   const systemInstruction = buildGeminiSystemInstruction({
     tone,
@@ -632,6 +668,7 @@ export async function generateThreadsPostWithGemini(
     writingRules: settings.gemini_writing_rules,
     hasCustomInstruction: Boolean(cleanCustomInstruction),
     hasCurrentDraft: Boolean(cleanCurrentContent),
+    isEvent: isEventPost,
   });
 
   const refImages = (params.referenceImages ?? []).slice(0, 4);
@@ -641,6 +678,7 @@ export async function generateThreadsPostWithGemini(
     currentContent: cleanCurrentContent || undefined,
     customInstruction: cleanCustomInstruction || undefined,
     articleEnriched: params.articleEnriched,
+    isEvent: isEventPost,
   });
 
   const userParts: Array<
