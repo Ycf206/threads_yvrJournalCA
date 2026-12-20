@@ -1819,14 +1819,14 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     );
     expect(parsedActive[0].summary).toContain("活動日期：2026-12-22\n時間：7:30 PM - 10:00 PM\n地點：Orpheum Theatre · Vancouver");
 
-    // extractPageContentFromHtml extracts Vancouver local event time & location from JSON-LD
+    // extractPageContentFromHtml preserves Pacific wall-clock time across old/new BC tzdata & converts UTC Z
     const eventPageHtml = `<!doctype html><html><head>
       <title>Winter Jazz Night</title>
       <script type="application/ld+json">${JSON.stringify({
         "@type": "Event",
         name: "Winter Jazz Night",
         startDate: "2026-12-22T19:30:00-08:00",
-        endDate: "2026-12-22T22:00:00-08:00",
+        endDate: "2026-12-22T22:00:00-07:00",
         location: {
           name: "Frankie's Jazz Club",
           address: { streetAddress: "755 Beatty St", addressLocality: "Vancouver" },
@@ -1837,5 +1837,17 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(extracted.eventStartDate).toBe("2026-12-22");
     expect(extracted.eventTimeText).toBe("19:30 – 22:00");
     expect(extracted.eventLocation).toBe("Frankie's Jazz Club（755 Beatty St, Vancouver）");
+
+    // UTC Z timestamp on summer date (unambiguously UTC-7 across all tzdata versions) converts cleanly
+    const utcEventHtml = `<!doctype html><html><head>
+      <script type="application/ld+json">${JSON.stringify({
+        "@type": "Event",
+        name: "Summer Outdoor Movie",
+        startDate: "2026-07-16T02:30:00Z",
+        endDate: "2026-07-16T05:00:00Z",
+      })}</script>
+    </head><body><main><p>Free outdoor screening in Stanley Park.</p></main></body></html>`;
+    const utcExtracted = extractPageContentFromHtml(utcEventHtml, "https://vancity.me/events/summer-movie-2026-07-15");
+    expect(utcExtracted.eventTimeText).toBe("19:30 – 22:00");
   });
 });

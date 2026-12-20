@@ -32,7 +32,15 @@ const VANCOUVER_HM_FMT = new Intl.DateTimeFormat("en-CA", {
 function formatEventTimestampToHm(raw: string | undefined): string | null {
   const trimmed = (raw ?? "").trim();
   if (!trimmed || /^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
-  // Timezone-aware ISO timestamp -> convert to Vancouver local HH:mm
+  // Preserve wall-clock HH:mm for Pacific Time offsets (-07:00 / -08:00) so sites on legacy
+  // PST (-08:00) vs BC's permanent UTC-7 tzdata never drift by 1 hour
+  if (/-0[78]:?00$/.test(trimmed)) {
+    const match = trimmed.match(/[T\s](\d{1,2}):(\d{2})/);
+    if (!match) return null;
+    const hm = `${match[1].padStart(2, "0")}:${match[2]}`;
+    return hm === "00:00" || hm === "23:59" ? null : hm;
+  }
+  // Other timezone-aware ISO timestamps (e.g. Z, -05:00) -> convert to Vancouver local HH:mm
   if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
     const ms = Date.parse(trimmed);
     if (!Number.isFinite(ms)) return null;
