@@ -3,6 +3,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import {
   ALLOWED_FREQUENCIES,
   DEFAULT_TOPIC_TAG,
+  EVENT_SOURCE_IDS,
   GEMINI_MODELS,
   type AmazonDealOptions,
   type AnalyticsSummary,
@@ -48,6 +49,12 @@ import {
   resolveUrl,
   runScheduledCrawl,
 } from "./services/crawler";
+import {
+  AMAZON_DEAL_FEEDS,
+  isAmazonFeedDue,
+  listTodayAmazonDeals,
+  syncAmazonDeals,
+} from "./services/amazonDeals";
 import { computeDedupeKeys } from "./services/dedupe";
 import {
   fetchFlippFlyerItems,
@@ -79,6 +86,7 @@ import {
   isSafePublicPreviewUrl,
 } from "./services/linkPreview";
 import {
+  detectChannelIdFromText,
   exchangeShortLivedThreadsToken,
   fetchThreadsAccountInsightsRange,
   getThreadsProfile,
@@ -424,13 +432,19 @@ function buildFeedQueryPlan(
            AND status != 'published'
            AND is_event = 1
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
-           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?`
       )
       .bind(todayStr),
   ];
 
-  const commonWhere: string[] = ["f.is_deleted = 0", "f.status != 'published'"];
-  const commonParams: unknown[] = [];
+  const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
+  const commonWhere: string[] = [
+    "f.is_deleted = 0",
+    "f.status != 'published'",
+    "f.is_event = 0",
+    `f.source_id NOT IN (${eventSourcePlaceholders})`,
+  ];
+  const commonParams: unknown[] = [...EVENT_SOURCE_IDS];
 
   if (sourceId) {
     commonWhere.push("f.source_id = ?");
@@ -454,23 +468,9 @@ function buildFeedQueryPlan(
        LEFT JOIN channels ch ON ch.id = f.channel_id`;
 
   const mainWhereSql = `${commonSql}
-    AND f.is_event = 0
     AND f.fetched_at >= ?
     AND (f.published_at IS NULL OR (f.published_at >= ? AND f.published_at < ?))`;
   const mainParams = [...commonParams, cutoffIso, cutoffIso, tomorrowStartIso];
-
-  const futureWhereSql = `${commonSql}
-    AND (
-      (f.is_event = 1 AND f.event_start_date IS NOT NULL AND f.event_start_date > ?)
-      OR (f.is_event = 0 AND f.published_at IS NOT NULL AND f.published_at >= ?)
-    )`;
-  const futureParams = [...commonParams, todayStr, tomorrowStartIso];
-
-  const ongoingWhereSql = `${commonSql}
-    AND f.is_event = 1
-    AND (f.event_start_date IS NULL OR f.event_start_date <= ?)
-    AND COALESCE(NULLIF(f.event_end_date, ''), f.event_start_date) > ?`;
-  const ongoingParams = [...commonParams, todayStr, todayStr];
 
   const selectStmts = [
     db.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`).bind(...mainParams),
@@ -482,24 +482,6 @@ function buildFeedQueryPlan(
          LIMIT ? OFFSET ?`
       )
       .bind(...mainParams, limit, offset),
-    db
-      .prepare(
-        `${selectJoin}
-         WHERE ${futureWhereSql}
-         ORDER BY COALESCE(f.event_start_date, substr(f.published_at, 1, 10)) ASC,
-                  COALESCE(f.published_at, f.fetched_at) ASC
-         LIMIT 100`
-      )
-      .bind(...futureParams),
-    db
-      .prepare(
-        `${selectJoin}
-         WHERE ${ongoingWhereSql}
-         ORDER BY COALESCE(f.event_start_date, '') ASC,
-                  COALESCE(f.published_at, f.fetched_at) ASC
-         LIMIT 100`
-      )
-      .bind(...ongoingParams),
   ];
 
   return { purgeStmts, selectStmts, limit, offset, retentionDays };
@@ -509,15 +491,13 @@ function formatFeedBatchPayload(
   results: Array<{ results?: unknown[] }>,
   plan: Pick<FeedQueryPlan, "limit" | "offset" | "retentionDays">
 ) {
-  const [countBatch, mainBatch, futureBatch, ongoingBatch] = results;
+  const [countBatch, mainBatch] = results;
   const totalCount = Number(
     (countBatch?.results?.[0] as { total?: number } | undefined)?.total ?? 0
   );
   return {
     items: ((mainBatch?.results as unknown as FeedItem[]) ?? []),
     total: totalCount,
-    futureItems: ((futureBatch?.results as unknown as FeedItem[]) ?? []),
-    ongoingEvents: ((ongoingBatch?.results as unknown as FeedItem[]) ?? []),
     limit: plan.limit,
     offset: plan.offset,
     retentionDays: plan.retentionDays,
@@ -1205,6 +1185,131 @@ app.post("/api/feed/:id/generate", async (c) => {
 });
 
 // ========================
+// Tab 1.5: Events Calendar (/api/events)
+// ========================
+
+app.get("/api/events", async (c) => {
+  const todayDate = getVancouverDateString();
+  const rawMonth = c.req.query("month")?.trim() || "";
+  const month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : todayDate.slice(0, 7);
+  const sourceId = c.req.query("sourceId")?.trim() || "";
+  const search = c.req.query("search")?.trim() || "";
+
+  const [yearStr, monthStr] = month.split("-");
+  const year = Number(yearStr);
+  const monthNum = Number(monthStr);
+  const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+  const monthStart = `${yearStr}-${monthStr}-01`;
+  const monthEnd = `${yearStr}-${monthStr}-${String(lastDay).padStart(2, "0")}`;
+
+  const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
+  const effStartExpr = `COALESCE(NULLIF(f.event_start_date, ''), substr(COALESCE(f.published_at, f.fetched_at), 1, 10))`;
+  const effEndExpr = `COALESCE(NULLIF(f.event_end_date, ''), NULLIF(f.event_start_date, ''), substr(COALESCE(f.published_at, f.fetched_at), 1, 10))`;
+
+  const where: string[] = [
+    "f.is_deleted = 0",
+    "f.status != 'published'",
+    `(f.is_event = 1 OR f.source_id IN (${eventSourcePlaceholders}))`,
+    `${effStartExpr} <= ?`,
+    `${effEndExpr} >= ?`,
+    `${effEndExpr} >= ?`,
+  ];
+  const params: unknown[] = [...EVENT_SOURCE_IDS, monthEnd, monthStart, todayDate];
+
+  if (sourceId) {
+    where.push("f.source_id = ?");
+    params.push(sourceId);
+  }
+  if (search) {
+    where.push("(f.title LIKE ? OR f.summary LIKE ? OR COALESCE(f.price_text, '') LIKE ?)");
+    const pattern = `%${search}%`;
+    params.push(pattern, pattern, pattern);
+  }
+
+  const [eventsBatch, syncMetaBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT f.*,
+              ds.name AS source_name,
+              ds.type AS source_type,
+              ch.name AS channel_name,
+              ch.icon AS channel_icon,
+              ch.color AS channel_color
+       FROM feed_items f
+       LEFT JOIN data_sources ds ON ds.id = f.source_id
+       LEFT JOIN channels ch ON ch.id = f.channel_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY ${effStartExpr} ASC, ${effEndExpr} ASC, f.title ASC
+       LIMIT 350`
+    ).bind(...params),
+    c.env.DB.prepare(
+      `SELECT MAX(last_fetched_at) AS last_synced_at
+       FROM data_sources
+       WHERE id IN (${eventSourcePlaceholders})`
+    ).bind(...EVENT_SOURCE_IDS),
+  ]);
+
+  const events = ((eventsBatch.results as unknown as FeedItem[]) ?? []).map((ev) => {
+    const fallbackDate = (ev.published_at || ev.fetched_at || todayDate).slice(0, 10);
+    const startDate = ev.event_start_date?.trim() || fallbackDate;
+    const endDate = ev.event_end_date?.trim() || startDate;
+    return {
+      ...ev,
+      is_event: 1,
+      event_start_date: startDate,
+      event_end_date: endDate,
+    };
+  });
+
+  const lastSyncedAt =
+    ((syncMetaBatch.results[0] as { last_synced_at?: string | null } | undefined)
+      ?.last_synced_at ?? null);
+
+  return c.json({
+    events,
+    month,
+    monthStart,
+    monthEnd,
+    todayDate,
+    lastSyncedAt,
+  });
+});
+
+app.post("/api/events/sync", async (c) => {
+  const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
+  const { results: eventSources } = await c.env.DB.prepare(
+    `SELECT * FROM data_sources
+     WHERE id IN (${eventSourcePlaceholders}) AND enabled = 1
+     ORDER BY name ASC`
+  )
+    .bind(...EVENT_SOURCE_IDS)
+    .all<DataSource>();
+
+  const results = [];
+  for (const source of eventSources) {
+    const res = await crawlSingleSource(c.env.DB, c.env, source, { manual: true });
+    results.push(res);
+  }
+
+  const totalNewItems = results.reduce((sum, r) => sum + r.insertedCount, 0);
+  const failedCount = results.filter((r) => !r.ok).length;
+
+  await writeLog(
+    c.env.DB,
+    failedCount > 0 ? "warn" : "success",
+    "crawler",
+    `手動同步活動資料來源完成：抓取 ${results.length} 個來源、新增 ${totalNewItems} 則活動${failedCount > 0 ? `（失敗 ${failedCount} 個）` : ""}`,
+    { crawledCount: results.length, totalNewItems, failedCount }
+  );
+
+  return c.json({
+    ok: true,
+    crawledCount: results.length,
+    totalNewItems,
+    results,
+  });
+});
+
+// ========================
 // Tab 2: Data Sources (/api/sources) — System-managed list, user edits frequency & enabled only
 // ========================
 
@@ -1459,6 +1564,94 @@ app.get("/api/posts", async (c) => {
   });
 });
 
+// Edit local post record (synchronizes channel_id & leading 【XX台】 prefix for analytics accuracy;
+// note: Meta Threads API does not provide a post-editing endpoint)
+app.put("/api/posts/:id", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => null)) as {
+    content?: string;
+    channel_id?: string | null;
+    topic_tag?: string | null;
+  } | null;
+
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
+
+  const [existingBatch, channelsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT * FROM posts WHERE id = ?`).bind(id),
+    c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
+  ]);
+
+  const existing = (existingBatch.results[0] as unknown as Post | undefined) ?? null;
+  if (!existing) {
+    return c.json({ error: "找不到指定的帖文記錄" }, 404);
+  }
+  const allChannels = (channelsBatch.results as unknown as Channel[]) ?? [];
+
+  let nextContent = body.content !== undefined ? body.content.trim() : existing.content;
+  if (!nextContent) {
+    return c.json({ error: "帖文內容不能為空" }, 400);
+  }
+  if (nextContent.length > 1000) {
+    return c.json({ error: "帖文內容過長（上限 1000 字元）" }, 400);
+  }
+
+  const detectedFromContent = detectChannelIdFromText(nextContent, allChannels);
+  let nextChannelId: string | null = existing.channel_id;
+
+  if (body.content === undefined && body.channel_id !== undefined) {
+    // Channel-only edit: also update leading 【XX台】 prefix in content to keep them synchronized
+    const chosen = body.channel_id
+      ? allChannels.find((ch) => ch.id === body.channel_id) ?? null
+      : null;
+    nextChannelId = chosen?.id ?? null;
+    if (chosen) {
+      const stripped = nextContent.replace(/^【[^】]{1,20}】\s*/, "");
+      nextContent = `【${chosen.name}】${stripped}`;
+    }
+  } else if (detectedFromContent) {
+    // Always follow the leading 【XX台】 tag inside post content
+    nextChannelId = detectedFromContent;
+  } else if (body.channel_id !== undefined) {
+    const chosen = body.channel_id
+      ? allChannels.find((ch) => ch.id === body.channel_id) ?? null
+      : null;
+    nextChannelId = chosen?.id ?? null;
+  }
+
+  const nextTopicTag =
+    body.topic_tag !== undefined ? body.topic_tag?.trim().slice(0, 80) || null : existing.topic_tag;
+  const now = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `UPDATE posts
+     SET content = ?, channel_id = ?, topic_tag = ?, updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(nextContent, nextChannelId, nextTopicTag, now, id)
+    .run();
+
+  const updated = await c.env.DB.prepare(
+    `SELECT p.*,
+            ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
+            f.title AS feed_title
+     FROM posts p
+     LEFT JOIN channels ch ON ch.id = p.channel_id
+     LEFT JOIN feed_items f ON f.id = p.feed_item_id
+     WHERE p.id = ?`
+  )
+    .bind(id)
+    .first<Post>();
+
+  await writeLog(c.env.DB, "info", "threads", `已更新本地帖文與分台記錄`, {
+    postId: id,
+    channelId: nextChannelId,
+  });
+
+  return c.json({ ok: true, post: updated });
+});
+
 // ========================
 // Open Graph Link Preview (/api/link-preview)
 // ========================
@@ -1651,8 +1844,106 @@ app.post("/api/posts/generate-manual", async (c) => {
 });
 
 // ========================
-// Amazon Post Generator (/api/amazon/generate)
+// Amazon Deals RSS (/api/amazon/deals) & Post Generator (/api/amazon/generate)
 // ========================
+
+app.get("/api/amazon/deals", async (c) => {
+  const search = c.req.query("search")?.trim() || "";
+  const now = new Date();
+  const nowMs = now.getTime();
+  const todayDate = getVancouverDateString(now);
+
+  const metaRows = await c.env.DB.prepare(
+    `SELECT key, value FROM system_settings
+     WHERE key IN (
+       'amazon_deals_last_synced_at',
+       'amazon_deals_last_sync_date',
+       'amazon_deals_sync_at_popular',
+       'amazon_deals_sync_at_recent',
+       'amazon_deals_sync_at_daily'
+     )`
+  ).all<{ key: string; value: string }>();
+  const metaMap = new Map(metaRows.results.map((r) => [r.key, r.value]));
+  let lastSyncedAt = metaMap.get("amazon_deals_last_synced_at") ?? null;
+  const lastSyncDate = metaMap.get("amazon_deals_last_sync_date") ?? null;
+
+  const anyFeedDue =
+    lastSyncDate !== todayDate ||
+    AMAZON_DEAL_FEEDS.some((feed) =>
+      isAmazonFeedDue(metaMap.get(feed.syncSettingKey), feed.syncIntervalMinutes, nowMs)
+    );
+
+  if (anyFeedDue) {
+    try {
+      const synced = await syncAmazonDeals(c.env.DB, { now, manual: false });
+      lastSyncedAt = synced.syncedAt;
+    } catch (err) {
+      await writeLog(
+        c.env.DB,
+        "warn",
+        "amazon",
+        `自動同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  const listed = await listTodayAmazonDeals(c.env.DB, { now, search });
+  return c.json({
+    ...listed,
+    lastSyncedAt,
+  });
+});
+
+app.post("/api/amazon/deals/sync", async (c) => {
+  try {
+    const result = await syncAmazonDeals(c.env.DB, { manual: true });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await writeLog(c.env.DB, "error", "amazon", `手動同步 Amazon Deals RSS 失敗：${msg}`);
+    return c.json({ ok: false, error: msg }, 400);
+  }
+});
+
+app.delete("/api/amazon/deals/:id", async (c) => {
+  const id = c.req.param("id");
+  const now = new Date().toISOString();
+  const existing = await c.env.DB.prepare(
+    `SELECT id, asin, title, fetched_date FROM amazon_deals WHERE id = ?`
+  )
+    .bind(id)
+    .first<{ id: string; asin: string | null; title: string; fetched_date: string }>();
+
+  if (!existing) {
+    return c.json({ error: "找不到該 Amazon 優惠項目" }, 404);
+  }
+
+  const hasAsin = Boolean(existing.asin?.trim());
+  const matchSql = hasAsin ? `id = ? OR (fetched_date = ? AND asin = ?)` : `id = ?`;
+  const matchParams: unknown[] = hasAsin
+    ? [existing.id, existing.fetched_date, existing.asin]
+    : [existing.id];
+
+  const [matchingBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT id FROM amazon_deals WHERE ${matchSql}`).bind(...matchParams),
+    c.env.DB.prepare(
+      `UPDATE amazon_deals
+       SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
+       WHERE ${matchSql}`
+    ).bind(now, ...matchParams),
+  ]);
+
+  const deletedIds = [
+    ...new Set([
+      existing.id,
+      ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
+        .map((r) => r.id)
+        .filter((v): v is string => Boolean(v))),
+    ]),
+  ];
+
+  return c.json({ ok: true, deletedIds });
+});
 
 app.post("/api/amazon/generate", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -2014,6 +2305,7 @@ app.post("/api/posts/publish", async (c) => {
     channel_id?: string | null;
     feed_item_id?: string | null;
     flipp_flyer_id?: string | null;
+    amazon_deal_id?: string | null;
     media_type?: "TEXT" | "IMAGE";
     image_url?: string | null;
     image_urls?: string[] | null;
@@ -2032,10 +2324,11 @@ app.post("/api/posts/publish", async (c) => {
     return c.json({ error: "帖文內容不能為空" }, 400);
   }
 
+  const { results: allChannels } = await c.env.DB.prepare(
+    `SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`
+  ).all<Channel>();
   const channel = body.channel_id
-    ? await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
-        .bind(body.channel_id)
-        .first<Channel>()
+    ? allChannels.find((ch) => ch.id === body.channel_id) ?? null
     : null;
 
   const finalText = buildFinalThreadsContent({
@@ -2045,6 +2338,13 @@ app.post("/api/posts/publish", async (c) => {
     sourceUrl: body.source_url ?? null,
     sourceUrlPrefix: body.source_url_prefix ?? null,
   });
+
+  // Always align stored channel_id with the actual leading 【XX台】 prefix in finalText
+  const effectiveChannelId =
+    detectChannelIdFromText(finalText, allChannels) ?? channel?.id ?? null;
+  const effectiveChannel =
+    (effectiveChannelId ? allChannels.find((ch) => ch.id === effectiveChannelId) : null) ??
+    channel;
 
   if (finalText.length > 500) {
     return c.json({ error: `最終帖文長度為 ${finalText.length} 字元，不可超過 500 字元` }, 400);
@@ -2104,6 +2404,7 @@ app.post("/api/posts/publish", async (c) => {
     const now = new Date().toISOString();
     const requestedFeedItemId = body.feed_item_id?.trim() || null;
     const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
+    const requestedAmazonDealId = body.amazon_deal_id?.trim() || null;
     const trimmedSourceUrl = body.source_url?.trim() || null;
 
     // Resolve the exact feed_item (guarding against FK failure if it was pruned while composing)
@@ -2178,6 +2479,41 @@ app.post("/api/posts/publish", async (c) => {
     }
     const publishedFlyerIds = [...matchedFlyerIds];
 
+    const matchedAmazonDealIds = new Set<string>();
+    const amazonAsinHints = new Set<string>();
+    if (requestedAmazonDealId) {
+      const targetDeal = await c.env.DB.prepare(
+        `SELECT id, asin, fetched_date FROM amazon_deals WHERE id = ?`
+      )
+        .bind(requestedAmazonDealId)
+        .first<{ id: string; asin: string | null; fetched_date: string }>();
+      if (targetDeal) {
+        matchedAmazonDealIds.add(targetDeal.id);
+        if (targetDeal.asin) amazonAsinHints.add(targetDeal.asin.toUpperCase());
+      } else {
+        matchedAmazonDealIds.add(requestedAmazonDealId);
+      }
+    }
+    if (trimmedSourceUrl) {
+      const asinMatch = trimmedSourceUrl.match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
+      if (asinMatch?.[1]) {
+        amazonAsinHints.add(asinMatch[1].toUpperCase());
+      }
+    }
+    if (amazonAsinHints.size > 0) {
+      const asinList = [...amazonAsinHints];
+      const asinPlaceholders = asinList.map(() => "?").join(",");
+      const { results: dealMatches } = await c.env.DB.prepare(
+        `SELECT id FROM amazon_deals WHERE fetched_date = ? AND UPPER(asin) IN (${asinPlaceholders})`
+      )
+        .bind(getVancouverDateString(), ...asinList)
+        .all<{ id: string }>();
+      for (const row of dealMatches) {
+        if (row.id) matchedAmazonDealIds.add(row.id);
+      }
+    }
+    const publishedAmazonDealIds = [...matchedAmazonDealIds];
+
     const batch: D1PreparedStatement[] = [
       c.env.DB.prepare(
         `INSERT INTO posts (
@@ -2196,7 +2532,7 @@ app.post("/api/posts/publish", async (c) => {
       ).bind(
         postId,
         validFeedItemId,
-        channel?.id ?? null,
+        effectiveChannelId,
         finalText,
         mediaType,
         persistedImageUrl,
@@ -2233,6 +2569,17 @@ app.post("/api/posts/publish", async (c) => {
       );
     }
 
+    if (publishedAmazonDealIds.length > 0) {
+      const dealPlaceholders = publishedAmazonDealIds.map(() => "?").join(",");
+      batch.push(
+        c.env.DB.prepare(
+          `UPDATE amazon_deals
+           SET status = 'published', deleted_at = COALESCE(deleted_at, ?)
+           WHERE id IN (${dealPlaceholders})`
+        ).bind(now, ...publishedAmazonDealIds)
+      );
+    }
+
     await c.env.DB.batch(batch);
 
     await writeLog(
@@ -2246,10 +2593,11 @@ app.post("/api/posts/publish", async (c) => {
         postId,
         threadsPostId: published.threadsPostId,
         permalink: published.permalink,
-        channel: channel?.name ?? null,
+        channel: effectiveChannel?.name ?? null,
         imageCount: published.imageCount,
         cleanedTempCount,
         publishedFeedItemIds,
+        publishedAmazonDealIds,
       }
     );
 
@@ -2262,7 +2610,10 @@ app.post("/api/posts/publish", async (c) => {
       .bind(published.threadsPostId)
       .first<Post>();
 
-    return c.json({ ok: true, post: saved, publishedFeedItemIds, publishedFlyerIds }, 201);
+    return c.json(
+      { ok: true, post: saved, publishedFeedItemIds, publishedFlyerIds, publishedAmazonDealIds },
+      201
+    );
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     await writeLog(c.env.DB, "error", "threads", `發佈帖文至 Threads 失敗：${errMsg}`);
@@ -2688,6 +3039,18 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
+  // 1.6 Ensure Amazon Deals RSS daily rollover purge & refresh
+  try {
+    await syncAmazonDeals(env.DB, { manual: false });
+  } catch (err) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "amazon",
+      `每日排程同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
   // 2. Prune expired system logs & snapshots > 90 days
   const prunedLogs = await pruneExpiredLogs(env.DB, settings.log_retention_days);
   if (prunedLogs > 0) {
@@ -2788,14 +3151,24 @@ export default {
     }
 
     ctx.waitUntil(
-      runScheduledCrawl(env.DB, env).catch((err) =>
-        writeLog(
-          env.DB,
-          "error",
-          "crawler",
-          `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
-        )
-      )
+      Promise.allSettled([
+        runScheduledCrawl(env.DB, env).catch((err) =>
+          writeLog(
+            env.DB,
+            "error",
+            "crawler",
+            `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+          )
+        ),
+        syncAmazonDeals(env.DB, { manual: false }).catch((err) =>
+          writeLog(
+            env.DB,
+            "warn",
+            "amazon",
+            `每 10 分鐘同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
+          )
+        ),
+      ])
     );
   },
 } satisfies ExportedHandler<WorkerEnv>;

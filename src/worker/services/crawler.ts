@@ -1,4 +1,4 @@
-import type { DataSource, SourceConfig } from "../../shared/types";
+import { EVENT_SOURCE_IDS, type DataSource, type SourceConfig } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { getAllSettings } from "../lib/settings";
 import {
@@ -545,102 +545,291 @@ export function parseTranslinkBannerJson(
   return candidates;
 }
 
-export function parseEventbriteJsonLd(
+const VANCITY_SITEMAP_URL = "https://vancity.me/sitemap.xml";
+
+const VANCITY_UPPER_WORDS = new Set([
+  "vso",
+  "bc",
+  "yvr",
+  "nhl",
+  "mls",
+  "cfl",
+  "afl",
+  "nba",
+  "ufc",
+  "vam",
+  "ubc",
+  "sfu",
+  "nye",
+  "dj",
+  "ii",
+  "iii",
+  "iv",
+  "vip",
+  "bbq",
+  "edm",
+  "rnb",
+  "2slgbtq",
+  "lgbtq",
+  "improv",
+]);
+
+const VANCITY_MINOR_WORDS = new Set(["a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs", "w", "with"]);
+
+function humanizeVancitySlug(slugWithoutDate: string): string {
+  const words = slugWithoutDate
+    .replace(/-week-of-[a-z]{3}-\d{1,2}(?:-\d{4})?$/i, "")
+    .replace(/-monthly-rep-[a-z]+$/i, "")
+    .split("-")
+    .filter(Boolean);
+  return words
+    .map((word, idx) => {
+      const lower = word.toLowerCase();
+      if (VANCITY_UPPER_WORDS.has(lower)) return lower.toUpperCase();
+      if (lower === "vs") return "vs.";
+      if (idx > 0 && VANCITY_MINOR_WORDS.has(lower)) return lower;
+      return lower.charAt(0).toUpperCase() + lower.slice(1);
+    })
+    .join(" ")
+    .trim();
+}
+
+/**
+ * Parses `https://vancity.me/sitemap.xml` extracting upcoming Vancouver event URLs
+ * whose slugs end in `-YYYY-MM-DD`, keeping events within `[today, today + 90 days]`.
+ */
+export function parseVancityEventsSitemapXml(
+  xml: string,
+  maxItems = 40,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  const todayStr = getVancouverDateString(now);
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const horizonDateStr = new Date(Date.UTC(ty, tm - 1, td + 90, 12, 0, 0))
+    .toISOString()
+    .slice(0, 10);
+  const nowIso = now.toISOString();
+
+  const matches: Array<{ url: string; dateStr: string; slugPart: string }> = [];
+  const seenUrls = new Set<string>();
+  const locRe = /<loc>\s*(https:\/\/vancity\.me\/events\/([^<\s]+?)-(\d{4}-\d{2}-\d{2}))\s*<\/loc>/gi;
+  let m: RegExpExecArray | null;
+
+  while ((m = locRe.exec(xml)) !== null) {
+    const url = m[1].trim();
+    const slugPart = m[2].trim();
+    const dateStr = m[3].trim();
+    if (!url || !slugPart || seenUrls.has(url)) continue;
+    if (dateStr < todayStr || dateStr > horizonDateStr) continue;
+    seenUrls.add(url);
+    matches.push({ url, dateStr, slugPart });
+  }
+
+  // Soonest upcoming events first
+  matches.sort((a, b) => a.dateStr.localeCompare(b.dateStr) || a.slugPart.localeCompare(b.slugPart));
+
+  const candidates: CrawledItemCandidate[] = [];
+  for (const entry of matches) {
+    if (candidates.length >= maxItems) break;
+    const title = humanizeVancitySlug(entry.slugPart);
+    if (!title || title.length < 3) continue;
+
+    candidates.push({
+      externalId: extractStableExternalId(entry.url, `vancity:${entry.slugPart}:${entry.dateStr}`),
+      title: title.slice(0, 260),
+      summary: `活動日期：${entry.dateStr}\n來源：Vancity.me Vancouver Events`,
+      url: entry.url,
+      affiliateUrl: null,
+      imageUrl: null,
+      author: "Vancity.me Events",
+      priceText: `📅 ${entry.dateStr}`,
+      publishedAt: nowIso,
+      isEvent: true,
+      eventStartDate: entry.dateStr,
+      eventEndDate: entry.dateStr,
+      metadata: {
+        parser: "vancity_events",
+        isUpcomingEvent: true,
+        startDate: entry.dateStr,
+        endDate: entry.dateStr,
+      },
+    });
+  }
+
+  return candidates;
+}
+
+const SHORT_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  feb: 2,
+  mar: 3,
+  apr: 4,
+  may: 5,
+  jun: 6,
+  jul: 7,
+  aug: 8,
+  sep: 9,
+  sept: 9,
+  oct: 10,
+  nov: 11,
+  dec: 12,
+};
+
+function parseMonthDayRange(
+  rawDateText: string,
+  now: Date
+): { startDate: string | null; endDate: string | null } {
+  const clean = rawDateText.replace(/\s+/g, " ").trim();
+  if (!clean) return { startDate: null, endDate: null };
+
+  const todayStr = getVancouverDateString(now);
+  const [todayYear, todayMonth] = todayStr.split("-").map(Number);
+
+  const tokenRe = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?/gi;
+  const tokens: Array<{ month: number; day: number; year: number | null }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(clean)) !== null) {
+    const mon = SHORT_MONTH_MAP[m[1].toLowerCase().slice(0, 3)];
+    const day = Number(m[2]);
+    const year = m[3] ? Number(m[3]) : null;
+    if (mon && day >= 1 && day <= 31) {
+      tokens.push({ month: mon, day, year });
+    }
+  }
+
+  if (tokens.length === 0) return { startDate: null, endDate: null };
+
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const fmt = (y: number, mon: number, day: number) => `${y}-${pad2(mon)}-${pad2(day)}`;
+
+  if (tokens.length === 1) {
+    const t = tokens[0];
+    let y = t.year ?? todayYear;
+    if (!t.year && t.month < todayMonth - 2) {
+      y = todayYear + 1;
+    }
+    const iso = fmt(y, t.month, t.day);
+    return { startDate: iso, endDate: iso };
+  }
+
+  const first = tokens[0];
+  const last = tokens[tokens.length - 1];
+  let startYear = first.year ?? todayYear;
+  let endYear = last.year ?? startYear;
+
+  if (!first.year && !last.year) {
+    // Handle cross-year ranges like "Nov 1 - Mar 31" when today is Dec 2026 -> 2026-11-01 to 2027-03-31
+    // or when today is Jan 2027 -> 2026-11-01 to 2027-03-31
+    if (last.month < first.month) {
+      if (todayMonth <= last.month + 1) {
+        startYear = todayYear - 1;
+        endYear = todayYear;
+      } else {
+        startYear = todayYear;
+        endYear = todayYear + 1;
+      }
+    } else if (last.month < todayMonth - 1) {
+      startYear = todayYear + 1;
+      endYear = todayYear + 1;
+    }
+  } else if (first.year && !last.year && last.month < first.month) {
+    endYear = startYear + 1;
+  }
+
+  return {
+    startDate: fmt(startYear, first.month, first.day),
+    endDate: fmt(endYear, last.month, last.day),
+  };
+}
+
+/**
+ * Parses server-rendered `<article class="provider-card event-card">` cards from `https://activevancouver.ca/events/`.
+ */
+export function parseActiveVancouverEventsHtml(
   html: string,
-  baseUrl: string,
-  maxItems = 20
+  baseUrl = "https://activevancouver.ca/events/",
+  maxItems = 35,
+  now: Date = new Date()
 ): CrawledItemCandidate[] {
   const candidates: CrawledItemCandidate[] = [];
   const seenUrls = new Set<string>();
-  const nowIso = new Date().toISOString();
+  const nowIso = now.toISOString();
 
-  const ldMatches = html.matchAll(
-    /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi
-  );
+  const articleRe = /<article\b[^>]*class=["'][^"']*event-card[^"']*["'][^>]*>([\s\S]*?)<\/article>/gi;
+  let m: RegExpExecArray | null;
 
-  for (const m of ldMatches) {
+  while ((m = articleRe.exec(html)) !== null) {
     if (candidates.length >= maxItems) break;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(m[1].trim());
-    } catch {
-      continue;
+    const block = m[1];
+
+    const hrefMatch = block.match(/<a\b[^>]+href=["']([^"']+)["']/i);
+    const url = hrefMatch?.[1] ? resolveUrl(decodeHtmlEntities(hrefMatch[1]), baseUrl) : null;
+    if (!url || seenUrls.has(url)) continue;
+    // Skip site's own "Add your event - free" promotional listing
+    if (/\/add-your-event/i.test(url)) continue;
+
+    const titleMatch = block.match(/<h3\b[^>]*class=["'][^"']*event-title[^"']*["'][^>]*>([\s\S]*?)<\/h3>/i);
+    const title = titleMatch ? stripHtmlTags(titleMatch[1]).trim() : "";
+    if (!title || /^add your event/i.test(title)) continue;
+    seenUrls.add(url);
+
+    const imgMatch = block.match(/<img\b[^>]+src=["']([^"']+)["']/i);
+    const imageUrl = imgMatch?.[1] ? resolveUrl(decodeHtmlEntities(imgMatch[1]), baseUrl) : null;
+
+    const dateTextMatch = block.match(/<div\b[^>]*class=["'][^"']*event-date-text[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const rawDateText = dateTextMatch ? stripHtmlTags(dateTextMatch[1]) : "";
+    const timeTextMatch = block.match(/<div\b[^>]*class=["'][^"']*event-time-text[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const rawTimeText = timeTextMatch ? stripHtmlTags(timeTextMatch[1]) : "";
+
+    const venueMatch = block.match(/<div\b[^>]*class=["'][^"']*tag-overlay["'][^>]*>[\s\S]*?<h4[^>]*>([\s\S]*?)<\/h4>/i);
+    const venue = venueMatch ? stripHtmlTags(venueMatch[1]) : "";
+    const locationMatch = block.match(/<div\b[^>]*class=["'][^"']*location-tag[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+    const city = locationMatch ? stripHtmlTags(locationMatch[1]) : "";
+    const priceMatch = block.match(/<span\b[^>]*class=["'][^"']*event-price[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const priceLabel = priceMatch ? stripHtmlTags(priceMatch[1]) : "";
+    const catMatch = block.match(/<span\b[^>]*class=["'][^"']*category-tag[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    const categoryTag = catMatch ? stripHtmlTags(catMatch[1]) : "";
+
+    const { startDate, endDate } = parseMonthDayRange(rawDateText, now);
+    const dateRange =
+      startDate && endDate && endDate !== startDate
+        ? `${startDate} 至 ${endDate}`
+        : startDate || rawDateText;
+
+    const summaryParts: string[] = [];
+    if (dateRange) {
+      summaryParts.push(`活動日期：${dateRange}${rawTimeText ? `（${rawTimeText}）` : ""}`);
     }
+    const locationFull = [venue, city].filter(Boolean).join(" · ");
+    if (locationFull) summaryParts.push(`地點：${locationFull}`);
+    if (priceLabel) summaryParts.push(`票價：${priceLabel}`);
+    if (categoryTag) summaryParts.push(`類別：${categoryTag}`);
 
-    const queue: unknown[] = Array.isArray(parsed) ? [...parsed] : [parsed];
-    while (queue.length > 0 && candidates.length < maxItems) {
-      const node = queue.shift();
-      if (!node || typeof node !== "object") continue;
-      const obj = node as Record<string, unknown>;
-
-      if (Array.isArray(obj.itemListElement)) {
-        for (const el of obj.itemListElement) {
-          if (el && typeof el === "object" && (el as Record<string, unknown>).item) {
-            queue.push((el as Record<string, unknown>).item);
-          } else {
-            queue.push(el);
-          }
-        }
-        continue;
-      }
-
-      if (String(obj["@type"] ?? "").toLowerCase().includes("event")) {
-        const title = stripHtmlTags(String(obj.name ?? "")).trim();
-        const url = resolveUrl(String(obj.url ?? ""), baseUrl);
-        if (!title || !url || seenUrls.has(url)) continue;
-        seenUrls.add(url);
-
-        const startRaw = String(obj.startDate ?? "").trim();
-        const endRaw = String(obj.endDate ?? "").trim();
-        const startDate = formatVancouverEventDate(startRaw);
-        const endDate = formatVancouverEventDate(endRaw) || startDate;
-        const dateRange =
-          startDate && endDate && endDate !== startDate
-            ? `${startDate} 至 ${endDate}`
-            : startDate;
-        const desc = stripHtmlTags(String(obj.description ?? "")).trim();
-        const loc = obj.location as Record<string, unknown> | undefined;
-        const venue = String(loc?.name ?? "").trim();
-
-        let imageUrl: string | null = null;
-        if (typeof obj.image === "string") {
-          imageUrl = obj.image;
-        } else if (Array.isArray(obj.image) && typeof obj.image[0] === "string") {
-          imageUrl = obj.image[0];
-        } else if (obj.image && typeof obj.image === "object") {
-          imageUrl = String((obj.image as Record<string, unknown>).url ?? "") || null;
-        }
-
-        const summaryParts: string[] = [];
-        if (dateRange) {
-          summaryParts.push(`活動日期：${dateRange}`);
-        }
-        if (venue) summaryParts.push(`地點：${venue}`);
-        if (desc) summaryParts.push(desc);
-
-        candidates.push({
-          externalId: extractStableExternalId(url, null),
-          title: title.slice(0, 260),
-          summary: summaryParts.join("\n").slice(0, 600),
-          url,
-          affiliateUrl: null,
-          imageUrl,
-          author: "Eventbrite",
-          priceText: dateRange ? `📅 ${dateRange}` : null,
-          publishedAt: nowIso,
-          isEvent: true,
-          eventStartDate: startDate || null,
-          eventEndDate: endDate || null,
-          metadata: {
-            parser: "eventbrite_jsonld",
-            isUpcomingEvent: true,
-            startDate,
-            endDate,
-            venue,
-          },
-        });
-      }
-    }
+    candidates.push({
+      externalId: extractStableExternalId(url, null),
+      title: title.slice(0, 260),
+      summary: summaryParts.join("\n").slice(0, 600),
+      url,
+      affiliateUrl: null,
+      imageUrl,
+      author: "Active Vancouver Events",
+      priceText: dateRange ? `📅 ${dateRange}` : null,
+      publishedAt: nowIso,
+      isEvent: true,
+      eventStartDate: startDate,
+      eventEndDate: endDate || startDate,
+      metadata: {
+        parser: "active_vancouver_events",
+        isUpcomingEvent: true,
+        startDate,
+        endDate: endDate || startDate,
+        timeText: rawTimeText || null,
+        venue: venue || null,
+        city: city || null,
+        priceLabel: priceLabel || null,
+        categoryTag: categoryTag || null,
+      },
+    });
   }
 
   return candidates;
@@ -1060,26 +1249,33 @@ async function fetchUrlCandidates(
   cutoffIso?: string
 ): Promise<CrawledItemCandidate[]> {
   const parser = config.parser;
-  const maxItems = Math.max(1, Math.min(30, Number(config.maxItems ?? 20)));
+  const maxAllowed =
+    parser === "vancity_events" || parser === "active_vancouver_events" ? 40 : 30;
+  const maxItems = Math.max(1, Math.min(maxAllowed, Number(config.maxItems ?? 20)));
   const fetchTargetUrl =
     parser === "destination_vancouver"
       ? buildDestinationVancouverSanityUrl(maxItems)
       : parser === "six04now_events"
         ? build604NowEventsApiUrl(maxItems)
-        : url;
+        : parser === "vancity_events"
+          ? VANCITY_SITEMAP_URL
+          : url;
   const isJsonParser =
     parser === "translink_alerts" ||
     parser === "translink_banner" ||
     parser === "destination_vancouver" ||
     parser === "six04now_events";
-  const isLargeResponseParser = parser === "eventbrite_jsonld" || parser === "six04now_events";
+  const isLargeResponseParser =
+    parser === "six04now_events" ||
+    parser === "vancity_events" ||
+    parser === "active_vancouver_events";
 
   const response = await fetch(fetchTargetUrl, {
     headers: {
       "User-Agent": USER_AGENT,
       Accept: isJsonParser
         ? "application/json, text/plain, */*"
-        : type === "rss"
+        : type === "rss" || parser === "vancity_events"
           ? "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
           : "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
       "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
@@ -1109,14 +1305,17 @@ async function fetchUrlCandidates(
   if (parser === "translink_banner") {
     return parseTranslinkBannerJson(bodyText, maxItems);
   }
-  if (parser === "eventbrite_jsonld") {
-    return parseEventbriteJsonLd(bodyText, url, maxItems);
-  }
   if (parser === "destination_vancouver") {
     return parseDestinationVancouverEvents(bodyText, maxItems);
   }
   if (parser === "six04now_events") {
     return parse604NowEventsJson(bodyText, maxItems);
+  }
+  if (parser === "vancity_events") {
+    return parseVancityEventsSitemapXml(bodyText, maxItems);
+  }
+  if (parser === "active_vancouver_events") {
+    return parseActiveVancouverEventsHtml(bodyText, url, maxItems);
   }
 
   const looksLikeFeed =
@@ -1244,17 +1443,29 @@ export async function crawlSingleSource(
     }
 
     // Keep only items within the Vancouver date window (default: today only),
-    // while allowing upcoming/ongoing events (excluding events ending today or earlier) & today's flyers
+    // while allowing today's, ongoing, and upcoming events (excluding events ended before today)
     const todayDateStr = getVancouverDateString(now);
+    const isDedicatedEventSource = (EVENT_SOURCE_IDS as readonly string[]).includes(source.id);
     let skippedOutdated = 0;
     const freshCandidates: CrawledItemCandidate[] = [];
     for (const candidate of candidates) {
+      if (isDedicatedEventSource && !candidate.isEvent) {
+        candidate.isEvent = true;
+        if (!candidate.eventStartDate) {
+          const fallbackDate = candidate.publishedAt
+            ? getVancouverDateString(new Date(candidate.publishedAt))
+            : todayDateStr;
+          candidate.eventStartDate = fallbackDate;
+          candidate.eventEndDate = fallbackDate;
+        }
+      }
+
       const isEvent = Boolean(candidate.isEvent || candidate.metadata?.isUpcomingEvent);
       const isFlyer = Boolean(candidate.metadata?.isFlyer);
 
       if (isEvent) {
         const effEnd = (candidate.eventEndDate || candidate.eventStartDate || "").slice(0, 10);
-        if (effEnd && effEnd <= todayDateStr) {
+        if (effEnd && effEnd < todayDateStr) {
           skippedOutdated++;
           continue;
         }
@@ -1553,8 +1764,8 @@ export async function crawlSingleSource(
 /**
  * Prunes expired feed items from D1:
  * - Regular non-event items older than `feed_retention_days` (preserving future-dated items)
- * - Events whose end date has reached today or earlier (完結當日自動刪除), while retaining
- *   unpublished & undeleted future/ongoing events across days
+ * - Events whose end date has passed before today (翌日自動刪除，當日活動仍顯示於月曆), while retaining
+ *   unpublished & undeleted today/ongoing/future events across days
  * - Old soft-deleted tombstones after a short dedupe buffer
  */
 export async function pruneExpiredFeedItems(
@@ -1589,7 +1800,7 @@ export async function pruneExpiredFeedItems(
            AND status != 'published'
            AND is_event = 1
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
-           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) <= ?`
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?`
       )
       .bind(todayStr),
     db
@@ -1612,7 +1823,7 @@ export async function pruneExpiredFeedItems(
              (is_event = 0 AND COALESCE(deleted_at, fetched_at) < ?)
              OR (
                is_event = 1
-               AND COALESCE(NULLIF(event_end_date, ''), event_start_date, substr(COALESCE(deleted_at, fetched_at), 1, 10)) <= ?
+               AND COALESCE(NULLIF(event_end_date, ''), event_start_date, substr(COALESCE(deleted_at, fetched_at), 1, 10)) < ?
                AND COALESCE(deleted_at, fetched_at) < ?
              )
            )`

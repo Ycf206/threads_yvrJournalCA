@@ -1,4 +1,5 @@
 import type {
+  AmazonDeal,
   AmazonDealOptions,
   AnalyticsSummary,
   Channel,
@@ -63,11 +64,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export interface FeedResponse {
   items: FeedItem[];
   total: number;
-  futureItems: FeedItem[];
-  ongoingEvents: FeedItem[];
   limit: number;
   offset: number;
   retentionDays: number;
+}
+
+export interface EventsResponse {
+  events: FeedItem[];
+  month: string;
+  monthStart: string;
+  monthEnd: string;
+  todayDate: string;
+  lastSyncedAt: string | null;
+}
+
+export interface AmazonDealsResponse {
+  popular: AmazonDeal[];
+  recent: AmazonDeal[];
+  daily: AmazonDeal[];
+  todayDate: string;
+  lastSyncedAt: string | null;
 }
 
 export interface FlyersResponse {
@@ -215,6 +231,29 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Events Calendar (Tab 1.5)
+  getEvents: (params?: { month?: string; sourceId?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.month) qs.set("month", params.month);
+    if (params?.sourceId) qs.set("sourceId", params.sourceId);
+    if (params?.search) qs.set("search", params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<EventsResponse>(`/api/events${suffix}`);
+  },
+  syncEvents: () =>
+    request<{
+      ok: boolean;
+      crawledCount: number;
+      totalNewItems: number;
+      results: Array<{
+        sourceName: string;
+        ok: boolean;
+        insertedCount: number;
+        skippedDuplicates: number;
+        error?: string;
+      }>;
+    }>("/api/events/sync", { method: "POST" }),
+
   // Sources (Tab 2 — system-managed)
   getSources: () =>
     request<{ sources: DataSource[]; crawlerEnabled: boolean; quota: QuotaEstimate }>("/api/sources"),
@@ -288,6 +327,7 @@ export const api = {
     channel_id: string | null;
     feed_item_id: string | null;
     flipp_flyer_id?: string | null;
+    amazon_deal_id?: string | null;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
     image_urls?: string[] | null;
@@ -302,8 +342,21 @@ export const api = {
       post: Post;
       publishedFeedItemIds?: string[];
       publishedFlyerIds?: string[];
+      publishedAmazonDealIds?: string[];
     }>("/api/posts/publish", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updatePost: (
+    id: string,
+    payload: {
+      content?: string;
+      channel_id?: string | null;
+      topic_tag?: string | null;
+    }
+  ) =>
+    request<{ ok: boolean; post: Post }>(`/api/posts/${encodeURIComponent(id)}`, {
+      method: "PUT",
       body: JSON.stringify(payload),
     }),
 
@@ -369,6 +422,29 @@ export const api = {
     }>(`/api/flyers/${encodeURIComponent(id)}/generate`, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  // Amazon Deals RSS & Generator
+  getAmazonDeals: (params?: { search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<AmazonDealsResponse>(`/api/amazon/deals${suffix}`);
+  },
+  syncAmazonDeals: () =>
+    request<{
+      ok: boolean;
+      todayDate: string;
+      syncedAt: string;
+      prunedExpired: number;
+      feeds: Record<
+        "popular" | "recent" | "daily",
+        { ok: boolean; fetched: number; inserted: number; error?: string }
+      >;
+    }>("/api/amazon/deals/sync", { method: "POST" }),
+  deleteAmazonDeal: (id: string) =>
+    request<{ ok: boolean; deletedIds?: string[] }>(`/api/amazon/deals/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      keepalive: true,
     }),
   generateAmazonPost: (payload: {
     styleReference: string;

@@ -65,7 +65,7 @@ export function normalizeCanonicalUrl(rawUrl: string): string {
 
 /**
  * Extracts a stable site-specific external ID for sources whose URL slugs or titles
- * change after posting (e.g., RedFlagDeals forum threads & Eventbrite ticket listings)
+ * change after posting (e.g., RedFlagDeals forum threads)
  * so deleted or published items never resurrect on subsequent crawls.
  */
 export function extractStableExternalId(
@@ -80,12 +80,6 @@ export function extractStableExternalId(
       const rfdMatch = parsed.pathname.match(/-(\d{6,})\/?$/);
       if (rfdMatch?.[1]) {
         return `rfd-topic:${rfdMatch[1]}`;
-      }
-    }
-    if (host.includes("eventbrite.")) {
-      const ebMatch = parsed.pathname.match(/\/e\/[^/]*?-(\d{8,})\/?$/i);
-      if (ebMatch?.[1]) {
-        return `eventbrite:${ebMatch[1]}`;
       }
     }
   } catch {

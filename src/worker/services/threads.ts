@@ -1442,7 +1442,7 @@ export async function syncThreadsAnalytics(
         topic_tag = COALESCE(excluded.topic_tag, posts.topic_tag),
         threads_permalink = COALESCE(excluded.threads_permalink, posts.threads_permalink),
         published_at = COALESCE(excluded.published_at, posts.published_at),
-        channel_id = COALESCE(posts.channel_id, excluded.channel_id),
+        channel_id = COALESCE(excluded.channel_id, posts.channel_id),
         status = 'published',
         updated_at = excluded.updated_at`
     );
@@ -1477,6 +1477,25 @@ export async function syncThreadsAnalytics(
       await db.batch(postStatements);
       importedPosts = postStatements.length;
     }
+
+    // Reconcile any remaining stored posts whose channel_id disagrees with the leading 【XX台】 prefix in content
+    await db
+      .prepare(
+        `UPDATE posts
+         SET channel_id = (
+           SELECT c.id FROM channels c
+           WHERE trim(posts.content) LIKE ('【' || c.name || '】%')
+           LIMIT 1
+         ),
+         updated_at = ?
+         WHERE EXISTS (
+           SELECT 1 FROM channels c
+           WHERE trim(posts.content) LIKE ('【' || c.name || '】%')
+             AND COALESCE(posts.channel_id, '') != c.id
+         )`
+      )
+      .bind(nowIso)
+      .run();
   } catch (err) {
     errors.push(`讀取帳號過往帖文失敗：${err instanceof Error ? err.message : String(err)}`);
   }

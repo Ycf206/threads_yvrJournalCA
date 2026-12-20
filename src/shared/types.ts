@@ -43,9 +43,41 @@ export type SourceType = "rss" | "html";
 export type CustomParserType =
   | "translink_alerts"
   | "translink_banner"
-  | "eventbrite_jsonld"
   | "destination_vancouver"
-  | "six04now_events";
+  | "six04now_events"
+  | "vancity_events"
+  | "active_vancouver_events";
+
+export const EVENT_SOURCE_IDS = [
+  "src_destination_vancouver",
+  "src_604now_events",
+  "src_via_events",
+  "src_vancity_events",
+  "src_active_vancouver_events",
+] as const;
+
+export type AmazonDealFeedKey = "popular" | "recent" | "daily";
+
+export interface AmazonDeal {
+  id: string;
+  feed_key: AmazonDealFeedKey;
+  guid: string;
+  asin: string | null;
+  title: string;
+  price_summary: string;
+  discount_pct: number | null;
+  current_price: string | null;
+  original_price: string | null;
+  deal_badge: string | null;
+  camel_url: string;
+  amazon_url: string | null;
+  pub_date: string;
+  pub_date_vancouver: string;
+  fetched_date: string;
+  fetched_at: string;
+  status: "new" | "published";
+  is_deleted: number;
+}
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
 

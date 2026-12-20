@@ -14,6 +14,13 @@ import {
   verifySessionToken,
 } from "../lib/crypto";
 import {
+  AMAZON_DEAL_FEEDS,
+  extractAsinFromCamelUrl,
+  isAmazonFeedDue,
+  parseCamelPubDate,
+  parseCamelRssXml,
+} from "../services/amazonDeals";
+import {
   build604NowEventsApiUrl,
   buildDestinationVancouverSanityUrl,
   computeAlignedNextFetchIso,
@@ -21,12 +28,13 @@ import {
   getVancouverDayStartUtcIso,
   getVancouverRetentionCutoffIso,
   parse604NowEventsJson,
+  parseActiveVancouverEventsHtml,
   parseDestinationVancouverEvents,
-  parseEventbriteJsonLd,
   parseHtmlListings,
   parseRssOrAtomXml,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
+  parseVancityEventsSitemapXml,
   resolveUrl,
 } from "../services/crawler";
 import { app } from "../index";
@@ -250,31 +258,7 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(banners[0].title).toContain("Snow storm transit advisory");
   });
 
-  it("parses Eventbrite JSON-LD and Destination Vancouver Sanity API events", () => {
-    const ebHtml = `<script type="application/ld+json">${JSON.stringify({
-      "@type": "ItemList",
-      itemListElement: [
-        {
-          "@type": "ListItem",
-          position: 1,
-          item: {
-            "@type": "Event",
-            name: "Vancouver Winter Market",
-            url: "https://www.eventbrite.ca/e/vancouver-winter-market-123",
-            startDate: "2026-12-15",
-            image: "https://img.evbuc.com/market.jpg",
-            location: { name: "Jack Poole Plaza" },
-          },
-        },
-      ],
-    })}</script>`;
-    const ebItems = parseEventbriteJsonLd(ebHtml, "https://www.eventbrite.ca/d/canada--vancouver/events/");
-    expect(ebItems).toHaveLength(1);
-    expect(ebItems[0].title).toBe("Vancouver Winter Market");
-    expect(ebItems[0].imageUrl).toBe("https://img.evbuc.com/market.jpg");
-    expect(ebItems[0].isEvent).toBe(true);
-    expect(ebItems[0].eventStartDate).toBe("2026-12-15");
-
+  it("parses Destination Vancouver Sanity API events", () => {
     const dvJson = JSON.stringify({
       result: [
         {
@@ -1013,7 +997,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     }
   });
 
-  it("preserves synthetic alert/banner fragments, strips Eventbrite tracking params, and extracts stable IDs", async () => {
+  it("preserves synthetic alert/banner fragments, strips tracking params, and extracts stable IDs", async () => {
     // Synthetic item fragments must stay distinct so TransLink alerts & banners never collide
     const a1 = await computeDedupeKeys("https://www.translink.ca/alerts#alert-1001", "Expo Line delay");
     const a2 = await computeDedupeKeys("https://www.translink.ca/alerts#alert-1002", "Canada Line delay");
@@ -1024,21 +1008,18 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const b2 = await computeDedupeKeys("https://www.translink.ca/alerts#banner-2002", "Service Notice 2");
     expect(b1.dedupeHash).not.toBe(b2.dedupeHash);
 
-    // Ordinary page anchors & Eventbrite aff/keep_tld tracking params are stripped cleanly
+    // Ordinary page anchors & tracking params are stripped cleanly
     expect(
-      normalizeCanonicalUrl("https://www.eventbrite.ca/e/winter-market-tickets-123456789012?aff=ebdssbdestsearch&keep_tld=1#tickets")
-    ).toBe("https://www.eventbrite.ca/e/winter-market-tickets-123456789012");
+      normalizeCanonicalUrl("https://604now.com/winter-market?utm_source=rss&aff=partner#tickets")
+    ).toBe("https://604now.com/winter-market");
 
-    // Stable external IDs survive RedFlagDeals title/slug edits and Eventbrite tracking param churn
+    // Stable external IDs survive RedFlagDeals title/slug edits
     expect(
       extractStableExternalId("https://forums.redflagdeals.com/costco-old-title-2745123/", "old-guid")
     ).toBe("rfd-topic:2745123");
     expect(
       extractStableExternalId("https://forums.redflagdeals.com/costco-edited-new-title-2745123/", "new-guid")
     ).toBe("rfd-topic:2745123");
-    expect(
-      extractStableExternalId("https://www.eventbrite.ca/e/vancouver-festival-tickets-987654321098?aff=abc", null)
-    ).toBe("eventbrite:987654321098");
   });
 
   it("emits strict zero-cache HTTP & CDN headers on /api/* responses", async () => {
@@ -1386,5 +1367,151 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(flyerUser).not.toContain("2026");
     expect(flyerUser).toContain("Lindt Lindor 600g：$19.99");
     expect(flyerUser).toContain("共 2 項");
+  });
+
+  it("parses CamelCamelCamel CA 3 RSS feeds with today-only filter, PST timezone, ASIN links, and newest-first sort", () => {
+    expect(AMAZON_DEAL_FEEDS.map((f) => [f.key, f.url, f.syncIntervalMinutes])).toEqual([
+      ["popular", "https://ca.camelcamelcamel.com/popular.xml?deal=0", 60],
+      ["recent", "https://ca.camelcamelcamel.com/top_drops/feed?t=recent", 10],
+      ["daily", "https://ca.camelcamelcamel.com/top_drops/feed?t=daily", 360],
+    ]);
+
+    const refNowMs = Date.parse("2026-12-20T20:00:00.000Z");
+    expect(isAmazonFeedDue(null, 60, refNowMs)).toBe(true);
+    expect(isAmazonFeedDue("2026-12-20T19:50:30.000Z", 10, refNowMs)).toBe(true); // within 60s grace
+    expect(isAmazonFeedDue("2026-12-20T19:55:00.000Z", 10, refNowMs)).toBe(false);
+    expect(isAmazonFeedDue("2026-12-20T19:30:00.000Z", 60, refNowMs)).toBe(false);
+    expect(isAmazonFeedDue("2026-12-20T18:59:30.000Z", 60, refNowMs)).toBe(true);
+    expect(isAmazonFeedDue("2026-12-20T15:00:00.000Z", 360, refNowMs)).toBe(false);
+    expect(isAmazonFeedDue("2026-12-20T14:00:00.000Z", 360, refNowMs)).toBe(true);
+
+    expect(extractAsinFromCamelUrl("https://ca.camelcamelcamel.com/product/B09XS7JWHH?utm_campaign=rss")).toBe(
+      "B09XS7JWHH"
+    );
+    expect(parseCamelPubDate("Sun, 20 Dec 2026 09:30:00 PST")).toBe("2026-12-20T17:30:00.000Z");
+
+    const popularXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"><channel>
+        <item>
+          <title>Yesterday Old Deal</title>
+          <link>https://ca.camelcamelcamel.com/product/B000000OLD</link>
+          <guid>old-1</guid>
+          <pubDate>Sat, 19 Dec 2026 10:00:00 PST</pubDate>
+          <description><![CDATA[Current Price: $19.99 - Good Deal<br/>List Price: $39.99]]></description>
+        </item>
+        <item>
+          <title>Sony WH-1000XM5 Wireless Headphones</title>
+          <link>https://ca.camelcamelcamel.com/product/B09XS7JWHH</link>
+          <guid>pop-1</guid>
+          <pubDate>Sun, 20 Dec 2026 08:00:00 PST</pubDate>
+          <description><![CDATA[Current Price: $298.00 - Best Price<br/>List Price: $499.99<br/>Avg. Price: $399.00]]></description>
+        </item>
+        <item>
+          <title>Anker PowerCore 10000</title>
+          <link>https://ca.camelcamelcamel.com/product/B07QXV6N1B</link>
+          <guid>pop-2</guid>
+          <pubDate>Sun, 20 Dec 2026 11:15:00 PST</pubDate>
+          <description><![CDATA[Current Price: $25.99 - Good Deal<br/>List Price: $39.99]]></description>
+        </item>
+      </channel></rss>`;
+
+    const popularDeals = parseCamelRssXml(popularXml, "popular", { todayDate: "2026-12-20" });
+    expect(popularDeals).toHaveLength(2);
+    // Strictly newest -> oldest
+    expect(popularDeals[0].asin).toBe("B07QXV6N1B");
+    expect(popularDeals[0].amazonUrl).toBe("https://www.amazon.ca/dp/B07QXV6N1B");
+    expect(popularDeals[1].asin).toBe("B09XS7JWHH");
+    expect(popularDeals[1].dealBadge).toBe("Best Price");
+    expect(popularDeals[1].currentPrice).toBe("$298.00");
+    expect(popularDeals[1].originalPrice).toBe("$499.99");
+    expect(popularDeals[1].discountPct).toBeCloseTo(40.4, 1);
+
+    const dropXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <rss version="2.0"><channel>
+        <item>
+          <title>DeLonghi Espresso Machine - down 24.72% ($130.99) to $399.00 from $529.99</title>
+          <link>https://ca.camelcamelcamel.com/product/B08666Y56F</link>
+          <guid>drop-yesterday</guid>
+          <pubDate>Sat, 19 Dec 2026 14:00:00 PST</pubDate>
+          <description>Drop</description>
+        </item>
+        <item>
+          <title>Instant Pot Duo 7-in-1 - down 35.00% ($45.50) to $84.49 from $129.99</title>
+          <link>https://ca.camelcamelcamel.com/product/B00FLYWNYQ</link>
+          <guid>drop-today</guid>
+          <pubDate>Sun, 20 Dec 2026 10:00:00 PST</pubDate>
+          <description>Drop</description>
+        </item>
+      </channel></rss>`;
+
+    const recentDeals = parseCamelRssXml(dropXml, "recent", { todayDate: "2026-12-20" });
+    expect(recentDeals).toHaveLength(1);
+    expect(recentDeals[0].title).toBe("Instant Pot Duo 7-in-1");
+    expect(recentDeals[0].discountPct).toBe(35);
+    expect(recentDeals[0].currentPrice).toBe("$84.49");
+    expect(recentDeals[0].originalPrice).toBe("$129.99");
+
+    // Daily chart retains today's fetched top drops even when drop started yesterday
+    const dailyDeals = parseCamelRssXml(dropXml, "daily", { todayDate: "2026-12-20" });
+    expect(dailyDeals).toHaveLength(2);
+    expect(dailyDeals[0].asin).toBe("B00FLYWNYQ");
+    expect(dailyDeals[1].asin).toBe("B08666Y56F");
+  });
+
+  it("parses Vancity.me sitemap events and Active Vancouver SSR event cards accurately", () => {
+    const now = new Date("2026-12-20T20:00:00Z"); // 2026-12-20 in Vancouver
+    const sitemapXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+        <url><loc>https://vancity.me/events/past-concert-2026-12-10</loc></url>
+        <url><loc>https://vancity.me/events/new-years-eve-party-2026-12-31</loc></url>
+        <url><loc>https://vancity.me/events/vancouver-winter-market-2026-12-20</loc></url>
+        <url><loc>https://vancity.me/events/far-future-event-2027-08-15</loc></url>
+      </urlset>`;
+    const vancityItems = parseVancityEventsSitemapXml(sitemapXml, 20, now);
+    expect(vancityItems).toHaveLength(2);
+    expect(vancityItems[0].eventStartDate).toBe("2026-12-20");
+    expect(vancityItems[0].title).toBe("Vancouver Winter Market");
+    expect(vancityItems[0].isEvent).toBe(true);
+    expect(vancityItems[1].eventStartDate).toBe("2026-12-31");
+
+    const activeHtml = `
+      <article class="provider-card event-card">
+        <a href="/add-your-event"><h3 class="event-title">Add your event - free</h3></a>
+      </article>
+      <article class="provider-card event-card">
+        <a href="/events/robson-square-ice-rink/">
+          <img src="/media/rink.jpg" />
+          <div class="event-date-text">Nov 28 - Feb 28</div>
+          <div class="event-time-text">9:00 AM - 9:00 PM</div>
+          <div class="tag-overlay"><h4>Robson Square</h4></div>
+          <h3 class="event-title">Robson Square Ice Rink</h3>
+          <div class="location-tag">Vancouver</div>
+          <span class="event-price">Free</span>
+          <span class="category-tag">Skating</span>
+        </a>
+      </article>`;
+    const activeItems = parseActiveVancouverEventsHtml(
+      activeHtml,
+      "https://activevancouver.ca/events/",
+      20,
+      now
+    );
+    expect(activeItems).toHaveLength(1);
+    expect(activeItems[0].title).toBe("Robson Square Ice Rink");
+    expect(activeItems[0].url).toBe("https://activevancouver.ca/events/robson-square-ice-rink/");
+    expect(activeItems[0].imageUrl).toBe("https://activevancouver.ca/media/rink.jpg");
+    expect(activeItems[0].isEvent).toBe(true);
+    expect(activeItems[0].eventStartDate).toBe("2026-11-28");
+    expect(activeItems[0].eventEndDate).toBe("2027-02-28");
+    expect(activeItems[0].summary).toContain("Robson Square");
+
+    // Verify channel detection strictly matches leading 【XX台】 prefix
+    const sampleChannels = [
+      { id: "ch_shop", name: "購物台" },
+      { id: "ch_telecom", name: "電訊台" },
+    ] as Channel[];
+    expect(
+      detectChannelIdFromText("【電訊台】Starlink 推出限時優惠，首 6 個月享有 50% OFF", sampleChannels)
+    ).toBe("ch_telecom");
   });
 });

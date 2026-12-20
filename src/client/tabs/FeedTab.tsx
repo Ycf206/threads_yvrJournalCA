@@ -1,11 +1,7 @@
-import { useEffect, useRef, useState, useCallback } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  CalendarClock,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Clock,
-  Globe,
   Loader2,
   Plus,
   RefreshCw,
@@ -14,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  EVENT_SOURCE_IDS,
   POST_TONE_OPTIONS,
   type Channel,
   type DataSource,
@@ -91,18 +88,17 @@ export function FeedTab({
   notify,
 }: FeedTabProps) {
   const [items, setItems] = useState<FeedItem[]>(() => initialFeed?.items ?? []);
-  const [futureItems, setFutureItems] = useState<FeedItem[]>(() => initialFeed?.futureItems ?? []);
-  const [ongoingEvents, setOngoingEvents] = useState<FeedItem[]>(
-    () => initialFeed?.ongoingEvents ?? []
-  );
   const [total, setTotal] = useState(() => initialFeed?.total ?? 0);
   const [loading, setLoading] = useState(() => !initialFeed);
   const [syncing, setSyncing] = useState(false);
   const [crawlingAll, setCrawlingAll] = useState(false);
 
-  // Collapsible Ongoing (top) & Future (second) sections — hidden by default
-  const [showOngoing, setShowOngoing] = useState(false);
-  const [showFuture, setShowFuture] = useState(false);
+  // Exclude dedicated event calendar sources from the News/Deals feed source filter
+  const feedSources = useMemo(
+    () =>
+      sources.filter((src) => !(EVENT_SOURCE_IDS as readonly string[]).includes(src.id)),
+    [sources]
+  );
 
   // Filters & Pagination (fixed today-only)
   const [sourceId, setSourceId] = useState("");
@@ -169,14 +165,10 @@ export function FeedTab({
         if (res.items.length === 0 && res.total > 0 && page > maxValidPage) {
           clampingPage = true;
           setTotal(res.total);
-          setFutureItems(filterHidden(res.futureItems ?? []));
-          setOngoingEvents(filterHidden(res.ongoingEvents ?? []));
           setPage(maxValidPage);
           return;
         }
         setItems(filterHidden(res.items));
-        setFutureItems(filterHidden(res.futureItems ?? []));
-        setOngoingEvents(filterHidden(res.ongoingEvents ?? []));
         setTotal(res.total);
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
@@ -209,8 +201,6 @@ export function FeedTab({
 
     const removedMainCount = itemsRef.current.filter((it) => idSet.has(it.id)).length;
     setItems((prev) => prev.filter((it) => !idSet.has(it.id)));
-    setFutureItems((prev) => prev.filter((it) => !idSet.has(it.id)));
-    setOngoingEvents((prev) => prev.filter((it) => !idSet.has(it.id)));
 
     if (removedMainCount > 0) {
       const nextTotal = Math.max(0, totalRef.current - removedMainCount);
@@ -351,7 +341,7 @@ export function FeedTab({
     }
   }
 
-  async function handleDeleteItem(item: FeedItem, _bucket: "main" | "future" | "ongoing") {
+  async function handleDeleteItem(item: FeedItem) {
     setDeletingIds((prev) => ({ ...prev, [item.id]: true }));
     // Invalidate any in-flight GET /api/feed so it cannot resurrect this deleted item
     fetchSeqRef.current++;
@@ -367,8 +357,6 @@ export function FeedTab({
       const remainingMainCount = itemsRef.current.length - removedFromMain;
 
       setItems((prev) => prev.filter((it) => !removedIds.has(it.id)));
-      setFutureItems((prev) => prev.filter((it) => !removedIds.has(it.id)));
-      setOngoingEvents((prev) => prev.filter((it) => !removedIds.has(it.id)));
 
       if (removedFromMain > 0) {
         const nextTotal = Math.max(0, totalRef.current - removedFromMain);
@@ -394,26 +382,13 @@ export function FeedTab({
     }
   }
 
-  function renderFeedItemRow(item: FeedItem, bucket: "main" | "future" | "ongoing") {
+  function renderFeedItemRow(item: FeedItem) {
     const isGenerating = generatingId === item.id;
     const isDeleting = Boolean(deletingIds[item.id]);
     const displayTime = item.published_at || item.fetched_at;
     const timeTooltip = item.published_at
       ? `發佈時間：${formatVancouverTime(item.published_at)}｜抓取時間：${formatVancouverTime(item.fetched_at)}`
       : `抓取時間：${formatVancouverTime(item.fetched_at)}`;
-    const cleanedBadge =
-      item.is_event && item.price_text
-        ? item.price_text.replace(/^免費(?:\s*·\s*)?/, "").trim() || null
-        : item.price_text;
-    let officialWebsite: string | null = null;
-    try {
-      const meta = JSON.parse(item.metadata_json || "{}") as { officialWebsite?: string };
-      if (typeof meta.officialWebsite === "string" && /^https?:\/\//i.test(meta.officialWebsite)) {
-        officialWebsite = meta.officialWebsite.trim();
-      }
-    } catch {
-      // Ignore malformed metadata
-    }
 
     return (
       <article
@@ -439,22 +414,10 @@ export function FeedTab({
             <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-medium leading-none text-slate-700">
               {item.source_name ?? "未知來源"}
             </span>
-            {cleanedBadge && (
+            {item.price_text && (
               <span className="max-w-full truncate rounded bg-orange-50 px-1.5 py-0.5 font-medium leading-none text-orange-700">
-                {cleanedBadge}
+                {item.price_text}
               </span>
-            )}
-            {officialWebsite && (
-              <a
-                href={officialWebsite}
-                target="_blank"
-                rel="noreferrer"
-                title={`開啟活動官方網站：${officialWebsite}`}
-                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700 transition hover:bg-indigo-100"
-              >
-                <Globe className="h-3 w-3" />
-                官網
-              </a>
             )}
             <span
               className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10px] text-slate-400"
@@ -501,7 +464,7 @@ export function FeedTab({
               <button
                 type="button"
                 disabled={isDeleting}
-                onClick={() => void handleDeleteItem(item, bucket)}
+                onClick={() => void handleDeleteItem(item)}
                 title="刪除"
                 aria-label="刪除資訊"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
@@ -574,7 +537,7 @@ export function FeedTab({
             className="min-w-0 flex-1 truncate lg:flex-none lg:max-w-[190px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
             <option value="">全部來源</option>
-            {sources.map((src) => (
+            {feedSources.map((src) => (
               <option key={src.id} value={src.id}>
                 {src.name}
               </option>
@@ -623,73 +586,7 @@ export function FeedTab({
         </div>
       </div>
 
-      {/* 1. Collapsible Section: 進行中 (Above 未來, hidden by default; ongoing events ONLY) */}
-      {!loading && (
-        <div className="overflow-hidden rounded-2xl border border-emerald-200/80 bg-white shadow-xs">
-          <button
-            type="button"
-            onClick={() => setShowOngoing((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 bg-emerald-50/60 px-4 py-2.5 text-left transition hover:bg-emerald-50"
-          >
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950">
-              <Clock className="h-4 w-4 text-emerald-600" />
-              進行中
-              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                {ongoingEvents.length}
-              </span>
-            </span>
-            {showOngoing ? (
-              <ChevronDown className="h-4 w-4 text-emerald-600" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-emerald-600" />
-            )}
-          </button>
-          {showOngoing && (
-            <div className="divide-y divide-slate-100 border-t border-emerald-100">
-              {ongoingEvents.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">目前沒有進行中的活動</div>
-              ) : (
-                ongoingEvents.map((item) => renderFeedItemRow(item, "ongoing"))
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 2. Collapsible Section: 未來 (Below 進行中, hidden by default; sorted soonest-first) */}
-      {!loading && (
-        <div className="overflow-hidden rounded-2xl border border-indigo-200/80 bg-white shadow-xs">
-          <button
-            type="button"
-            onClick={() => setShowFuture((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 bg-indigo-50/60 px-4 py-2.5 text-left transition hover:bg-indigo-50"
-          >
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-950">
-              <CalendarClock className="h-4 w-4 text-indigo-600" />
-              未來
-              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                {futureItems.length}
-              </span>
-            </span>
-            {showFuture ? (
-              <ChevronDown className="h-4 w-4 text-indigo-500" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-indigo-500" />
-            )}
-          </button>
-          {showFuture && (
-            <div className="divide-y divide-slate-100 border-t border-indigo-100">
-              {futureItems.length === 0 ? (
-                <div className="py-6 text-center text-xs text-slate-400">目前沒有未來的活動或資訊</div>
-              ) : (
-                futureItems.map((item) => renderFeedItemRow(item, "future"))
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 3. Main Today Feed List */}
+      {/* Main Today Feed List */}
       {loading ? (
         <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-14 text-xs text-slate-500">
           <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
@@ -712,7 +609,7 @@ export function FeedTab({
       ) : (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
           <div className="divide-y divide-slate-100">
-            {items.map((item) => renderFeedItemRow(item, "main"))}
+            {items.map((item) => renderFeedItemRow(item))}
           </div>
 
           {/* Pagination & Page Size Footer */}

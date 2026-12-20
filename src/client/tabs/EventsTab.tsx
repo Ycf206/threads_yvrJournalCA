@@ -1,0 +1,873 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CalendarCheck,
+  CalendarDays,
+  CalendarRange,
+  ChevronLeft,
+  ChevronRight,
+  Globe,
+  Loader2,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import {
+  EVENT_SOURCE_IDS,
+  type Channel,
+  type DataSource,
+  type FeedItem,
+  type PostComposeDraft,
+  type PostTone,
+} from "../../shared/types";
+import { api } from "../api";
+import { formatVancouverTime } from "../utils";
+
+const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as const;
+
+interface SourceBadgeStyle {
+  pill: string;
+  badge: string;
+  dot: string;
+}
+
+const SOURCE_STYLE_MAP: Record<string, SourceBadgeStyle> = {
+  src_destination_vancouver: {
+    pill: "bg-indigo-100/90 text-indigo-800",
+    badge: "bg-indigo-50 text-indigo-700 border-indigo-200/70",
+    dot: "bg-indigo-500",
+  },
+  src_604now_events: {
+    pill: "bg-violet-100/90 text-violet-800",
+    badge: "bg-violet-50 text-violet-700 border-violet-200/70",
+    dot: "bg-violet-500",
+  },
+  src_via_events: {
+    pill: "bg-sky-100/90 text-sky-800",
+    badge: "bg-sky-50 text-sky-700 border-sky-200/70",
+    dot: "bg-sky-500",
+  },
+  src_vancity_events: {
+    pill: "bg-emerald-100/90 text-emerald-800",
+    badge: "bg-emerald-50 text-emerald-700 border-emerald-200/70",
+    dot: "bg-emerald-500",
+  },
+  src_active_vancouver_events: {
+    pill: "bg-amber-100/90 text-amber-800",
+    badge: "bg-amber-50 text-amber-700 border-amber-200/70",
+    dot: "bg-amber-500",
+  },
+};
+
+const DEFAULT_SOURCE_STYLE: SourceBadgeStyle = {
+  pill: "bg-slate-100 text-slate-700",
+  badge: "bg-slate-100 text-slate-700 border-slate-200",
+  dot: "bg-slate-400",
+};
+
+function getSourceStyle(sourceId: string): SourceBadgeStyle {
+  return SOURCE_STYLE_MAP[sourceId] ?? DEFAULT_SOURCE_STYLE;
+}
+
+function getVancouverTodayDateStr(): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Vancouver",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+function shiftMonthStr(monthStr: string, delta: number): string {
+  const [y, m] = monthStr.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + delta, 1, 12, 0, 0));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function formatMonthHeading(monthStr: string): string {
+  const [y, m] = monthStr.split("-").map(Number);
+  return `${y} 年 ${m} 月`;
+}
+
+function formatSelectedDateHeading(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
+  const weekday = WEEKDAY_LABELS[dt.getUTCDay()];
+  return `${m} 月 ${d} 日（${weekday}）`;
+}
+
+function formatShortDateRange(start: string | null | undefined, end: string | null | undefined): string {
+  const s = (start ?? "").slice(0, 10);
+  const e = (end ?? s).slice(0, 10);
+  if (!s) return "";
+  const fmt = (iso: string) => {
+    const [, mm, dd] = iso.split("-");
+    return mm && dd ? `${Number(mm)}/${Number(dd)}` : iso;
+  };
+  if (!e || e === s) return fmt(s);
+  return `${fmt(s)} – ${fmt(e)}`;
+}
+
+interface CalendarCell {
+  dateStr: string;
+  dayNum: number;
+  inCurrentMonth: boolean;
+}
+
+function buildMonthGrid(monthStr: string): CalendarCell[] {
+  const [year, month] = monthStr.split("-").map(Number);
+  const firstDayOfWeek = new Date(Date.UTC(year, month - 1, 1, 12, 0, 0)).getUTCDay();
+  const daysInMonth = new Date(Date.UTC(year, month, 0, 12, 0, 0)).getUTCDate();
+  const daysInPrevMonth = new Date(Date.UTC(year, month - 1, 0, 12, 0, 0)).getUTCDate();
+
+  const prevMonthStr = shiftMonthStr(monthStr, -1);
+  const nextMonthStr = shiftMonthStr(monthStr, 1);
+
+  const cells: CalendarCell[] = [];
+
+  for (let i = firstDayOfWeek - 1; i >= 0; i--) {
+    const dayNum = daysInPrevMonth - i;
+    cells.push({
+      dateStr: `${prevMonthStr}-${String(dayNum).padStart(2, "0")}`,
+      dayNum,
+      inCurrentMonth: false,
+    });
+  }
+
+  for (let dayNum = 1; dayNum <= daysInMonth; dayNum++) {
+    cells.push({
+      dateStr: `${monthStr}-${String(dayNum).padStart(2, "0")}`,
+      dayNum,
+      inCurrentMonth: true,
+    });
+  }
+
+  const totalCells = cells.length <= 35 ? 35 : 42;
+  let nextDay = 1;
+  while (cells.length < totalCells) {
+    cells.push({
+      dateStr: `${nextMonthStr}-${String(nextDay).padStart(2, "0")}`,
+      dayNum: nextDay,
+      inCurrentMonth: false,
+    });
+    nextDay++;
+  }
+
+  return cells;
+}
+
+function findEventChannelId(channels: Channel[]): string | null {
+  if (channels.length === 0) return null;
+  const matched = channels.find((c) => /活動|生活|event|lifestyle/i.test(`${c.name} ${c.slug}`));
+  return matched?.id ?? channels[0]?.id ?? null;
+}
+
+interface EventsTabProps {
+  channels: Channel[];
+  sources: DataSource[];
+  defaultTone: PostTone;
+  refreshSignal: number;
+  removedFeedNotice?: { seq: number; ids: string[] };
+  onOpenPostComposer: (draft: PostComposeDraft | null) => void;
+  onDataMutated: () => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}
+
+export function EventsTab({
+  channels,
+  sources,
+  defaultTone,
+  refreshSignal,
+  removedFeedNotice,
+  onOpenPostComposer,
+  onDataMutated,
+  notify,
+}: EventsTabProps) {
+  const initialToday = useMemo(() => getVancouverTodayDateStr(), []);
+  const [todayDate, setTodayDate] = useState(initialToday);
+  const [currentMonth, setCurrentMonth] = useState(() => initialToday.slice(0, 7));
+  const [selectedDate, setSelectedDate] = useState(initialToday);
+  const [listScope, setListScope] = useState<"day" | "month">("day");
+
+  const [events, setEvents] = useState<FeedItem[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+
+  const [sourceId, setSourceId] = useState("");
+  const [search, setSearch] = useState("");
+  const [generatingId, setGeneratingId] = useState<string | null>(null);
+  const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+
+  const fetchSeqRef = useRef(0);
+  const hiddenIdsRef = useRef<Set<string>>(new Set());
+  const prevRemovedSeqRef = useRef<number>(removedFeedNotice?.seq ?? 0);
+
+  const eventSources = useMemo(
+    () =>
+      sources.filter((src) => (EVENT_SOURCE_IDS as readonly string[]).includes(src.id)),
+    [sources]
+  );
+
+  const loadEvents = useCallback(
+    async (options?: { silent?: boolean }) => {
+      const seq = ++fetchSeqRef.current;
+      if (!options?.silent) {
+        setLoading(true);
+      }
+      try {
+        const res = await api.getEvents({
+          month: currentMonth,
+          sourceId: sourceId || undefined,
+          search: search.trim() || undefined,
+        });
+        if (seq !== fetchSeqRef.current) return;
+        setTodayDate(res.todayDate);
+        setLastSyncedAt(res.lastSyncedAt);
+        setEvents(res.events.filter((ev) => !hiddenIdsRef.current.has(ev.id)));
+      } catch (err) {
+        if (seq !== fetchSeqRef.current) return;
+        notify("error", err instanceof Error ? err.message : "載入活動資料失敗");
+      } finally {
+        if (seq === fetchSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [currentMonth, sourceId, search, notify]
+  );
+
+  useEffect(() => {
+    const delayMs = search.trim() ? 180 : 0;
+    if (delayMs === 0) {
+      void loadEvents();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void loadEvents();
+    }, delayMs);
+    return () => window.clearTimeout(timer);
+  }, [loadEvents, refreshSignal, search]);
+
+  // Immediately hide events after successful publish at 0 ms
+  useEffect(() => {
+    if (!removedFeedNotice || removedFeedNotice.seq === prevRemovedSeqRef.current) return;
+    prevRemovedSeqRef.current = removedFeedNotice.seq;
+    if (removedFeedNotice.ids.length === 0) return;
+
+    const idSet = new Set(removedFeedNotice.ids);
+    for (const id of idSet) {
+      hiddenIdsRef.current.add(id);
+    }
+    setEvents((prev) => prev.filter((ev) => !idSet.has(ev.id)));
+  }, [removedFeedNotice]);
+
+  const calendarCells = useMemo(() => buildMonthGrid(currentMonth), [currentMonth]);
+
+  // Map each day cell in the visible month to overlapping events (starting-that-day / single-day first)
+  const eventsByDate = useMemo(() => {
+    const map = new Map<string, FeedItem[]>();
+    for (const cell of calendarCells) {
+      if (!cell.inCurrentMonth) continue;
+      const d = cell.dateStr;
+      const dayEvents: FeedItem[] = [];
+      for (const ev of events) {
+        const start = (ev.event_start_date || "").slice(0, 10);
+        const end = (ev.event_end_date || start).slice(0, 10);
+        if (start && end && start <= d && d <= end) {
+          dayEvents.push(ev);
+        }
+      }
+      if (dayEvents.length > 0) {
+        dayEvents.sort((a, b) => {
+          const aStart = (a.event_start_date || "").slice(0, 10);
+          const aEnd = (a.event_end_date || aStart).slice(0, 10);
+          const bStart = (b.event_start_date || "").slice(0, 10);
+          const bEnd = (b.event_end_date || bStart).slice(0, 10);
+          const aSingle = aStart === aEnd ? 0 : aStart === d ? 1 : 2;
+          const bSingle = bStart === bEnd ? 0 : bStart === d ? 1 : 2;
+          if (aSingle !== bSingle) return aSingle - bSingle;
+          return a.title.localeCompare(b.title);
+        });
+        map.set(d, dayEvents);
+      }
+    }
+    return map;
+  }, [calendarCells, events]);
+
+  const selectedDayEvents = useMemo(
+    () => eventsByDate.get(selectedDate) ?? [],
+    [eventsByDate, selectedDate]
+  );
+
+  const displayedEvents = listScope === "month" ? events : selectedDayEvents;
+
+  function handleChangeMonth(delta: number) {
+    const nextMonth = shiftMonthStr(currentMonth, delta);
+    setCurrentMonth(nextMonth);
+    if (nextMonth === todayDate.slice(0, 7)) {
+      setSelectedDate(todayDate);
+    } else {
+      setSelectedDate(`${nextMonth}-01`);
+    }
+  }
+
+  function handleJumpToday() {
+    setCurrentMonth(todayDate.slice(0, 7));
+    setSelectedDate(todayDate);
+    setListScope("day");
+  }
+
+  function handleSelectCell(cell: CalendarCell) {
+    if (!cell.inCurrentMonth) {
+      setCurrentMonth(cell.dateStr.slice(0, 7));
+    }
+    setSelectedDate(cell.dateStr);
+    setListScope("day");
+  }
+
+  async function handleSyncEvents() {
+    setSyncing(true);
+    try {
+      const res = await api.syncEvents();
+      notify(
+        "success",
+        `已同步 ${res.crawledCount} 個活動來源，新增 ${res.totalNewItems} 項活動`
+      );
+      await loadEvents();
+      onDataMutated();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "手動同步活動來源失敗");
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleGenerate(item: FeedItem) {
+    setGeneratingId(item.id);
+    try {
+      const targetChannelId = item.channel_id || findEventChannelId(channels);
+      const res = await api.generatePostFromFeed(item.id, {
+        channelId: targetChannelId,
+        tone: defaultTone === "serious" ? "serious" : "casual",
+        includeSourceUrl: true,
+      });
+      const metaBits: string[] = [];
+      if (res.articleEnriched) metaBits.push("已讀取原文");
+      if (res.pastPostsUsed > 0) metaBits.push(`參考 ${res.pastPostsUsed} 篇過往帖文`);
+      notify(
+        "success",
+        metaBits.length > 0
+          ? `已由 Gemini 生成活動帖文（${metaBits.join(" · ")}）`
+          : "已由 Gemini 生成活動帖文"
+      );
+      onOpenPostComposer(res.draft);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
+    } finally {
+      setGeneratingId(null);
+    }
+  }
+
+  async function handleDeleteEvent(item: FeedItem) {
+    setDeletingIds((prev) => ({ ...prev, [item.id]: true }));
+    fetchSeqRef.current++;
+    hiddenIdsRef.current.add(item.id);
+    try {
+      const res = await api.deleteFeedItem(item.id);
+      const removedIds = new Set<string>([item.id, ...(res.deletedIds ?? [])]);
+      for (const id of removedIds) {
+        hiddenIdsRef.current.add(id);
+      }
+      setEvents((prev) => prev.filter((ev) => !removedIds.has(ev.id)));
+    } catch (err) {
+      hiddenIdsRef.current.delete(item.id);
+      notify("error", err instanceof Error ? err.message : "刪除活動失敗");
+    } finally {
+      setDeletingIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Toolbar: Search, Event Source Filter & Daily Sync Button */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 sm:space-y-0 sm:flex sm:items-center sm:gap-2">
+        <div className="flex items-center gap-2 sm:flex-1">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜尋活動名稱、地點或關鍵字..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncEvents()}
+            title={
+              lastSyncedAt
+                ? `手動同步 5 個活動來源（上次更新：${formatVancouverTime(lastSyncedAt)}）`
+                : "手動同步 5 個活動來源"
+            }
+            aria-label="手動同步活動來源"
+            className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            aria-label="篩選活動來源"
+            value={sourceId}
+            onChange={(e) => setSourceId(e.target.value)}
+            className="min-w-0 flex-1 sm:flex-none sm:max-w-[220px] truncate rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+          >
+            <option value="">全部活動來源 ({eventSources.length})</option>
+            {eventSources.map((src) => (
+              <option key={src.id} value={src.id}>
+                {src.name}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncEvents()}
+            title={
+              lastSyncedAt
+                ? `手動同步 5 個活動來源（上次更新：${formatVancouverTime(lastSyncedAt)}）`
+                : "手動同步 5 個活動來源"
+            }
+            aria-label="手動同步活動來源"
+            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+        </div>
+      </div>
+
+      {/* Month Calendar Card */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        {/* Calendar Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2.5 sm:px-4">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={() => handleChangeMonth(-1)}
+              title="上個月"
+              aria-label="上個月"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <h2 className="min-w-[104px] text-center text-sm sm:text-base font-bold text-slate-900">
+              {formatMonthHeading(currentMonth)}
+            </h2>
+            <button
+              type="button"
+              onClick={() => handleChangeMonth(1)}
+              title="下個月"
+              aria-label="下個月"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            {lastSyncedAt && (
+              <span className="hidden md:inline font-mono text-[11px] text-slate-400">
+                更新於 {formatVancouverTime(lastSyncedAt)}
+              </span>
+            )}
+            <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700">
+              本月 {events.length} 項
+            </span>
+            <button
+              type="button"
+              onClick={handleJumpToday}
+              title="回到今天"
+              aria-label="回到今天"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+            >
+              <CalendarCheck className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Weekday Headers */}
+        <div className="grid grid-cols-7 border-b border-slate-200 bg-slate-50/80 text-center text-[11px] font-semibold">
+          {WEEKDAY_LABELS.map((label, idx) => (
+            <div
+              key={label}
+              className={`py-2 ${
+                idx === 0 || idx === 6 ? "text-rose-500" : "text-slate-500"
+              }`}
+            >
+              {label}
+            </div>
+          ))}
+        </div>
+
+        {/* Month Grid */}
+        {loading ? (
+          <div className="flex items-center justify-center py-16 text-xs text-slate-500">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
+            載入活動月曆中...
+          </div>
+        ) : (
+          <div className="grid grid-cols-7 divide-x divide-y divide-slate-100 border-b border-slate-100">
+            {calendarCells.map((cell) => {
+              const dayEvents = cell.inCurrentMonth ? (eventsByDate.get(cell.dateStr) ?? []) : [];
+              const isToday = cell.dateStr === todayDate;
+              const isSelected = cell.dateStr === selectedDate && listScope === "day";
+              const isPast = cell.dateStr < todayDate;
+
+              // Distinct source dot colors for compact mobile display (max 3 dots)
+              const mobileDots: string[] = [];
+              if (dayEvents.length > 0) {
+                const seenSrc = new Set<string>();
+                for (const ev of dayEvents) {
+                  if (!seenSrc.has(ev.source_id)) {
+                    seenSrc.add(ev.source_id);
+                    mobileDots.push(getSourceStyle(ev.source_id).dot);
+                    if (mobileDots.length >= 3) break;
+                  }
+                }
+              }
+
+              return (
+                <button
+                  key={cell.dateStr}
+                  type="button"
+                  onClick={() => handleSelectCell(cell)}
+                  className={`group relative flex flex-col items-center md:items-stretch justify-start p-1 sm:p-1.5 text-left transition h-13 md:h-auto md:min-h-[86px] focus:outline-none ${
+                    !cell.inCurrentMonth
+                      ? "bg-slate-50/60 text-slate-300"
+                      : isSelected
+                        ? "bg-indigo-50/70 ring-2 ring-inset ring-indigo-500"
+                        : isPast
+                          ? "bg-slate-50/30 text-slate-400 hover:bg-slate-50"
+                          : "bg-white hover:bg-slate-50/80"
+                  }`}
+                >
+                  <div className="flex w-full items-center justify-center md:justify-between">
+                    <span
+                      className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-semibold ${
+                        isToday
+                          ? "bg-slate-900 text-white"
+                          : isSelected
+                            ? "text-indigo-700"
+                            : cell.inCurrentMonth
+                              ? "text-slate-700"
+                              : "text-slate-300"
+                      }`}
+                    >
+                      {cell.dayNum}
+                    </span>
+                    {dayEvents.length > 0 && (
+                      <span className="hidden md:inline-flex rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono font-medium text-slate-500 leading-none">
+                        {dayEvents.length}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Mobile: crisp source dots + count */}
+                  {dayEvents.length > 0 && (
+                    <div className="mt-1 flex md:hidden items-center justify-center gap-0.5">
+                      {mobileDots.map((dotCls, idx) => (
+                        <span key={idx} className={`h-1.5 w-1.5 rounded-full ${dotCls}`} />
+                      ))}
+                      {dayEvents.length > 3 && (
+                        <span className="text-[9px] font-mono font-semibold text-slate-500 leading-none">
+                          {dayEvents.length}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Desktop: event title pills */}
+                  {dayEvents.length > 0 && (
+                    <div className="mt-1 hidden md:flex flex-col gap-0.5 min-w-0">
+                      {dayEvents.slice(0, 2).map((ev) => (
+                        <span
+                          key={ev.id}
+                          title={ev.title}
+                          className={`block truncate rounded px-1.5 py-0.5 text-[10px] font-medium leading-tight ${
+                            getSourceStyle(ev.source_id).pill
+                          }`}
+                        >
+                          {ev.title}
+                        </span>
+                      ))}
+                      {dayEvents.length > 2 && (
+                        <span className="px-1 text-[10px] font-medium text-slate-400">
+                          +{dayEvents.length - 2} 項
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Source Color Legend (compact wrap) */}
+        {eventSources.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-slate-50/70 px-3.5 py-2 text-[11px] text-slate-600">
+            {eventSources.map((src) => {
+              const st = getSourceStyle(src.id);
+              const active = sourceId === src.id;
+              return (
+                <button
+                  key={src.id}
+                  type="button"
+                  onClick={() => setSourceId((curr) => (curr === src.id ? "" : src.id))}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 transition ${
+                    active ? "bg-slate-900 text-white" : "hover:bg-slate-200/70"
+                  }`}
+                >
+                  <span className={`h-2 w-2 rounded-full ${active ? "bg-white" : st.dot}`} />
+                  <span className="truncate max-w-[160px]">{src.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Selected Day / Full Month Event List Panel */}
+      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2.5 sm:px-4">
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-slate-900">
+            <CalendarDays className="h-4 w-4 text-indigo-600 shrink-0" />
+            <span>
+              {listScope === "day"
+                ? `${formatSelectedDateHeading(selectedDate)} 活動`
+                : `${formatMonthHeading(currentMonth)} 全部活動`}
+            </span>
+            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+              {displayedEvents.length}
+            </span>
+          </div>
+
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setListScope("day")}
+              className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                listScope === "day"
+                  ? "bg-slate-900 text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              當日 ({selectedDayEvents.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setListScope("month")}
+              className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                listScope === "month"
+                  ? "bg-slate-900 text-white"
+                  : "text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              本月全部 ({events.length})
+            </button>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="flex items-center justify-center py-10 text-xs text-slate-500">
+            <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
+            載入中...
+          </div>
+        ) : displayedEvents.length === 0 ? (
+          <div className="px-6 py-10 text-center space-y-2">
+            <p className="text-xs sm:text-sm font-medium text-slate-600">
+              {listScope === "day"
+                ? `${formatSelectedDateHeading(selectedDate)} 目前沒有活動資料`
+                : `${formatMonthHeading(currentMonth)} 目前沒有活動資料`}
+            </p>
+            {listScope === "day" && events.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setListScope("month")}
+                title={`檢視本月全部 ${events.length} 項活動`}
+                aria-label={`檢視本月全部 ${events.length} 項活動`}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+              >
+                <CalendarRange className="h-4 w-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => void handleSyncEvents()}
+                title="立即同步活動資料來源"
+                aria-label="立即同步活動資料來源"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {displayedEvents.map((item) => {
+              const isGenerating = generatingId === item.id;
+              const isDeleting = Boolean(deletingIds[item.id]);
+              const srcStyle = getSourceStyle(item.source_id);
+              const dateRange = formatShortDateRange(item.event_start_date, item.event_end_date);
+              const isOngoingMultiDay =
+                Boolean(item.event_start_date && item.event_end_date) &&
+                item.event_start_date !== item.event_end_date &&
+                (item.event_start_date ?? "") <= todayDate &&
+                (item.event_end_date ?? "") >= todayDate;
+              const cleanedBadge = item.price_text
+                ? item.price_text.replace(/^免費(?:\s*·\s*)?/, "").trim() || null
+                : null;
+
+              let officialWebsite: string | null = null;
+              try {
+                const meta = JSON.parse(item.metadata_json || "{}") as {
+                  officialWebsite?: string;
+                };
+                if (
+                  typeof meta.officialWebsite === "string" &&
+                  /^https?:\/\//i.test(meta.officialWebsite)
+                ) {
+                  officialWebsite = meta.officialWebsite.trim();
+                }
+              } catch {
+                // Ignore malformed metadata
+              }
+
+              return (
+                <article
+                  key={item.id}
+                  className="flex items-start gap-2.5 px-3 py-2.5 transition hover:bg-slate-50/70"
+                >
+                  {item.image_url && (
+                    <div className="h-14 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 sm:h-15 sm:w-24">
+                      <img
+                        src={item.image_url}
+                        alt=""
+                        loading="lazy"
+                        className="h-full w-full object-cover"
+                        onError={(e) => {
+                          (e.currentTarget.parentElement as HTMLElement).style.display = "none";
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                      <span
+                        className={`max-w-full truncate rounded border px-1.5 py-0.5 font-medium leading-none ${srcStyle.badge}`}
+                      >
+                        {item.source_name ?? "活動來源"}
+                      </span>
+                      {dateRange && (
+                        <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-slate-700">
+                          {dateRange}
+                        </span>
+                      )}
+                      {isOngoingMultiDay && (
+                        <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700">
+                          進行中
+                        </span>
+                      )}
+                      {cleanedBadge && (
+                        <span className="max-w-full truncate rounded bg-orange-50 px-1.5 py-0.5 font-medium leading-none text-orange-700">
+                          {cleanedBadge}
+                        </span>
+                      )}
+                      {officialWebsite && (
+                        <a
+                          href={officialWebsite}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={`開啟活動官方網站：${officialWebsite}`}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700 transition hover:bg-indigo-100"
+                        >
+                          <Globe className="h-3 w-3" />
+                          官網
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <h3 className="text-[13px] sm:text-sm font-semibold leading-snug text-slate-900">
+                          <a
+                            href={officialWebsite || item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="break-words hover:text-indigo-700 hover:underline"
+                          >
+                            {item.title}
+                          </a>
+                        </h3>
+
+                        {item.summary && (
+                          <p className="line-clamp-2 text-xs leading-snug text-slate-500">
+                            {item.summary}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={isGenerating}
+                          onClick={() => void handleGenerate(item)}
+                          title="生成活動帖文"
+                          aria-label="生成活動帖文"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                        >
+                          {isGenerating ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleDeleteEvent(item)}
+                          title="刪除活動"
+                          aria-label="刪除活動"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

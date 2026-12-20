@@ -4,14 +4,18 @@ import {
   Calendar,
   ChevronLeft,
   ChevronRight,
+  Clock,
   ExternalLink,
   Eye,
   Heart,
+  Info,
   Loader2,
   MessageCircle,
+  Pencil,
   Plus,
   RefreshCw,
   Repeat2,
+  Save,
   Search,
   X,
 } from "lucide-react";
@@ -32,7 +36,18 @@ interface PostsTabProps {
   defaultSyncLimit: number;
   refreshSignal: number;
   onOpenComposer: () => void;
+  onPostUpdated?: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
+}
+
+function detectChannelIdFromContent(content: string, channels: Channel[]): string | null {
+  const match = content.trimStart().match(/^【([^】]{1,20})】/);
+  if (!match?.[1]) return null;
+  const label = match[1].trim();
+  const exact = channels.find((c) => c.name === label);
+  if (exact) return exact.id;
+  const partial = channels.find((c) => label.includes(c.name) || c.name.includes(label));
+  return partial?.id ?? null;
 }
 
 function normalizeSyncLimit(val: number | undefined): number {
@@ -45,6 +60,7 @@ export function PostsTab({
   defaultSyncLimit,
   refreshSignal,
   onOpenComposer,
+  onPostUpdated,
   notify,
 }: PostsTabProps) {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -61,6 +77,11 @@ export function PostsTab({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [syncLimit, setSyncLimit] = useState<number>(() => normalizeSyncLimit(defaultSyncLimit));
+  const [editingPost, setEditingPost] = useState<Post | null>(null);
+  const [editContent, setEditContent] = useState("");
+  const [editChannelId, setEditChannelId] = useState<string>("");
+  const [editTopicTag, setEditTopicTag] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
   const fetchSeqRef = useRef(0);
 
   useEffect(() => {
@@ -169,8 +190,75 @@ export function PostsTab({
     }
   }
 
+  function openEditModal(post: Post) {
+    const detected = detectChannelIdFromContent(post.content, channels);
+    setEditingPost(post);
+    setEditContent(post.content);
+    setEditChannelId(detected ?? post.channel_id ?? "");
+    setEditTopicTag(post.topic_tag ?? "");
+  }
+
+  function handleEditChannelChange(nextChannelId: string) {
+    setEditChannelId(nextChannelId);
+    const chosen = channels.find((c) => c.id === nextChannelId);
+    if (!chosen) return;
+    setEditContent((prev) => {
+      const trimmed = prev.trimStart();
+      if (/^【[^】]{1,20}】/.test(trimmed)) {
+        return trimmed.replace(/^【[^】]{1,20}】\s*/, `【${chosen.name}】`);
+      }
+      return `【${chosen.name}】${trimmed}`;
+    });
+  }
+
+  function handleEditContentChange(nextContent: string) {
+    setEditContent(nextContent);
+    const detected = detectChannelIdFromContent(nextContent, channels);
+    if (detected) {
+      setEditChannelId(detected);
+    }
+  }
+
+  async function handleSavePostEdit() {
+    if (!editingPost) return;
+    const trimmed = editContent.trim();
+    if (!trimmed) {
+      notify("error", "帖文內容不能為空");
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const res = await api.updatePost(editingPost.id, {
+        content: trimmed,
+        channel_id: editChannelId || null,
+        topic_tag: editTopicTag.trim() || null,
+      });
+      setPosts((prev) => prev.map((p) => (p.id === res.post.id ? res.post : p)));
+      notify("success", "已更新帖文內容與分台記錄");
+      setEditingPost(null);
+      onPostUpdated?.();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "儲存帖文記錄失敗");
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const pageNumbers = getVisiblePageNumbers(page, totalPages);
+
+  const editWindowInfo = (() => {
+    if (!editingPost) return { canEditOnThreads: false, minutesRemaining: 0 };
+    const ts = Date.parse(editingPost.published_at || editingPost.created_at);
+    if (!Number.isFinite(ts)) return { canEditOnThreads: false, minutesRemaining: 0 };
+    const elapsedMin = (Date.now() - ts) / 60_000;
+    const remaining = Math.ceil(15 - elapsedMin);
+    return {
+      canEditOnThreads:
+        elapsedMin >= 0 && elapsedMin <= 15 && Boolean(editingPost.threads_permalink),
+      minutesRemaining: Math.max(1, remaining),
+    };
+  })();
 
   return (
     <div className="space-y-4">
@@ -444,18 +532,29 @@ export function PostsTab({
                     </span>
                   </div>
 
-                  {post.threads_permalink && (
-                    <a
-                      href={post.threads_permalink}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="開啟 Threads 原帖"
-                      aria-label="開啟 Threads 原帖"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-indigo-600 hover:bg-indigo-50"
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(post)}
+                      title="編輯帖文與分台記錄"
+                      aria-label="編輯帖文與分台記錄"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900"
                     >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    {post.threads_permalink && (
+                      <a
+                        href={post.threads_permalink}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="開啟 Threads 原帖"
+                        aria-label="開啟 Threads 原帖"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-indigo-600 hover:bg-indigo-50"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
                 </div>
               </article>
             ))}
@@ -526,6 +625,139 @@ export function PostsTab({
                 </button>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Edit Local Post Record Modal */}
+      {editingPost && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs">
+          <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
+              <div className="flex items-center gap-2">
+                <Pencil className="h-4 w-4 text-slate-700" />
+                <h3 className="text-sm sm:text-base font-bold text-slate-900">編輯帖文記錄</h3>
+              </div>
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => setEditingPost(null)}
+                title="關閉"
+                aria-label="關閉"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
+              {editWindowInfo.canEditOnThreads ? (
+                <div className="flex items-start justify-between gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3">
+                  <div className="flex min-w-0 items-start gap-2 text-xs text-emerald-900">
+                    <Clock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <p className="leading-relaxed">
+                      此帖文尚在 Threads <strong>15 分鐘原帖編輯時限內</strong>（約剩{" "}
+                      {editWindowInfo.minutesRemaining} 分鐘）。因 Meta Threads API
+                      不支援直接修改已發佈帖文，請點右側按鈕於 Threads 修改原文以保留互動數據，並於此同步儲存記錄。
+                    </p>
+                  </div>
+                  <a
+                    href={editingPost.threads_permalink ?? "#"}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="前往 Threads 原帖編輯"
+                    aria-label="前往 Threads 原帖編輯"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white hover:bg-emerald-800"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                </div>
+              ) : (
+                <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                  <p className="leading-relaxed">
+                    Meta Threads API 不提供編輯已發佈帖文介面（Threads 原生僅限發佈後 15
+                    分鐘內編輯）。於此處修改會同步更新系統記錄與「數據分析」分台統計，且分台會自動跟隨帖文開頭的{" "}
+                    <span className="font-mono font-medium text-slate-800">【XX台】</span>。
+                  </p>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">分台</label>
+                  <select
+                    value={editChannelId}
+                    onChange={(e) => handleEditChannelChange(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                  >
+                    <option value="">未分類</option>
+                    {channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">主題標籤</label>
+                  <input
+                    type="text"
+                    value={editTopicTag}
+                    onChange={(e) => setEditTopicTag(e.target.value)}
+                    placeholder="例如：加拿大加拿大加拿大"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-xs font-medium text-slate-700">帖文內容</label>
+                  <span
+                    className={`font-mono text-xs ${
+                      editContent.trim().length > 500 ? "font-semibold text-amber-600" : "text-slate-400"
+                    }`}
+                  >
+                    {editContent.trim().length} / 500
+                  </span>
+                </div>
+                <textarea
+                  rows={7}
+                  value={editContent}
+                  onChange={(e) => handleEditContentChange(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
+              <button
+                type="button"
+                disabled={savingEdit}
+                onClick={() => setEditingPost(null)}
+                title="取消"
+                aria-label="取消"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={savingEdit || !editContent.trim()}
+                onClick={() => void handleSavePostEdit()}
+                title="儲存變更"
+                aria-label="儲存變更"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingEdit ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

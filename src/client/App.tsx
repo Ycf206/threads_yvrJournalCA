@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
+  CalendarDays,
   FileText,
   Lock,
   LogOut,
@@ -12,7 +13,14 @@ import {
   Tag,
   Loader2,
 } from "lucide-react";
-import type { Channel, DataSource, FlippFlyer, PostComposeDraft, SystemStatus } from "../shared/types";
+import type {
+  AmazonDeal,
+  Channel,
+  DataSource,
+  FlippFlyer,
+  PostComposeDraft,
+  SystemStatus,
+} from "../shared/types";
 import { api, ApiError, type FeedResponse } from "./api";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { FeedTab } from "./tabs/FeedTab";
@@ -23,6 +31,12 @@ const PostEditorModal = lazy(() =>
 );
 const FlyerEditorModal = lazy(() =>
   import("./components/FlyerEditorModal").then((m) => ({ default: m.FlyerEditorModal }))
+);
+const AmazonEditorModal = lazy(() =>
+  import("./components/AmazonEditorModal").then((m) => ({ default: m.AmazonEditorModal }))
+);
+const EventsTab = lazy(() =>
+  import("./tabs/EventsTab").then((m) => ({ default: m.EventsTab }))
 );
 const SourcesTab = lazy(() =>
   import("./tabs/SourcesTab").then((m) => ({ default: m.SourcesTab }))
@@ -46,7 +60,16 @@ const LogsTab = lazy(() =>
   import("./tabs/LogsTab").then((m) => ({ default: m.LogsTab }))
 );
 
-type TabId = "feed" | "sources" | "amazon" | "flyer" | "posts" | "analytics" | "settings" | "logs";
+type TabId =
+  | "feed"
+  | "events"
+  | "sources"
+  | "amazon"
+  | "flyer"
+  | "posts"
+  | "analytics"
+  | "settings"
+  | "logs";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("feed");
@@ -72,15 +95,26 @@ export function App() {
     seq: 0,
     ids: [],
   });
+  const [removedAmazonDealNotice, setRemovedAmazonDealNotice] = useState<{
+    seq: number;
+    ids: string[];
+  }>({
+    seq: 0,
+    ids: [],
+  });
 
   const handleInitialFeedConsumed = useCallback(() => {
     setInitialFeed(null);
   }, []);
 
-  // Post Composer modal & dedicated Flyer Composer modal
+  // Post Composer modal, dedicated Flyer Composer modal, & dedicated Amazon Composer modal
   const [editorOpen, setEditorOpen] = useState(false);
   const [editorDraft, setEditorDraft] = useState<PostComposeDraft | null>(null);
   const [activeFlyerForEditor, setActiveFlyerForEditor] = useState<FlippFlyer | null>(null);
+  const [amazonEditorState, setAmazonEditorState] = useState<{
+    open: boolean;
+    deal: AmazonDeal | null;
+  }>({ open: false, deal: null });
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -165,7 +199,13 @@ export function App() {
 
   function handleSelectTab(tabId: TabId) {
     if (tabId === activeTab) {
-      if (tabId === "feed" || tabId === "flyer" || tabId === "posts") {
+      if (
+        tabId === "feed" ||
+        tabId === "events" ||
+        tabId === "amazon" ||
+        tabId === "flyer" ||
+        tabId === "posts"
+      ) {
         setRefreshSignal((s) => s + 1);
       } else if (tabId === "sources" || tabId === "settings") {
         void loadBootstrap({ silent: true });
@@ -269,7 +309,41 @@ export function App() {
             {loginBusy ? "驗證中..." : "登入"}
           </button>
         </form>
-        <ToastContainer
+        {amazonEditorState.open && status && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+              <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
+                載入 Amazon 編輯器中...
+              </div>
+            </div>
+          }
+        >
+          <AmazonEditorModal
+            key={amazonEditorState.deal?.id ?? "amazon-manual"}
+            deal={amazonEditorState.deal}
+            channels={channels}
+            initialStyleReference={status.amazonStyleReference}
+            username={status.threadsToken.username ?? "yvr_journal.ca"}
+            r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+            onClose={() => setAmazonEditorState({ open: false, deal: null })}
+            onPublished={({ publishedAmazonDealIds }) => {
+              if (publishedAmazonDealIds.length > 0) {
+                setRemovedAmazonDealNotice((prev) => ({
+                  seq: prev.seq + 1,
+                  ids: publishedAmazonDealIds,
+                }));
+              }
+              void loadBootstrap({ silent: true });
+              setRefreshSignal((s) => s + 1);
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
+      <ToastContainer
           toasts={toasts}
           onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
         />
@@ -279,6 +353,7 @@ export function App() {
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
+    { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
     { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
@@ -393,6 +468,22 @@ export function App() {
                   </div>
                 }
               >
+                {activeTab === "events" && (
+                  <EventsTab
+                    channels={channels}
+                    sources={sources}
+                    defaultTone={status.geminiDefaultTone}
+                    refreshSignal={refreshSignal}
+                    removedFeedNotice={removedFeedNotice}
+                    onOpenPostComposer={(draft) => openPostComposer(draft)}
+                    onDataMutated={() => {
+                      void loadBootstrap({ silent: true });
+                      setRefreshSignal((s) => s + 1);
+                    }}
+                    notify={notify}
+                  />
+                )}
+
                 {activeTab === "sources" && (
                   <SourcesTab
                     sources={sources}
@@ -407,14 +498,9 @@ export function App() {
 
                 {activeTab === "amazon" && (
                   <AmazonTab
-                    channels={channels}
-                    initialStyleReference={status.amazonStyleReference}
-                    username={status.threadsToken.username ?? "yvr_journal.ca"}
-                    r2UploadsConfigured={status.secrets.r2UploadsConfigured}
-                    onPublished={() => {
-                      void loadBootstrap({ silent: true });
-                      setRefreshSignal((s) => s + 1);
-                    }}
+                    refreshSignal={refreshSignal}
+                    removedDealNotice={removedAmazonDealNotice}
+                    onOpenAmazonEditor={(deal) => setAmazonEditorState({ open: true, deal })}
                     notify={notify}
                   />
                 )}
@@ -434,6 +520,9 @@ export function App() {
                     defaultSyncLimit={status.threadsSyncLimit}
                     refreshSignal={refreshSignal}
                     onOpenComposer={() => openPostComposer(null)}
+                    onPostUpdated={() => {
+                      void loadBootstrap({ silent: true });
+                    }}
                     notify={notify}
                   />
                 )}
@@ -509,6 +598,40 @@ export function App() {
             onPublished={({ publishedFlyerIds }) => {
               if (publishedFlyerIds.length > 0) {
                 setRemovedFlyerNotice((prev) => ({ seq: prev.seq + 1, ids: publishedFlyerIds }));
+              }
+              void loadBootstrap({ silent: true });
+              setRefreshSignal((s) => s + 1);
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
+      {amazonEditorState.open && status && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+              <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
+                載入 Amazon 編輯器中...
+              </div>
+            </div>
+          }
+        >
+          <AmazonEditorModal
+            key={amazonEditorState.deal?.id ?? "amazon-manual"}
+            deal={amazonEditorState.deal}
+            channels={channels}
+            initialStyleReference={status.amazonStyleReference}
+            username={status.threadsToken.username ?? "yvr_journal.ca"}
+            r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+            onClose={() => setAmazonEditorState({ open: false, deal: null })}
+            onPublished={({ publishedAmazonDealIds }) => {
+              if (publishedAmazonDealIds.length > 0) {
+                setRemovedAmazonDealNotice((prev) => ({
+                  seq: prev.seq + 1,
+                  ids: publishedAmazonDealIds,
+                }));
               }
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);
