@@ -16,6 +16,52 @@ export interface ExtractedPageContent {
   bodyText: string;
   publishedAt: string | null;
   imageUrl: string | null;
+  eventStartDate?: string | null;
+  eventEndDate?: string | null;
+  eventTimeText?: string | null;
+  eventLocation?: string | null;
+}
+
+const VANCOUVER_HM_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Vancouver",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function formatEventTimestampToHm(raw: string | undefined): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || /^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  // Timezone-aware ISO timestamp -> convert to Vancouver local HH:mm
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const ms = Date.parse(trimmed);
+    if (!Number.isFinite(ms)) return null;
+    const hm = VANCOUVER_HM_FMT.format(new Date(ms)).replace(/^24:/, "00:");
+    return hm === "00:00" || hm === "23:59" ? null : hm;
+  }
+  // Naive local datetime like "2026-12-21T19:00:00" or "2026-12-21 19:00"
+  const match = trimmed.match(/[T\s](\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const hm = `${match[1].padStart(2, "0")}:${match[2]}`;
+  return hm === "00:00" || hm === "23:59" ? null : hm;
+}
+
+function buildEventTimeTextFromIso(startRaw?: string, endRaw?: string): string | null {
+  const startHm = formatEventTimestampToHm(startRaw);
+  const endHm = formatEventTimestampToHm(endRaw);
+  if (startHm && endHm && endHm !== startHm) return `${startHm} – ${endHm}`;
+  return startHm || endHm || null;
+}
+
+function extractLabeledField(lines: string[], labelPattern: RegExp): string | null {
+  for (const line of lines) {
+    const match = line.match(labelPattern);
+    const val = match?.[1]?.trim();
+    if (val && val.length >= 2 && val.length <= 160) {
+      return val;
+    }
+  }
+  return null;
 }
 
 function trimTrailingUrlPunctuation(raw: string): string {
@@ -260,22 +306,28 @@ function extractJsonLdSummary(html: string): {
       out.endDate = obj.endDate.trim();
     }
     if (!out.location && obj.location && typeof obj.location === "object") {
-      const loc = obj.location as Record<string, unknown>;
-      const locName = typeof loc.name === "string" ? cleanTextFragment(loc.name) : "";
-      const addr =
-        typeof loc.address === "string"
-          ? cleanTextFragment(loc.address)
-          : loc.address && typeof loc.address === "object"
-            ? [
-                (loc.address as Record<string, unknown>).streetAddress,
-                (loc.address as Record<string, unknown>).addressLocality,
-              ]
-                .filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
-                .map(cleanTextFragment)
-                .join(", ")
-            : "";
-      const combinedLoc = [locName, addr].filter(Boolean).join(" — ");
-      if (combinedLoc) out.location = combinedLoc.slice(0, 180);
+      const rawLoc = Array.isArray(obj.location) ? obj.location[0] : obj.location;
+      if (rawLoc && typeof rawLoc === "object") {
+        const loc = rawLoc as Record<string, unknown>;
+        const locName = typeof loc.name === "string" ? cleanTextFragment(loc.name) : "";
+        const addr =
+          typeof loc.address === "string"
+            ? cleanTextFragment(loc.address)
+            : loc.address && typeof loc.address === "object"
+              ? [
+                  (loc.address as Record<string, unknown>).streetAddress,
+                  (loc.address as Record<string, unknown>).addressLocality,
+                ]
+                  .filter((x): x is string => typeof x === "string" && Boolean(x.trim()))
+                  .map(cleanTextFragment)
+                  .join(", ")
+              : "";
+        const combinedLoc =
+          locName && addr && !addr.toLowerCase().startsWith(locName.toLowerCase())
+            ? `${locName}（${addr}）`
+            : locName || addr;
+        if (combinedLoc) out.location = combinedLoc.slice(0, 180);
+      }
     }
     if (!out.price && obj.offers && typeof obj.offers === "object") {
       const offers = Array.isArray(obj.offers)
@@ -371,13 +423,41 @@ export function extractPageContentFromHtml(html: string, finalUrl: string): Extr
 
   const description = preview.description || jsonLd.description || null;
 
+  // Derive structured event date/time/location from JSON-LD, <time datetime="...">, or explicit labeled lines
+  const eventStartDate = jsonLd.startDate?.slice(0, 10) || null;
+  const eventEndDate = jsonLd.endDate?.slice(0, 10) || eventStartDate;
+  let eventTimeText = buildEventTimeTextFromIso(jsonLd.startDate, jsonLd.endDate);
+  if (!eventTimeText) {
+    const timeTagMatch = strippedHtml.match(/<time\b[^>]+datetime=["']([^"']+)["']/i);
+    if (timeTagMatch?.[1]) {
+      eventTimeText = formatEventTimestampToHm(timeTagMatch[1]);
+    }
+  }
+  if (!eventTimeText) {
+    const labeledTime = extractLabeledField(
+      paragraphs,
+      /^(?:time|hours|when|時間)\s*[:：]\s*(.+)$/i
+    );
+    if (labeledTime && /(?:\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.)|\d{1,2}:\d{2}|all\s*day|全天)/i.test(labeledTime)) {
+      eventTimeText = labeledTime.slice(0, 80);
+    }
+  }
+  const eventLocation =
+    jsonLd.location ||
+    extractLabeledField(
+      paragraphs,
+      /^(?:location|venue|where|address|地點)\s*[:：]\s*(.+)$/i
+    ) ||
+    null;
+
   const bodyParts: string[] = [];
   if (jsonLd.startDate) {
     bodyParts.push(
       `活動日期：${jsonLd.startDate}${jsonLd.endDate && jsonLd.endDate !== jsonLd.startDate ? ` 至 ${jsonLd.endDate}` : ""}`
     );
   }
-  if (jsonLd.location) bodyParts.push(`地點：${jsonLd.location}`);
+  if (eventTimeText) bodyParts.push(`時間：${eventTimeText}`);
+  if (eventLocation) bodyParts.push(`地點：${eventLocation}`);
   if (jsonLd.price) bodyParts.push(`價格：${jsonLd.price}`);
   if (description) bodyParts.push(description);
   if (jsonLd.articleBody && jsonLd.articleBody.length >= 260) {
@@ -414,6 +494,10 @@ export function extractPageContentFromHtml(html: string, finalUrl: string): Extr
     bodyText,
     publishedAt,
     imageUrl: preview.imageUrl,
+    eventStartDate,
+    eventEndDate,
+    eventTimeText,
+    eventLocation,
   };
 }
 

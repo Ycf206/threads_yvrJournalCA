@@ -4,17 +4,24 @@ import {
   CalendarCheck,
   CalendarDays,
   CalendarRange,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Edit3,
   Globe,
   Info,
   Loader2,
+  MapPin,
+  Plus,
   RefreshCw,
+  Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import {
   EVENT_SOURCE_IDS,
@@ -131,6 +138,105 @@ function formatOrangeDateLabel(item: FeedItem): string | null {
   if (!s) return null;
   if (!e || e === s) return s;
   return `${s} 至 ${e}`;
+}
+
+interface ParsedEventDetailData {
+  dateText: string | null;
+  timeText: string | null;
+  locationText: string | null;
+  extraText: string;
+  officialWebsite: string | null;
+  detailsEnriched: boolean;
+}
+
+function buildEventDetailData(item: FeedItem): ParsedEventDetailData {
+  let meta: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(item.metadata_json || "{}");
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      meta = parsed as Record<string, unknown>;
+    }
+  } catch {
+    meta = {};
+  }
+
+  let officialWebsite: string | null = null;
+  if (typeof meta.officialWebsite === "string" && /^https?:\/\//i.test(meta.officialWebsite)) {
+    officialWebsite = meta.officialWebsite.trim();
+  }
+
+  const lines = (item.summary ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let dateFromSummary: string | null = null;
+  let timeFromSummary: string | null = null;
+  let locationFromSummary: string | null = null;
+  const extraLines: string[] = [];
+
+  for (const line of lines) {
+    if (line.startsWith("活動日期：")) {
+      const rawVal = line.slice("活動日期：".length).trim();
+      const inlineTimeMatch = rawVal.match(/[（(]([^）)]*(?:am|pm|\d{1,2}:\d{2}|全天)[^）)]*)[）)]/i);
+      if (inlineTimeMatch?.[1] && !timeFromSummary) {
+        timeFromSummary = inlineTimeMatch[1].trim();
+      }
+      const cleanDate = rawVal
+        .replace(/\s*[（(][^）)]*(?:am|pm|\d{1,2}:\d{2}|全天)[^）)]*[）)]\s*/gi, "")
+        .trim();
+      if (cleanDate && !dateFromSummary) {
+        dateFromSummary = cleanDate;
+      }
+      continue;
+    }
+    if (line.startsWith("時間：")) {
+      const val = line.slice("時間：".length).trim();
+      if (val && !timeFromSummary) timeFromSummary = val;
+      continue;
+    }
+    if (line.startsWith("地點：")) {
+      const val = line.slice("地點：".length).trim();
+      if (val && !locationFromSummary) locationFromSummary = val;
+      continue;
+    }
+    if (/^來源：Vancity\.me/i.test(line)) {
+      continue;
+    }
+    extraLines.push(line);
+  }
+
+  const start = (item.event_start_date ?? "").slice(0, 10);
+  const end = (item.event_end_date ?? start).slice(0, 10);
+  const dateFromFields = start ? (end && end !== start ? `${start} 至 ${end}` : start) : null;
+  const dateText = dateFromFields || dateFromSummary || formatOrangeDateLabel(item);
+
+  const metaTime = typeof meta.timeText === "string" ? meta.timeText.trim() : "";
+  const timeText = timeFromSummary || metaTime || null;
+
+  const metaVenue = typeof meta.venue === "string" ? meta.venue.trim() : "";
+  const metaAddress = typeof meta.address === "string" ? meta.address.trim() : "";
+  const metaCity = typeof meta.city === "string" ? meta.city.trim() : "";
+  let metaLoc = "";
+  if (metaVenue) {
+    const sub = metaAddress || metaCity;
+    metaLoc =
+      sub && !metaVenue.toLowerCase().includes(sub.toLowerCase())
+        ? `${metaVenue}（${sub}）`
+        : metaVenue;
+  } else {
+    metaLoc = metaAddress || metaCity;
+  }
+  const locationText = locationFromSummary || metaLoc || null;
+
+  return {
+    dateText,
+    timeText,
+    locationText,
+    extraText: extraLines.join("\n"),
+    officialWebsite,
+    detailsEnriched: Boolean(meta.detailsEnriched),
+  };
 }
 
 interface CalendarCell {
@@ -320,9 +426,12 @@ interface EventsTabProps {
   channels: Channel[];
   sources: DataSource[];
   defaultTone: PostTone;
+  initialStyleReference: string;
+  initialWritingRules: string[];
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
+  onStyleSettingsSaved: (nextStyle: string, nextRules: string[]) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -331,9 +440,12 @@ export const EventsTab = memo(function EventsTab({
   channels,
   sources,
   defaultTone,
+  initialStyleReference,
+  initialWritingRules,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
+  onStyleSettingsSaved,
   onDataMutated,
   notify,
 }: EventsTabProps) {
@@ -359,11 +471,31 @@ export const EventsTab = memo(function EventsTab({
   const [search, setSearch] = useState("");
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+  const [enrichingIds, setEnrichingIds] = useState<Record<string, boolean>>({});
+
+  // Dedicated Event Style Reference & Writing Rules Settings Modal
+  const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [styleDraft, setStyleDraft] = useState(initialStyleReference);
+  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
+  const [newRuleText, setNewRuleText] = useState("");
+  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
+  const [editingRuleText, setEditingRuleText] = useState("");
+  const [savingStyle, setSavingStyle] = useState(false);
 
   const fetchSeqRef = useRef(0);
   const hiddenIdsRef = useRef<Set<string>>(new Set());
+  const enrichAttemptedRef = useRef<Set<string>>(new Set());
   const prevRemovedSeqRef = useRef<number>(removedFeedNotice?.seq ?? 0);
   const userSelectedDateRef = useRef(false);
+  const rulesListRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setStyleDraft(initialStyleReference);
+  }, [initialStyleReference]);
+
+  useEffect(() => {
+    setRulesDraft(initialWritingRules);
+  }, [initialWritingRules]);
 
   const tomorrowDate = useMemo(() => shiftDateStr(todayDate, 1), [todayDate]);
 
@@ -428,7 +560,11 @@ export const EventsTab = memo(function EventsTab({
     for (const id of idSet) {
       hiddenIdsRef.current.add(id);
     }
-    setEvents((prev) => prev.filter((ev) => !idSet.has(ev.id)));
+    setEvents((prev) =>
+      prev.filter(
+        (ev) => !idSet.has(ev.id) && !(ev.merged_ids?.some((mid) => idSet.has(mid)))
+      )
+    );
   }, [removedFeedNotice]);
 
   // Strictly retain only today, ongoing, and future events (never display ended events)
@@ -594,6 +730,126 @@ export const EventsTab = memo(function EventsTab({
     setListScope("day");
   }
 
+  function openStyleModal() {
+    setStyleDraft(initialStyleReference);
+    setRulesDraft(initialWritingRules);
+    setNewRuleText("");
+    setEditingRuleIdx(null);
+    setEditingRuleText("");
+    setStyleModalOpen(true);
+  }
+
+  function handleAddEventRule(e: React.FormEvent) {
+    e.preventDefault();
+    const text = newRuleText.trim();
+    if (!text) return;
+    setRulesDraft((prev) => [...prev, text]);
+    setNewRuleText("");
+    requestAnimationFrame(() => {
+      const el = rulesListRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  }
+
+  function handleSaveEditedEventRule(index: number) {
+    const text = editingRuleText.trim();
+    if (!text) {
+      setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    } else {
+      setRulesDraft((prev) => prev.map((r, i) => (i === index ? text : r)));
+    }
+    setEditingRuleIdx(null);
+  }
+
+  function handleDeleteEventRule(index: number) {
+    setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    if (editingRuleIdx === index) {
+      setEditingRuleIdx(null);
+    } else if (editingRuleIdx !== null && editingRuleIdx > index) {
+      setEditingRuleIdx(editingRuleIdx - 1);
+    }
+  }
+
+  async function handleSaveStyleSettings() {
+    let finalRules = [...rulesDraft];
+    if (editingRuleIdx !== null && editingRuleIdx < finalRules.length) {
+      const edited = editingRuleText.trim();
+      if (edited) {
+        finalRules[editingRuleIdx] = edited;
+      } else {
+        finalRules = finalRules.filter((_, i) => i !== editingRuleIdx);
+      }
+    }
+    const pendingNew = newRuleText.trim();
+    if (pendingNew) {
+      finalRules.push(pendingNew);
+    }
+    finalRules = finalRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+
+    setSavingStyle(true);
+    try {
+      await api.updateSettings({
+        eventStyleReference: styleDraft,
+        eventWritingRules: finalRules,
+      });
+      setRulesDraft(finalRules);
+      setNewRuleText("");
+      setEditingRuleIdx(null);
+      onStyleSettingsSaved(styleDraft, finalRules);
+      notify("success", "已儲存活動帖文風格與生成風格清單");
+      setStyleModalOpen(false);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "儲存活動風格設定失敗");
+    } finally {
+      setSavingStyle(false);
+    }
+  }
+
+  async function handleToggleEventDetail(item: FeedItem, detail: ParsedEventDetailData) {
+    const willExpand = !expandedSummaryIds[item.id];
+    setExpandedSummaryIds((prev) => ({
+      ...prev,
+      [item.id]: willExpand,
+    }));
+
+    if (
+      !willExpand ||
+      detail.detailsEnriched ||
+      (detail.timeText && detail.locationText) ||
+      enrichAttemptedRef.current.has(item.id)
+    ) {
+      return;
+    }
+
+    enrichAttemptedRef.current.add(item.id);
+    setEnrichingIds((prev) => ({ ...prev, [item.id]: true }));
+    try {
+      const res = await api.enrichEventDetails(item.id);
+      if (res.item) {
+        setEvents((prev) =>
+          prev.map((ev) =>
+            ev.id === item.id
+              ? {
+                  ...ev,
+                  summary: res.item.summary,
+                  metadata_json: res.item.metadata_json,
+                  image_url: res.item.image_url || ev.image_url,
+                }
+              : ev
+          )
+        );
+      }
+    } catch {
+      // Non-fatal: keep currently displayed details
+    } finally {
+      setEnrichingIds((prev) => {
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
+    }
+  }
+
   async function handleSyncEvents() {
     setSyncing(true);
     try {
@@ -622,13 +878,8 @@ export const EventsTab = memo(function EventsTab({
       });
       const metaBits: string[] = [];
       if (res.articleEnriched) metaBits.push("已讀取原文");
-      if (res.pastPostsUsed > 0) metaBits.push(`參考 ${res.pastPostsUsed} 篇過往帖文`);
-      notify(
-        "success",
-        metaBits.length > 0
-          ? `已由 Gemini 生成活動帖文（${metaBits.join(" · ")}）`
-          : "已由 Gemini 生成活動帖文"
-      );
+      metaBits.push("已套用活動風格設定");
+      notify("success", `已由 Gemini 生成活動帖文（${metaBits.join(" · ")}）`);
       onOpenPostComposer(res.draft);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
@@ -640,16 +891,25 @@ export const EventsTab = memo(function EventsTab({
   async function handleDeleteEvent(item: FeedItem) {
     setDeletingIds((prev) => ({ ...prev, [item.id]: true }));
     fetchSeqRef.current++;
-    hiddenIdsRef.current.add(item.id);
+    const optimisticIds = [item.id, ...(item.merged_ids ?? [])];
+    for (const id of optimisticIds) {
+      hiddenIdsRef.current.add(id);
+    }
     try {
       const res = await api.deleteFeedItem(item.id);
-      const removedIds = new Set<string>([item.id, ...(res.deletedIds ?? [])]);
+      const removedIds = new Set<string>([...optimisticIds, ...(res.deletedIds ?? [])]);
       for (const id of removedIds) {
         hiddenIdsRef.current.add(id);
       }
-      setEvents((prev) => prev.filter((ev) => !removedIds.has(ev.id)));
+      setEvents((prev) =>
+        prev.filter(
+          (ev) => !removedIds.has(ev.id) && !(ev.merged_ids?.some((mid) => removedIds.has(mid)))
+        )
+      );
     } catch (err) {
-      hiddenIdsRef.current.delete(item.id);
+      for (const id of optimisticIds) {
+        hiddenIdsRef.current.delete(id);
+      }
       notify("error", err instanceof Error ? err.message : "刪除活動失敗");
     } finally {
       setDeletingIds((prev) => {
@@ -663,31 +923,19 @@ export const EventsTab = memo(function EventsTab({
   function renderEventRow(item: FeedItem, inOngoingSection: boolean) {
     const isGenerating = generatingId === item.id;
     const isDeleting = Boolean(deletingIds[item.id]);
+    const isEnriching = Boolean(enrichingIds[item.id]);
     const srcStyle = getSourceStyle(item.source_id);
     const orangeDateLabel = formatOrangeDateLabel(item);
     const isExpanded = Boolean(expandedSummaryIds[item.id]);
     const isHighlighted = highlightedEventId === item.id;
+    const detail = buildEventDetailData(item);
+    const officialWebsite = detail.officialWebsite;
     const showOngoingBadge =
       !inOngoingSection &&
       Boolean(item.event_start_date && item.event_end_date) &&
       item.event_start_date !== item.event_end_date &&
       (item.event_start_date ?? "") < todayDate &&
       (item.event_end_date ?? "") >= todayDate;
-
-    let officialWebsite: string | null = null;
-    try {
-      const meta = JSON.parse(item.metadata_json || "{}") as {
-        officialWebsite?: string;
-      };
-      if (
-        typeof meta.officialWebsite === "string" &&
-        /^https?:\/\//i.test(meta.officialWebsite)
-      ) {
-        officialWebsite = meta.officialWebsite.trim();
-      }
-    } catch {
-      // Ignore malformed metadata
-    }
 
     return (
       <article
@@ -720,6 +968,14 @@ export const EventsTab = memo(function EventsTab({
               >
                 {item.source_name ?? "活動來源"}
               </span>
+              {item.merged_sources && item.merged_sources.length > 0 && (
+                <span
+                  className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-slate-600"
+                  title={`已自動合併重複來源：${item.merged_sources.join("、")}`}
+                >
+                  +{item.merged_sources.length}
+                </span>
+              )}
               {showOngoingBadge && (
                 <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700">
                   進行中
@@ -730,27 +986,20 @@ export const EventsTab = memo(function EventsTab({
                   {orangeDateLabel}
                 </span>
               )}
-              {item.summary && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedSummaryIds((prev) => ({
-                      ...prev,
-                      [item.id]: !prev[item.id],
-                    }))
-                  }
-                  title={isExpanded ? "隱藏詳情說明" : "查看活動詳情說明"}
-                  aria-label={isExpanded ? "隱藏詳情說明" : "查看活動詳情說明"}
-                  aria-expanded={isExpanded}
-                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
-                    isExpanded
-                      ? "border-indigo-300 bg-indigo-50 text-indigo-700"
-                      : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                  }`}
-                >
-                  <Info className="h-3 w-3" />
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void handleToggleEventDetail(item, detail)}
+                title={isExpanded ? "隱藏活動詳情" : "查看活動詳情（日期、時間、地點）"}
+                aria-label={isExpanded ? "隱藏活動詳情" : "查看活動詳情（日期、時間、地點）"}
+                aria-expanded={isExpanded}
+                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                  isExpanded
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                    : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                }`}
+              >
+                <Info className="h-3 w-3" />
+              </button>
               {officialWebsite && (
                 <a
                   href={officialWebsite}
@@ -813,10 +1062,56 @@ export const EventsTab = memo(function EventsTab({
           </div>
         </div>
 
-        {/* Expandable Touch Detail Box */}
-        {isExpanded && item.summary && (
-          <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 whitespace-pre-line break-words">
-            {item.summary}
+        {/* Expandable Touch Detail Box: Structured Date / Time / Location + Extra Description */}
+        {isExpanded && (
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 space-y-1.5 break-words">
+            <div className="space-y-1">
+              <div className="flex items-start gap-1.5">
+                <CalendarDays className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-500" />
+                <span className="shrink-0 font-semibold text-slate-700">日期：</span>
+                <span className="min-w-0 flex-1 text-slate-800">
+                  {detail.dateText || "未註明"}
+                </span>
+              </div>
+              <div className="flex items-start gap-1.5">
+                <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+                <span className="shrink-0 font-semibold text-slate-700">時間：</span>
+                <span className="min-w-0 flex-1">
+                  {detail.timeText ? (
+                    <span className="text-slate-800">{detail.timeText}</span>
+                  ) : isEnriching ? (
+                    <span className="inline-flex items-center gap-1 text-slate-400">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      讀取中...
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">未註明</span>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-start gap-1.5">
+                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
+                <span className="shrink-0 font-semibold text-slate-700">地點：</span>
+                <span className="min-w-0 flex-1">
+                  {detail.locationText ? (
+                    <span className="text-slate-800">{detail.locationText}</span>
+                  ) : isEnriching ? (
+                    <span className="inline-flex items-center gap-1 text-slate-400">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      讀取中...
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">未註明</span>
+                  )}
+                </span>
+              </div>
+            </div>
+
+            {detail.extraText && (
+              <div className="border-t border-slate-200/70 pt-1.5 text-[11px] leading-relaxed text-slate-600 whitespace-pre-line">
+                {detail.extraText}
+              </div>
+            )}
           </div>
         )}
       </article>
@@ -853,6 +1148,16 @@ export const EventsTab = memo(function EventsTab({
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
           </button>
+
+          <button
+            type="button"
+            onClick={openStyleModal}
+            title="設定活動帖文風格與生成風格清單"
+            aria-label="設定活動帖文風格與生成風格清單"
+            className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -883,6 +1188,16 @@ export const EventsTab = memo(function EventsTab({
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={openStyleModal}
+            title="設定活動帖文風格與生成風格清單"
+            aria-label="設定活動帖文風格與生成風格清單"
+            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -1321,6 +1636,192 @@ export const EventsTab = memo(function EventsTab({
           )}
         </section>
       </div>
+      {/* Dedicated Event Style Reference & Writing Rules Settings Modal */}
+      {styleModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
+          <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
+              <div className="flex min-w-0 items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4 shrink-0 text-indigo-600" />
+                <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
+                  活動帖文風格設定
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={savingStyle}
+                onClick={() => setStyleModalOpen(false)}
+                title="關閉"
+                aria-label="關閉"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Left: Event Style Reference Textarea */}
+                <div className="min-w-0 space-y-2 lg:col-span-6">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    帖文風格參考
+                  </label>
+                  <textarea
+                    rows={10}
+                    value={styleDraft}
+                    onChange={(e) => setStyleDraft(e.target.value)}
+                    placeholder="貼上希望 Gemini 統一模仿的活動帖文範例、排版格式或語氣要求..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                {/* Right: Dedicated Event Writing Rules List */}
+                <div className="min-w-0 space-y-2 lg:col-span-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-800">
+                      活動帖文生成風格清單 ({rulesDraft.length})
+                    </label>
+                  </div>
+
+                  <form onSubmit={handleAddEventRule} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newRuleText}
+                      onChange={(e) => setNewRuleText(e.target.value)}
+                      placeholder="新增活動風格規則（例：日期時間地點以條列呈現）..."
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newRuleText.trim()}
+                      title="新增規則"
+                      aria-label="新增規則"
+                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+
+                  <div
+                    ref={rulesListRef}
+                    className="max-h-64 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
+                  >
+                    {rulesDraft.length === 0 ? (
+                      <div className="py-6 text-center text-[11px] text-slate-400">
+                        尚未加入活動專屬風格規則
+                      </div>
+                    ) : (
+                      rulesDraft.map((rule, idx) => {
+                        const isEditing = editingRuleIdx === idx;
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
+                          >
+                            {isEditing ? (
+                              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingRuleText}
+                                  onChange={(e) => setEditingRuleText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleSaveEditedEventRule(idx);
+                                    } else if (e.key === "Escape") {
+                                      setEditingRuleIdx(null);
+                                    }
+                                  }}
+                                  className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditedEventRule(idx)}
+                                  title="確定"
+                                  aria-label="確定"
+                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRuleIdx(null)}
+                                  title="取消"
+                                  aria-label="取消"
+                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="min-w-0 flex-1 leading-relaxed text-slate-800 break-words [overflow-wrap:anywhere]">
+                                  {rule}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingRuleIdx(idx);
+                                      setEditingRuleText(rule);
+                                    }}
+                                    title="編輯規則"
+                                    aria-label="編輯規則"
+                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  >
+                                    <Edit3 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteEventRule(idx)}
+                                    title="刪除規則"
+                                    aria-label="刪除規則"
+                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
+              <button
+                type="button"
+                disabled={savingStyle}
+                onClick={() => setStyleModalOpen(false)}
+                title="取消"
+                aria-label="取消"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={savingStyle}
+                onClick={() => void handleSaveStyleSettings()}
+                title="儲存活動風格設定"
+                aria-label="儲存活動風格設定"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingStyle ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

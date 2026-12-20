@@ -272,6 +272,14 @@ export function App() {
     );
   }, []);
 
+  const handleEventStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
+    setStatus((prev) =>
+      prev
+        ? { ...prev, eventStyleReference: nextStyle, eventWritingRules: nextRules }
+        : prev
+    );
+  }, []);
+
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -464,9 +472,12 @@ export function App() {
                     channels={channels}
                     sources={sources}
                     defaultTone={status.geminiDefaultTone}
+                    initialStyleReference={status.eventStyleReference}
+                    initialWritingRules={status.eventWritingRules}
                     refreshSignal={refreshSignal}
                     removedFeedNotice={removedFeedNotice}
                     onOpenPostComposer={openPostComposer}
+                    onStyleSettingsSaved={handleEventStyleSaved}
                     onDataMutated={handleDataMutated}
                     notify={notify}
                   />

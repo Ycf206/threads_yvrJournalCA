@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { estimateFreeTierQuota } from "../../shared/quota";
-import { DEFAULT_AMAZON_WRITING_RULES, EVENT_SOURCE_IDS } from "../../shared/types";
+import {
+  DEFAULT_AMAZON_WRITING_RULES,
+  DEFAULT_EVENT_WRITING_RULES,
+  EVENT_SOURCE_IDS,
+  type FeedItem,
+} from "../../shared/types";
 import {
   normalizeAccessTeamDomain,
   parseAllowedEmails,
@@ -45,6 +50,11 @@ import {
   extractStableExternalId,
   normalizeCanonicalUrl,
 } from "../services/dedupe";
+import {
+  areEventsDuplicate,
+  dedupeAndMergeEvents,
+  findCrossSourceDuplicateEvents,
+} from "../services/eventDedupe";
 import {
   parseFlippFlyerItems,
   parseFlippFlyerItemsSummary,
@@ -1610,5 +1620,222 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(prompt).toContain("帖文【購物台】右方的標題除了品牌名稱保留英文，標題的產品要翻譯成中文");
     expect(prompt).toContain("如果價格小數點前多於4位數，不需要每3個數位加上\",\"");
     expect(prompt).toContain("標題不用加上折後的價格");
+  });
+
+  it("deduplicates and merges cross-source events safely without false positives, and respects tombstones", () => {
+    const mkEvent = (overrides: Partial<FeedItem>): FeedItem => ({
+      id: "ev_1",
+      source_id: "src_destination_vancouver",
+      source_name: "Destination Vancouver Events",
+      channel_id: null,
+      external_id: null,
+      dedupe_hash: "h1",
+      title_fingerprint: "fp1",
+      title: "VanDusen Festival of Lights",
+      summary: "活動日期：2026-11-27 至 2027-01-05\n地點：VanDusen Botanical Garden",
+      url: "https://www.destinationvancouver.com/events/listings/vandusen",
+      affiliate_url: null,
+      image_url: "https://cdn.sanity.io/vandusen.jpg",
+      author: "Destination Vancouver",
+      price_text: "2026-11-27 至 2027-01-05",
+      metadata_json: JSON.stringify({
+        officialWebsite: "https://merrybright.ca/",
+        venue: "VanDusen Botanical Garden",
+      }),
+      published_at: "2026-12-20T10:00:00Z",
+      fetched_at: "2026-12-20T10:00:00Z",
+      status: "new",
+      is_deleted: 0,
+      is_event: 1,
+      event_start_date: "2026-11-27",
+      event_end_date: "2027-01-05",
+      ...overrides,
+    });
+
+    // 1. Cross-source merge via officialWebsite & title variant + field enrichment (timeText adopted from sibling)
+    const dvLights = mkEvent({ id: "ev_dv_lights" });
+    const activeLights = mkEvent({
+      id: "ev_av_lights",
+      source_id: "src_active_vancouver_events",
+      source_name: "Active Vancouver Events",
+      title: "VanDusen Festival of Lights (Holiday Light Display)",
+      summary: "活動日期：2026-11-27 至 2027-01-05（4:00 pm - 10:00 pm）\n地點：VanDusen Botanical Garden · Vancouver",
+      url: "https://activevancouver.ca/events/vandusen-lights/",
+      image_url: null,
+      metadata_json: JSON.stringify({ timeText: "4:00 pm - 10:00 pm", venue: "VanDusen Botanical Garden" }),
+    });
+
+    // 2. Token containment merge ("Lights at Lafarge" inside "Lights at Lafarge (Holiday Light Festival)")
+    const lafargeShort = mkEvent({
+      id: "ev_604_lafarge",
+      source_id: "src_604now_events",
+      source_name: "604 Now Events",
+      title: "Lights at Lafarge 2026",
+      summary: "活動日期：2026-11-27 至 2027-02-15\n地點：Town Centre Park",
+      metadata_json: JSON.stringify({ venue: "Town Centre Park" }),
+      event_start_date: "2026-11-27",
+      event_end_date: "2027-02-15",
+    });
+    const lafargeLong = mkEvent({
+      id: "ev_av_lafarge",
+      source_id: "src_active_vancouver_events",
+      source_name: "Active Vancouver Events",
+      title: "Lights at Lafarge Holiday Light Festival",
+      summary: "活動日期：2026-11-27 至 2027-02-15\n時間：17:00 – 23:00\n地點：Lafarge Lake · Coquitlam",
+      metadata_json: JSON.stringify({ timeText: "17:00 – 23:00" }),
+      event_start_date: "2026-11-27",
+      event_end_date: "2027-02-15",
+    });
+
+    // 3. Distinct events on same date MUST NOT merge
+    const xmasMarket = mkEvent({
+      id: "ev_xmas_market",
+      title: "Vancouver Christmas Market",
+      summary: "活動日期：2026-12-20 至 2026-12-24\n地點：Jack Poole Plaza",
+      metadata_json: JSON.stringify({ venue: "Jack Poole Plaza" }),
+      event_start_date: "2026-12-20",
+      event_end_date: "2026-12-24",
+    });
+    const winterMarket = mkEvent({
+      id: "ev_winter_market",
+      source_id: "src_vancity_events",
+      source_name: "Vancity.me Events",
+      title: "Vancouver Winter Market",
+      summary: "活動日期：2026-12-20\n地點：Robson Square",
+      metadata_json: JSON.stringify({ venue: "Robson Square" }),
+      event_start_date: "2026-12-20",
+      event_end_date: "2026-12-20",
+    });
+
+    // 4. Recurring weekly event on non-overlapping dates MUST NOT merge
+    const marketWeek1 = mkEvent({
+      id: "ev_wk1",
+      title: "Riley Park Farmers Market",
+      metadata_json: "{}",
+      event_start_date: "2026-12-20",
+      event_end_date: "2026-12-20",
+    });
+    const marketWeek2 = mkEvent({
+      id: "ev_wk2",
+      title: "Riley Park Farmers Market",
+      metadata_json: "{}",
+      event_start_date: "2026-12-27",
+      event_end_date: "2026-12-27",
+    });
+
+    expect(areEventsDuplicate(xmasMarket, winterMarket)).toBe(false);
+    expect(areEventsDuplicate(marketWeek1, marketWeek2)).toBe(false);
+    expect(areEventsDuplicate(dvLights, activeLights)).toBe(true);
+    expect(areEventsDuplicate(lafargeShort, lafargeLong)).toBe(true);
+
+    const merged = dedupeAndMergeEvents([
+      activeLights,
+      dvLights,
+      lafargeShort,
+      lafargeLong,
+      xmasMarket,
+      winterMarket,
+      marketWeek1,
+      marketWeek2,
+    ]);
+    expect(merged).toHaveLength(6);
+
+    const mergedLights = merged.find((e) => e.id === "ev_dv_lights");
+    expect(mergedLights).toBeDefined();
+    expect(mergedLights?.merged_ids).toEqual(["ev_dv_lights", "ev_av_lights"]);
+    expect(mergedLights?.merged_sources).toEqual(["Active Vancouver Events"]);
+    expect(mergedLights?.summary).toContain("時間：4:00 pm - 10:00 pm");
+
+    // Cross-source tombstone hides active sibling from another source
+    const afterTombstone = dedupeAndMergeEvents([activeLights, xmasMarket], [dvLights]);
+    expect(afterTombstone.map((e) => e.id)).toEqual(["ev_xmas_market"]);
+
+    // Coordinated delete/publish helper finds both siblings
+    const siblings = findCrossSourceDuplicateEvents(dvLights, [
+      dvLights,
+      activeLights,
+      xmasMarket,
+    ]);
+    expect(siblings.map((s) => s.id)).toEqual(["ev_dv_lights", "ev_av_lights"]);
+
+    // Adopted time header is placed cleanly right after 活動日期： (before 地點：)
+    const mergedLines = (mergedLights?.summary ?? "").split("\n");
+    expect(mergedLines[0]).toContain("活動日期：");
+    expect(mergedLines[1]).toBe("時間：4:00 pm - 10:00 pm");
+    expect(mergedLines[2]).toContain("地點：");
+  });
+
+  it("isolates event Gemini prompts to Event Style Reference + Event Writing Rules and extracts event time/location from HTML", () => {
+    const defaults = parseSettingsRows([], {});
+    expect(defaults.event_style_reference).toBe("");
+    expect(defaults.event_writing_rules).toEqual([...DEFAULT_EVENT_WRITING_RULES]);
+
+    const custom = parseSettingsRows(
+      [
+        { key: "event_style_reference", value: "📅 日期：\n🕒 時間：\n📍 地點：\n\n精簡介紹活動亮點" },
+        { key: "event_writing_rules", value: "[]" },
+      ],
+      {}
+    );
+    expect(custom.event_style_reference).toContain("📍 地點：");
+    expect(custom.event_writing_rules).toEqual([]);
+
+    const prompt = buildGeminiSystemInstruction({
+      tone: "casual",
+      emojiLevel: "light",
+      maxBodyLength: 400,
+      channel: { id: "ch_event", name: "活動台" } as Channel,
+      pastPosts: ["這段過往帖文絕對不應該出現在活動提示詞中"],
+      writingRules: ["這條一般設定規則絕對不應該混入活動提示詞"],
+      eventStyleReference: custom.event_style_reference,
+      eventWritingRules: ["開頭先用一句亮點介紹，再用條列寫出日期、時間、地點"],
+      isEvent: true,
+      currentYear: 2026,
+    });
+    expect(prompt).toContain("=== 活動帖文風格參考 ===");
+    expect(prompt).toContain("📍 地點：");
+    expect(prompt).toContain("【活動帖文生成風格清單");
+    expect(prompt).toContain("開頭先用一句亮點介紹，再用條列寫出日期、時間、地點");
+    expect(prompt).not.toContain("這段過往帖文絕對不應該出現在活動提示詞中");
+    expect(prompt).not.toContain("這條一般設定規則絕對不應該混入活動提示詞");
+    expect(prompt).not.toContain("過往帖文範例");
+
+    // Active Vancouver parser outputs separate 活動日期 / 時間 / 地點 header lines
+    const activeHtml = `
+      <article class="provider-card event-card">
+        <a href="/events/winter-concert/">
+          <div class="event-date-text">Dec 22</div>
+          <div class="event-time-text">7:30 PM - 10:00 PM</div>
+          <div class="tag-overlay"><h4>Orpheum Theatre</h4></div>
+          <h3 class="event-title">Vancouver Winter Symphony</h3>
+          <div class="location-tag">Vancouver</div>
+        </a>
+      </article>`;
+    const parsedActive = parseActiveVancouverEventsHtml(
+      activeHtml,
+      "https://activevancouver.ca/events/",
+      10,
+      new Date("2026-12-20T20:00:00Z")
+    );
+    expect(parsedActive[0].summary).toContain("活動日期：2026-12-22\n時間：7:30 PM - 10:00 PM\n地點：Orpheum Theatre · Vancouver");
+
+    // extractPageContentFromHtml extracts Vancouver local event time & location from JSON-LD
+    const eventPageHtml = `<!doctype html><html><head>
+      <title>Winter Jazz Night</title>
+      <script type="application/ld+json">${JSON.stringify({
+        "@type": "Event",
+        name: "Winter Jazz Night",
+        startDate: "2026-12-22T19:30:00-08:00",
+        endDate: "2026-12-22T22:00:00-08:00",
+        location: {
+          name: "Frankie's Jazz Club",
+          address: { streetAddress: "755 Beatty St", addressLocality: "Vancouver" },
+        },
+      })}</script>
+    </head><body><main><p>Live holiday jazz showcase in downtown Vancouver.</p></main></body></html>`;
+    const extracted = extractPageContentFromHtml(eventPageHtml, "https://vancity.me/events/winter-jazz-night-2026-12-22");
+    expect(extracted.eventStartDate).toBe("2026-12-22");
+    expect(extracted.eventTimeText).toBe("19:30 – 22:00");
+    expect(extracted.eventLocation).toBe("Frankie's Jazz Club（755 Beatty St, Vancouver）");
   });
 });

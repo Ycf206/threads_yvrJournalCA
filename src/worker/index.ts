@@ -57,6 +57,11 @@ import {
 } from "./services/amazonDeals";
 import { computeDedupeKeys } from "./services/dedupe";
 import {
+  dedupeAndMergeEvents,
+  findCrossSourceDuplicateEvents,
+  type EventDedupeLike,
+} from "./services/eventDedupe";
+import {
   fetchFlippFlyerItems,
   FLIPP_ONGOING_SEEDED_KEY,
   FLIPP_UPCOMING_SEEDED_KEY,
@@ -367,6 +372,8 @@ async function buildSystemStatusFromData(
     publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
     amazonWritingRules: settings.amazon_writing_rules,
+    eventStyleReference: settings.event_style_reference,
+    eventWritingRules: settings.event_writing_rules,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -623,6 +630,8 @@ app.put("/api/settings", async (c) => {
     geminiWritingRules: string[];
     amazonStyleReference: string;
     amazonWritingRules: string[];
+    eventStyleReference: string;
+    eventWritingRules: string[];
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }> | null;
@@ -699,6 +708,16 @@ app.put("/api/settings", async (c) => {
       .filter(Boolean)
       .slice(0, 30);
     updates.push(["amazon_writing_rules", JSON.stringify(cleaned)]);
+  }
+  if (typeof body.eventStyleReference === "string") {
+    updates.push(["event_style_reference", body.eventStyleReference.slice(0, 4000)]);
+  }
+  if (Array.isArray(body.eventWritingRules)) {
+    const cleaned = body.eventWritingRules
+      .map((r) => String(r).trim().slice(0, 300))
+      .filter(Boolean)
+      .slice(0, 30);
+    updates.push(["event_writing_rules", JSON.stringify(cleaned)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);
@@ -869,13 +888,66 @@ app.patch("/api/feed/:id", async (c) => {
   return c.json({ ok: true });
 });
 
+async function findCrossSourceEventSiblingsInDb(
+  db: D1Database,
+  target: EventDedupeLike & { id: string }
+): Promise<
+  Array<{
+    id: string;
+    source_id: string;
+    title: string;
+    summary: string;
+    metadata_json: string;
+    event_start_date: string | null;
+    event_end_date: string | null;
+    published_at: string | null;
+    fetched_at: string | null;
+  }>
+> {
+  const fallback = (target.published_at || target.fetched_at || "").slice(0, 10);
+  const start = (target.event_start_date || fallback || "").slice(0, 10);
+  const end = (target.event_end_date || start).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return [];
+
+  const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
+  const effStartExpr = `COALESCE(NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10))`;
+  const effEndExpr = `COALESCE(NULLIF(event_end_date, ''), NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10))`;
+
+  const { results } = await db
+    .prepare(
+      `SELECT id, source_id, title, summary, metadata_json,
+              event_start_date, event_end_date, published_at, fetched_at
+       FROM feed_items
+       WHERE (is_event = 1 OR source_id IN (${eventSourcePlaceholders}))
+         AND ${effStartExpr} <= ?
+         AND ${effEndExpr} >= ?
+       LIMIT 250`
+    )
+    .bind(...EVENT_SOURCE_IDS, end, start)
+    .all<{
+      id: string;
+      source_id: string;
+      title: string;
+      summary: string;
+      metadata_json: string;
+      event_start_date: string | null;
+      event_end_date: string | null;
+      published_at: string | null;
+      fetched_at: string | null;
+    }>();
+
+  return findCrossSourceDuplicateEvents(target, results);
+}
+
 // Soft-delete feed item AND any sibling duplicates sharing the same dedupe_hash, title_fingerprint,
-// or (source_id, external_id) so deleted items never reappear on reload or subsequent crawls.
+// (source_id, external_id), or cross-source event match so deleted items never reappear.
 app.delete("/api/feed/:id", async (c) => {
   const id = c.req.param("id");
   const now = new Date().toISOString();
   const existing = await c.env.DB.prepare(
-    `SELECT id, title, source_id, external_id, dedupe_hash, title_fingerprint
+    `SELECT id, title, source_id, external_id, dedupe_hash, title_fingerprint,
+            is_event, event_start_date, event_end_date, summary, metadata_json,
+            published_at, fetched_at
      FROM feed_items
      WHERE id = ?`
   )
@@ -887,6 +959,13 @@ app.delete("/api/feed/:id", async (c) => {
       external_id: string | null;
       dedupe_hash: string;
       title_fingerprint: string;
+      is_event: number;
+      event_start_date: string | null;
+      event_end_date: string | null;
+      summary: string;
+      metadata_json: string;
+      published_at: string | null;
+      fetched_at: string | null;
     }>();
 
   if (!existing) {
@@ -901,23 +980,32 @@ app.delete("/api/feed/:id", async (c) => {
     ? [existing.id, existing.dedupe_hash, existing.title_fingerprint, existing.source_id, extId]
     : [existing.id, existing.dedupe_hash, existing.title_fingerprint];
 
-  const [matchingBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT id FROM feed_items WHERE ${matchSql}`).bind(...matchParams),
-    c.env.DB.prepare(
-      `UPDATE feed_items
-       SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
-       WHERE ${matchSql}`
-    ).bind(now, ...matchParams),
+  const isEventItem = Boolean(
+    existing.is_event === 1 || (EVENT_SOURCE_IDS as readonly string[]).includes(existing.source_id)
+  );
+  const [matchingBatch, crossSourceSiblings] = await Promise.all([
+    c.env.DB.prepare(`SELECT id FROM feed_items WHERE ${matchSql}`).bind(...matchParams).all<{ id: string }>(),
+    isEventItem
+      ? findCrossSourceEventSiblingsInDb(c.env.DB, existing)
+      : Promise.resolve([]),
   ]);
 
   const deletedIds = [
     ...new Set([
       existing.id,
-      ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
-        .map((r) => r.id)
-        .filter((v): v is string => Boolean(v))),
+      ...(matchingBatch.results ?? []).map((r) => r.id).filter(Boolean),
+      ...crossSourceSiblings.map((r) => r.id).filter(Boolean),
     ]),
   ];
+
+  const idPlaceholders = deletedIds.map(() => "?").join(",");
+  await c.env.DB.prepare(
+    `UPDATE feed_items
+     SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
+     WHERE id IN (${idPlaceholders})`
+  )
+    .bind(now, ...deletedIds)
+    .run();
 
   await writeLog(c.env.DB, "info", "crawler", `已移除資訊並記錄防重複：${existing.title.slice(0, 60)}`, {
     itemId: id,
@@ -1079,13 +1167,20 @@ app.post("/api/feed/:id/generate", async (c) => {
       item.summary.trim().length < 1800 &&
       shouldAutoFetchFullArticle(item.url);
 
-    const [fetchedPage, dvLookup] = await Promise.all([
+    const isEventItem = Boolean(
+      item.is_event === 1 || (EVENT_SOURCE_IDS as readonly string[]).includes(item.source_id)
+    );
+
+    const [fetchedPage, dvLookup, crossSourceSiblings] = await Promise.all([
       needsArticleFetch
         ? fetchPageContentForGemini(item.url, 6_500).catch(() => null)
         : Promise.resolve(null),
       needsDvLookup
         ? fetchDestinationVancouverOfficialWebsite(item.url)
         : Promise.resolve({ officialWebsite: null, bookingLink: null }),
+      isEventItem
+        ? findCrossSourceEventSiblingsInDb(c.env.DB, item).catch(() => [])
+        : Promise.resolve([]),
     ]);
 
     let articleText = cachedArticleText;
@@ -1095,9 +1190,6 @@ app.post("/api/feed/:id/generate", async (c) => {
       newlyFetchedArticle = true;
     }
 
-    const isEventItem = Boolean(
-      item.is_event === 1 || (EVENT_SOURCE_IDS as readonly string[]).includes(item.source_id)
-    );
     const articleEnriched = Boolean(articleText);
     const mergedSummary = (() => {
       const baseSummary = item.summary.trim();
@@ -1113,29 +1205,90 @@ app.post("/api/feed/:id/generate", async (c) => {
       }
 
       if (isEventItem) {
-        const joinedHeaders = headerLinesList.join("\n");
-        if (!/^活動日期：/m.test(joinedHeaders) && item.event_start_date) {
-          const endDate = item.event_end_date && item.event_end_date !== item.event_start_date
-            ? ` 至 ${item.event_end_date}`
-            : "";
+        const joinedHeaders = () => headerLinesList.join("\n");
+        if (!/^活動日期：/m.test(joinedHeaders()) && item.event_start_date) {
+          const endDate =
+            item.event_end_date && item.event_end_date !== item.event_start_date
+              ? ` 至 ${item.event_end_date}`
+              : "";
           headerLinesList.push(`活動日期：${item.event_start_date}${endDate}`);
         }
         const metaTime = typeof parsedMeta.timeText === "string" ? parsedMeta.timeText.trim() : "";
-        if (metaTime && !/^時間：/m.test(joinedHeaders) && !joinedHeaders.includes(metaTime)) {
+        if (metaTime && !/^時間：/m.test(joinedHeaders()) && !joinedHeaders().includes(metaTime)) {
           headerLinesList.push(`時間：${metaTime}`);
         }
-        if (!/^地點：/m.test(joinedHeaders)) {
+        if (!/^地點：/m.test(joinedHeaders())) {
           const metaVenue = typeof parsedMeta.venue === "string" ? parsedMeta.venue.trim() : "";
           const metaAddress = typeof parsedMeta.address === "string" ? parsedMeta.address.trim() : "";
           const metaCity = typeof parsedMeta.city === "string" ? parsedMeta.city.trim() : "";
           const loc = [metaVenue, metaAddress || metaCity].filter(Boolean).join(" · ");
           if (loc) headerLinesList.push(`地點：${loc}`);
         }
+
+        // Supplement missing time or location from newly fetched page JSON-LD / structured text
+        if (fetchedPage?.eventTimeText && !/^時間：/m.test(joinedHeaders()) && !joinedHeaders().includes(fetchedPage.eventTimeText)) {
+          headerLinesList.push(`時間：${fetchedPage.eventTimeText}`);
+        }
+        if (fetchedPage?.eventLocation && !/^地點：/m.test(joinedHeaders())) {
+          headerLinesList.push(`地點：${fetchedPage.eventLocation}`);
+        }
+
+        // Supplement missing time, location, or official website from merged cross-source siblings
+        for (const sib of crossSourceSiblings) {
+          if (sib.id === item.id) continue;
+          let sibMeta: Record<string, unknown> = {};
+          try {
+            sibMeta = JSON.parse(sib.metadata_json || "{}") as Record<string, unknown>;
+          } catch {
+            sibMeta = {};
+          }
+          if (
+            !officialWebsite &&
+            typeof sibMeta.officialWebsite === "string" &&
+            /^https?:\/\//i.test(sibMeta.officialWebsite)
+          ) {
+            officialWebsite = sibMeta.officialWebsite.trim();
+          }
+          if (!/^時間：/m.test(joinedHeaders())) {
+            const sibTime =
+              (typeof sibMeta.timeText === "string" && sibMeta.timeText.trim()) ||
+              sib.summary.match(/^時間：(.+)$/m)?.[1]?.trim() ||
+              sib.summary.match(/^活動日期：[^\n]*（([^）]*(?:am|pm|\d{1,2}:\d{2})[^）]*)）/im)?.[1]?.trim() ||
+              "";
+            if (sibTime && !joinedHeaders().includes(sibTime)) {
+              headerLinesList.push(`時間：${sibTime}`);
+            }
+          }
+          if (!/^地點：/m.test(joinedHeaders())) {
+            const sibLoc =
+              sib.summary.match(/^地點：(.+)$/m)?.[1]?.trim() ||
+              [
+                typeof sibMeta.venue === "string" ? sibMeta.venue.trim() : "",
+                typeof sibMeta.address === "string"
+                  ? sibMeta.address.trim()
+                  : typeof sibMeta.city === "string"
+                    ? sibMeta.city.trim()
+                    : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+            if (sibLoc) {
+              headerLinesList.push(`地點：${sibLoc}`);
+            }
+          }
+        }
       }
 
       const headerBlock = headerLinesList.join("\n");
       if (!articleText) {
-        return headerBlock && !baseSummary ? headerBlock : item.summary;
+        if (!headerBlock) return item.summary;
+        return baseSummary
+          ? `${headerBlock}\n\n${baseSummary
+              .split(/\r?\n/)
+              .filter((l) => !/^(?:活動日期|時間|地點|票價)：/.test(l.trim()))
+              .join("\n")
+              .trim()}`.trim()
+          : headerBlock;
       }
       if (headerBlock) {
         return `${headerBlock}\n\n${articleText}`.slice(0, 4800);
@@ -1165,21 +1318,43 @@ app.post("/api/feed/:id/generate", async (c) => {
 
     // Run temporary R2 reference cleanup + feed item metadata/channel updates in parallel
     const postUpdateStmts: D1PreparedStatement[] = [];
-    if (dvLookup.officialWebsite || newlyFetchedArticle) {
+    const fetchedEventTime = isEventItem ? fetchedPage?.eventTimeText || null : null;
+    const fetchedEventLoc = isEventItem ? fetchedPage?.eventLocation || null : null;
+    if (dvLookup.officialWebsite || newlyFetchedArticle || fetchedEventTime || fetchedEventLoc) {
       if (dvLookup.officialWebsite) {
         officialWebsite = dvLookup.officialWebsite;
       }
+      const existingTime = typeof parsedMeta.timeText === "string" ? parsedMeta.timeText.trim() : "";
+      const existingVenue = typeof parsedMeta.venue === "string" ? parsedMeta.venue.trim() : "";
       const updatedMeta = {
         ...parsedMeta,
         ...(dvLookup.officialWebsite ? { officialWebsite: dvLookup.officialWebsite } : {}),
         ...(dvLookup.bookingLink ? { bookingLink: dvLookup.bookingLink } : {}),
         ...(newlyFetchedArticle ? { articleText } : {}),
+        ...(isEventItem && fetchedPage ? { detailsEnriched: true } : {}),
+        ...(fetchedEventTime && !existingTime ? { timeText: fetchedEventTime } : {}),
+        ...(fetchedEventLoc && !existingVenue ? { venue: fetchedEventLoc } : {}),
       };
+      let updatedSummary = item.summary;
+      if (isEventItem && (fetchedEventTime || fetchedEventLoc)) {
+        const extraHeaders: string[] = [];
+        if (fetchedEventTime && !/^時間：/m.test(updatedSummary)) {
+          extraHeaders.push(`時間：${fetchedEventTime}`);
+        }
+        if (fetchedEventLoc && !/^地點：/m.test(updatedSummary)) {
+          extraHeaders.push(`地點：${fetchedEventLoc}`);
+        }
+        if (extraHeaders.length > 0) {
+          const lines = updatedSummary.trim() ? updatedSummary.trim().split(/\r?\n/) : [];
+          const dateIdx = lines.findIndex((l) => l.trim().startsWith("活動日期："));
+          lines.splice(dateIdx >= 0 ? dateIdx + 1 : 0, 0, ...extraHeaders);
+          updatedSummary = lines.join("\n").slice(0, 600);
+        }
+      }
       postUpdateStmts.push(
-        c.env.DB.prepare(`UPDATE feed_items SET metadata_json = ? WHERE id = ?`).bind(
-          JSON.stringify(updatedMeta),
-          item.id
-        )
+        c.env.DB.prepare(
+          `UPDATE feed_items SET metadata_json = ?, summary = ? WHERE id = ?`
+        ).bind(JSON.stringify(updatedMeta), updatedSummary, item.id)
       );
     }
     if (channel?.id && channel.id !== item.channel_id) {
@@ -1271,7 +1446,7 @@ app.get("/api/events", async (c) => {
     params.push(pattern, pattern, pattern);
   }
 
-  const [eventsBatch, syncMetaBatch] = await c.env.DB.batch([
+  const [eventsBatch, syncMetaBatch, tombstonesBatch] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT f.*,
               ds.name AS source_name,
@@ -1291,9 +1466,20 @@ app.get("/api/events", async (c) => {
        FROM data_sources
        WHERE id IN (${eventSourcePlaceholders})`
     ).bind(...EVENT_SOURCE_IDS),
+    c.env.DB.prepare(
+      `SELECT f.id, f.source_id, f.title, f.summary, f.metadata_json,
+              f.event_start_date, f.event_end_date, f.published_at, f.fetched_at
+       FROM feed_items f
+       WHERE (f.is_deleted = 1 OR f.status = 'published')
+         AND (f.is_event = 1 OR f.source_id IN (${eventSourcePlaceholders}))
+         AND ${effStartExpr} <= ?
+         AND ${effEndExpr} >= ?
+         AND ${effEndExpr} >= ?
+       LIMIT 250`
+    ).bind(...EVENT_SOURCE_IDS, monthEnd, monthStart, todayDate),
   ]);
 
-  const events = ((eventsBatch.results as unknown as FeedItem[]) ?? []).map((ev) => {
+  const rawEvents = ((eventsBatch.results as unknown as FeedItem[]) ?? []).map((ev) => {
     const fallbackDate = (ev.published_at || ev.fetched_at || todayDate).slice(0, 10);
     const startDate = ev.event_start_date?.trim() || fallbackDate;
     const endDate = ev.event_end_date?.trim() || startDate;
@@ -1303,6 +1489,15 @@ app.get("/api/events", async (c) => {
       event_start_date: startDate,
       event_end_date: endDate,
     };
+  });
+
+  const tombstones = (tombstonesBatch.results as unknown as EventDedupeLike[]) ?? [];
+  const events = dedupeAndMergeEvents(rawEvents, tombstones).sort((a, b) => {
+    const startCmp = (a.event_start_date ?? "").localeCompare(b.event_start_date ?? "");
+    if (startCmp !== 0) return startCmp;
+    const endCmp = (a.event_end_date ?? "").localeCompare(b.event_end_date ?? "");
+    if (endCmp !== 0) return endCmp;
+    return a.title.localeCompare(b.title);
   });
 
   const lastSyncedAt =
@@ -1367,6 +1562,143 @@ app.post("/api/events/sync", async (c) => {
     crawledCount: results.length,
     totalNewItems,
     results,
+  });
+});
+
+// On-demand single-event detail enrichment (fetches time, location, description & caches in D1)
+app.post("/api/events/:id/enrich", async (c) => {
+  const id = c.req.param("id");
+  const item = await c.env.DB.prepare(
+    `SELECT f.*,
+            ds.name AS source_name,
+            ds.type AS source_type,
+            ch.name AS channel_name,
+            ch.icon AS channel_icon,
+            ch.color AS channel_color
+     FROM feed_items f
+     LEFT JOIN data_sources ds ON ds.id = f.source_id
+     LEFT JOIN channels ch ON ch.id = f.channel_id
+     WHERE f.id = ? AND f.is_deleted = 0`
+  )
+    .bind(id)
+    .first<FeedItem>();
+
+  if (!item) {
+    return c.json({ error: "找不到該活動項目" }, 404);
+  }
+
+  let parsedMeta: Record<string, unknown> = {};
+  try {
+    parsedMeta = JSON.parse(item.metadata_json || "{}") as Record<string, unknown>;
+  } catch {
+    parsedMeta = {};
+  }
+
+  const hasTime =
+    (typeof parsedMeta.timeText === "string" && Boolean(parsedMeta.timeText.trim())) ||
+    /^時間：/m.test(item.summary) ||
+    /^活動日期：[^\n]*（[^）]*(?:am|pm|\d{1,2}:\d{2})[^）]*）/im.test(item.summary);
+  const hasLocation =
+    /^地點：/m.test(item.summary) ||
+    (typeof parsedMeta.venue === "string" && Boolean(parsedMeta.venue.trim())) ||
+    (typeof parsedMeta.address === "string" && Boolean(parsedMeta.address.trim()));
+
+  if ((hasTime && hasLocation) || parsedMeta.detailsEnriched === true) {
+    return c.json({ ok: true, enriched: false, item });
+  }
+
+  if (!shouldAutoFetchFullArticle(item.url)) {
+    return c.json({ ok: true, enriched: false, item });
+  }
+
+  const needsDvLookup =
+    !(typeof parsedMeta.officialWebsite === "string" && parsedMeta.officialWebsite.trim()) &&
+    /^https?:\/\/(?:www\.)?destinationvancouver\.com\/events\/listings\//i.test(item.url);
+
+  const [fetchedPage, dvLookup] = await Promise.all([
+    fetchPageContentForGemini(item.url, 6_000).catch(() => null),
+    needsDvLookup
+      ? fetchDestinationVancouverOfficialWebsite(item.url)
+      : Promise.resolve({ officialWebsite: null, bookingLink: null }),
+  ]);
+
+  const discoveredTime = !hasTime ? fetchedPage?.eventTimeText || null : null;
+  const discoveredLocation = !hasLocation ? fetchedPage?.eventLocation || null : null;
+  const discoveredDesc = fetchedPage?.description?.trim() || null;
+  const discoveredImage = !item.image_url && fetchedPage?.imageUrl ? fetchedPage.imageUrl : null;
+  const discoveredArticle =
+    !(typeof parsedMeta.articleText === "string" && parsedMeta.articleText.trim().length >= 120) &&
+    fetchedPage?.bodyText &&
+    fetchedPage.bodyText.trim().length >= 100
+      ? fetchedPage.bodyText.trim().slice(0, 4500)
+      : null;
+
+  const updatedMeta: Record<string, unknown> = {
+    ...parsedMeta,
+    detailsEnriched: true,
+    ...(discoveredTime ? { timeText: discoveredTime } : {}),
+    ...(discoveredLocation ? { venue: discoveredLocation } : {}),
+    ...(discoveredArticle ? { articleText: discoveredArticle } : {}),
+    ...(dvLookup.officialWebsite ? { officialWebsite: dvLookup.officialWebsite } : {}),
+    ...(dvLookup.bookingLink ? { bookingLink: dvLookup.bookingLink } : {}),
+  };
+
+  // Rebuild summary placing 活動日期 / 時間 / 地點 cleanly at the top
+  const existingLines = (item.summary ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => Boolean(l) && !/^來源：Vancity\.me/i.test(l));
+
+  const headerLines: string[] = [];
+  const bodyLines: string[] = [];
+  let hasDateLine = false;
+  for (const line of existingLines) {
+    if (line.startsWith("活動日期：")) {
+      hasDateLine = true;
+      headerLines.push(line);
+    } else if (line.startsWith("時間：") || line.startsWith("地點：")) {
+      headerLines.push(line);
+    } else {
+      bodyLines.push(line);
+    }
+  }
+  if (!hasDateLine && item.event_start_date) {
+    const endPart =
+      item.event_end_date && item.event_end_date !== item.event_start_date
+        ? ` 至 ${item.event_end_date}`
+        : "";
+    headerLines.unshift(`活動日期：${item.event_start_date}${endPart}`);
+  }
+  if (discoveredTime && !headerLines.some((l) => l.startsWith("時間："))) {
+    const dateIdx = headerLines.findIndex((l) => l.startsWith("活動日期："));
+    headerLines.splice(dateIdx >= 0 ? dateIdx + 1 : 0, 0, `時間：${discoveredTime}`);
+  }
+  if (discoveredLocation && !headerLines.some((l) => l.startsWith("地點："))) {
+    headerLines.push(`地點：${discoveredLocation}`);
+  }
+  if (discoveredDesc && bodyLines.length === 0) {
+    bodyLines.push(discoveredDesc.slice(0, 320));
+  }
+
+  const nextSummary = [...headerLines, ...bodyLines].join("\n").slice(0, 600);
+  const nextImageUrl = discoveredImage || item.image_url;
+  const nextMetaJson = JSON.stringify(updatedMeta);
+
+  await c.env.DB.prepare(
+    `UPDATE feed_items SET summary = ?, metadata_json = ?, image_url = ? WHERE id = ?`
+  )
+    .bind(nextSummary, nextMetaJson, nextImageUrl, item.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    enriched: Boolean(discoveredTime || discoveredLocation || discoveredDesc || discoveredImage),
+    item: {
+      ...item,
+      summary: nextSummary,
+      metadata_json: nextMetaJson,
+      image_url: nextImageUrl,
+    },
   });
 });
 
@@ -2527,7 +2859,9 @@ app.post("/api/posts/publish", async (c) => {
 
     if (requestedFeedItemId) {
       const targetItem = await c.env.DB.prepare(
-        `SELECT id, source_id, external_id, dedupe_hash, title_fingerprint
+        `SELECT id, source_id, external_id, dedupe_hash, title_fingerprint,
+                is_event, title, summary, metadata_json, event_start_date, event_end_date,
+                published_at, fetched_at
          FROM feed_items
          WHERE id = ?`
       )
@@ -2538,6 +2872,14 @@ app.post("/api/posts/publish", async (c) => {
           external_id: string | null;
           dedupe_hash: string;
           title_fingerprint: string;
+          is_event: number;
+          title: string;
+          summary: string;
+          metadata_json: string;
+          event_start_date: string | null;
+          event_end_date: string | null;
+          published_at: string | null;
+          fetched_at: string | null;
         }>();
 
       if (targetItem) {
@@ -2552,10 +2894,20 @@ app.post("/api/posts/publish", async (c) => {
         const siblingParams: unknown[] = extId
           ? [targetItem.id, targetItem.dedupe_hash, targetItem.title_fingerprint, targetItem.source_id, extId]
           : [targetItem.id, targetItem.dedupe_hash, targetItem.title_fingerprint];
-        const { results: siblings } = await c.env.DB.prepare(siblingSql)
-          .bind(...siblingParams)
-          .all<{ id: string }>();
+        const isTargetEvent = Boolean(
+          targetItem.is_event === 1 ||
+            (EVENT_SOURCE_IDS as readonly string[]).includes(targetItem.source_id)
+        );
+        const [{ results: siblings }, crossEventSiblings] = await Promise.all([
+          c.env.DB.prepare(siblingSql).bind(...siblingParams).all<{ id: string }>(),
+          isTargetEvent
+            ? findCrossSourceEventSiblingsInDb(c.env.DB, targetItem)
+            : Promise.resolve([]),
+        ]);
         for (const row of siblings) {
+          if (row.id) matchedFeedIds.add(row.id);
+        }
+        for (const row of crossEventSiblings) {
           if (row.id) matchedFeedIds.add(row.id);
         }
       }

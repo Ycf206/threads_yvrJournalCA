@@ -44,6 +44,11 @@ export const DEFAULT_AMAZON_WRITING_RULES: readonly string[] = [
   "標題不用加上折後的價格",
 ];
 
+export const DEFAULT_EVENT_WRITING_RULES: readonly string[] = [
+  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞",
+  "帖文必須清楚包含活動的日期、時間及地點（原文未註明具體時間者切勿捏造）",
+];
+
 export type SourceType = "rss" | "html";
 
 export type CustomParserType =
@@ -322,6 +327,8 @@ export interface FeedItem {
   is_event?: number;
   event_start_date?: string | null;
   event_end_date?: string | null;
+  merged_ids?: string[];
+  merged_sources?: string[];
 }
 
 export interface Post {
@@ -470,6 +477,8 @@ export interface SystemStatus {
   publishedPostsCount: number;
   amazonStyleReference: string;
   amazonWritingRules: string[];
+  eventStyleReference: string;
+  eventWritingRules: string[];
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;

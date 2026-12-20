@@ -1,6 +1,7 @@
 import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
 import {
   DEFAULT_AMAZON_WRITING_RULES,
+  DEFAULT_EVENT_WRITING_RULES,
   DEFAULT_WRITING_RULES,
   type EmojiLevel,
   type PostTone,
@@ -23,6 +24,8 @@ export interface SettingsMap {
   gemini_writing_rules: string[];
   amazon_style_reference: string;
   amazon_writing_rules: string[];
+  event_style_reference: string;
+  event_writing_rules: string[];
   auto_refresh_threads_token: boolean;
   max_sources_per_cron: number;
   threads_token_encrypted: string | null;
@@ -93,6 +96,20 @@ function parseAmazonWritingRules(rawJson: string | undefined): string[] {
   return [...DEFAULT_AMAZON_WRITING_RULES];
 }
 
+function parseEventWritingRules(rawJson: string | undefined): string[] {
+  if (rawJson !== undefined) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        return parsed.map((x) => String(x).trim()).filter(Boolean);
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return [...DEFAULT_EVENT_WRITING_RULES];
+}
+
 export function parseSettingsRows(
   rows: Array<{ key: string; value: string }>,
   env: Partial<Pick<WorkerEnv, "GEMINI_DEFAULT_MODEL" | "GEMINI_DEFAULT_THINKING_LEVEL">>
@@ -135,6 +152,8 @@ export function parseSettingsRows(
     ),
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
+    event_style_reference: raw.get("event_style_reference") ?? "",
+    event_writing_rules: parseEventWritingRules(raw.get("event_writing_rules")),
     auto_refresh_threads_token: (raw.get("auto_refresh_threads_token") ?? "true") === "true",
     max_sources_per_cron: Math.max(1, Math.min(12, Number(raw.get("max_sources_per_cron") ?? "6") || 6)),
     threads_token_encrypted: raw.get("threads_token_encrypted") ?? null,

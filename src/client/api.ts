@@ -254,6 +254,12 @@ export const api = {
         error?: string;
       }>;
     }>("/api/events/sync", { method: "POST" }),
+  enrichEventDetails: (id: string) =>
+    request<{
+      ok: boolean;
+      enriched: boolean;
+      item: FeedItem;
+    }>(`/api/events/${encodeURIComponent(id)}/enrich`, { method: "POST" }),
 
   // Sources (Tab 2 — system-managed)
   getSources: () =>

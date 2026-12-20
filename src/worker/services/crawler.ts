@@ -9,6 +9,7 @@ import {
 } from "../lib/time";
 import type { WorkerEnv } from "../types";
 import { computeDedupeKeys, extractStableExternalId } from "./dedupe";
+import { areEventsDuplicate, type EventDedupeLike } from "./eventDedupe";
 
 export {
   getVancouverDateString,
@@ -797,9 +798,8 @@ export function parseActiveVancouverEventsHtml(
         : startDate || rawDateText;
 
     const summaryParts: string[] = [];
-    if (dateRange) {
-      summaryParts.push(`活動日期：${dateRange}${rawTimeText ? `（${rawTimeText}）` : ""}`);
-    }
+    if (dateRange) summaryParts.push(`活動日期：${dateRange}`);
+    if (rawTimeText) summaryParts.push(`時間：${rawTimeText}`);
     const locationFull = [venue, city].filter(Boolean).join(" · ");
     if (locationFull) summaryParts.push(`地點：${locationFull}`);
     if (priceLabel) summaryParts.push(`票價：${priceLabel}`);
@@ -1597,40 +1597,114 @@ export async function crawlSingleSource(
       }
     }
 
+    // For dedicated event sources, also check active cross-source deleted/published event tombstones
+    // so an event deleted or published from source A never resurrects via source B on the next crawl
+    let eventTombstones: EventDedupeLike[] = [];
+    if (isDedicatedEventSource && prepared.length > 0) {
+      const { results: tombRows } = await db
+        .prepare(
+          `SELECT id, source_id, title, summary, metadata_json,
+                  event_start_date, event_end_date, published_at, fetched_at
+           FROM feed_items
+           WHERE (is_deleted = 1 OR status = 'published')
+             AND is_event = 1
+             AND COALESCE(NULLIF(event_end_date, ''), NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10)) >= ?
+           LIMIT 250`
+        )
+        .bind(todayDateStr)
+        .all<EventDedupeLike>();
+      eventTombstones = tombRows ?? [];
+    }
+
     const toInsert = prepared.filter((p) => {
       const extId = p.candidate.externalId?.trim();
-      return (
-        !existingHashes.has(p.dedupeHash) &&
-        !existingTitleFps.has(p.titleFingerprint) &&
-        !(extId && existingExternalIds.has(extId))
-      );
+      if (
+        existingHashes.has(p.dedupeHash) ||
+        existingTitleFps.has(p.titleFingerprint) ||
+        (extId && existingExternalIds.has(extId))
+      ) {
+        return false;
+      }
+      if (eventTombstones.length > 0) {
+        const candAsEvent: EventDedupeLike = {
+          source_id: source.id,
+          title: p.candidate.title,
+          summary: p.candidate.summary,
+          metadata_json: JSON.stringify(p.candidate.metadata ?? {}),
+          event_start_date: p.candidate.eventStartDate ?? null,
+          event_end_date: p.candidate.eventEndDate ?? p.candidate.eventStartDate ?? null,
+          published_at: p.candidate.publishedAt,
+          fetched_at: nowIso,
+        };
+        if (eventTombstones.some((tomb) => areEventsDuplicate(candAsEvent, tomb))) {
+          return false;
+        }
+      }
+      return true;
     });
 
-    // Backfill newly enriched officialWebsite metadata on already-stored event items
-    if (config.parser === "destination_vancouver" || config.parser === "six04now_events") {
-      const toEnrich = prepared.filter(
-        (p) =>
-          (existingHashes.has(p.dedupeHash) || existingTitleFps.has(p.titleFingerprint)) &&
+    // Backfill newly enriched officialWebsite / timeText / structured summary on already-stored event items
+    if (
+      config.parser === "destination_vancouver" ||
+      config.parser === "six04now_events" ||
+      config.parser === "active_vancouver_events"
+    ) {
+      const toEnrich = prepared.filter((p) => {
+        if (!existingHashes.has(p.dedupeHash) && !existingTitleFps.has(p.titleFingerprint)) {
+          return false;
+        }
+        const hasWebsite =
           typeof p.candidate.metadata.officialWebsite === "string" &&
-          p.candidate.metadata.officialWebsite.length > 0
-      );
+          p.candidate.metadata.officialWebsite.length > 0;
+        const hasTime =
+          typeof p.candidate.metadata.timeText === "string" &&
+          p.candidate.metadata.timeText.trim().length > 0;
+        return hasWebsite || hasTime;
+      });
       if (toEnrich.length > 0) {
         const enrichStmt = db.prepare(
           `UPDATE feed_items
-           SET metadata_json = ?
+           SET summary = CASE
+                 WHEN ? = 1 AND summary NOT LIKE '%時間：%' THEN ?
+                 ELSE summary
+               END,
+               metadata_json = CASE
+                 WHEN json_extract(metadata_json, '$.articleText') IS NOT NULL
+                 THEN json_set(?, '$.articleText', json_extract(metadata_json, '$.articleText'))
+                 ELSE ?
+               END
            WHERE source_id = ?
              AND (dedupe_hash = ? OR title_fingerprint = ?)
-             AND COALESCE(json_extract(metadata_json, '$.officialWebsite'), '') IN ('', 'https://www.destinationvancouver.com/', 'https://604now.com/')`
+             AND (
+               (? = 1 AND COALESCE(json_extract(metadata_json, '$.officialWebsite'), '') IN ('', 'https://www.destinationvancouver.com/', 'https://604now.com/'))
+               OR (? = 1 AND (COALESCE(json_extract(metadata_json, '$.timeText'), '') = '' OR summary NOT LIKE '%時間：%'))
+             )`
         );
         await db.batch(
-          toEnrich.map((entry) =>
-            enrichStmt.bind(
-              JSON.stringify(entry.candidate.metadata),
+          toEnrich.map((entry) => {
+            const hasWebsite =
+              typeof entry.candidate.metadata.officialWebsite === "string" &&
+              entry.candidate.metadata.officialWebsite.length > 0
+                ? 1
+                : 0;
+            const hasTime =
+              typeof entry.candidate.metadata.timeText === "string" &&
+              entry.candidate.metadata.timeText.trim().length > 0
+                ? 1
+                : 0;
+            const metaJson = JSON.stringify(entry.candidate.metadata);
+            return enrichStmt.bind(
+              hasTime,
+              entry.candidate.summary,
+              metaJson,
+              metaJson,
               source.id,
               entry.dedupeHash,
-              entry.titleFingerprint
-            )
-          )
+              entry.titleFingerprint,
+              hasWebsite,
+              hasTime
+            );
+          })
         );
       }
     }

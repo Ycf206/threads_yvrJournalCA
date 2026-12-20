@@ -838,9 +838,6 @@ export const AmazonTab = memo(function AmazonTab({
                   <label className="block text-xs font-semibold text-slate-800">
                     帖文風格參考
                   </label>
-                  <p className="text-[11px] leading-relaxed text-slate-500">
-                    Amazon 帖文生成會直接以此欄作為排版範例參考（不套用過往 Threads 帖文），並搭配右側生成風格清單。
-                  </p>
                   <textarea
                     rows={10}
                     value={styleDraft}
@@ -857,9 +854,6 @@ export const AmazonTab = memo(function AmazonTab({
                       Amazon 帖文生成風格清單 ({rulesDraft.length})
                     </label>
                   </div>
-                  <p className="text-[11px] leading-relaxed text-slate-500">
-                    每次生成 Amazon 帖文時，Gemini 會逐條嚴格遵守下列專屬規則。
-                  </p>
 
                   <form onSubmit={handleAddAmazonRule} className="flex items-center gap-1.5">
                     <input

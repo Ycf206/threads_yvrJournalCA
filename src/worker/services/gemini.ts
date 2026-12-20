@@ -314,10 +314,13 @@ export function buildGeminiSystemInstruction(params: {
   tone: PostTone;
   detailLevel?: PostDetailLevel;
   emojiLevel: EmojiLevel;
+  explicitEmojiLevel?: boolean;
   maxBodyLength: number;
   channel: Channel | null;
   pastPosts: string[];
   writingRules?: string[];
+  eventStyleReference?: string;
+  eventWritingRules?: string[];
   hasCustomInstruction?: boolean;
   hasCurrentDraft?: boolean;
   isEvent?: boolean;
@@ -329,6 +332,88 @@ export function buildGeminiSystemInstruction(params: {
   const detailMeta =
     POST_DETAIL_OPTIONS.find((d) => d.id === (params.detailLevel ?? "standard")) ??
     POST_DETAIL_OPTIONS[1];
+  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
+
+  if (params.isEvent) {
+    const eventRef = (params.eventStyleReference ?? "").trim();
+    const eventRules = (params.eventWritingRules ?? []).map((r) => r.trim()).filter(Boolean);
+
+    const lines: string[] = [
+      "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫大溫哥華本地活動資訊帖文。",
+    ];
+
+    if (params.hasCustomInstruction) {
+      lines.push(
+        "【最高優先規則 — 嚴格執行本次額外／修改指令】",
+        params.hasCurrentDraft
+          ? "使用者提供了【目前編輯中的上一版草稿】與【本次最高優先修改／額外指令】。請直接以原文完整內容為事實依據，針對上一版草稿執行使用者的每一項修改或補充要求。當本次指令與活動風格範例的篇幅或排版習慣衝突時，一律以本次指令為最高優先，切勿交出與上一版雷同的結果。"
+          : "使用者提供了【本次最高優先修改／額外指令】。當本次指令與活動風格範例衝突時，一律以本次指令為最高優先，務必完整落實。",
+        ""
+      );
+    }
+
+    if (eventRef) {
+      lines.push(
+        "【首要任務 — 嚴格依照下方「活動帖文風格參考」統一排版撰寫】",
+        "請仔細模仿以下提供的活動帖文風格參考（包含排版結構、換行分段、開頭格式、符號／Emoji 運用、語氣與收尾方式），確保所有活動帖文保持一致統一的風格，切勿套用其他不相關範本或過往其他類型帖文：",
+        "",
+        "=== 活動帖文風格參考 ===",
+        eventRef,
+        "========================",
+        ""
+      );
+    } else {
+      lines.push(
+        "【寫作風格】：請以流暢自然的繁體中文書面語撰寫，清楚呈現溫哥華本地活動亮點與實用參加資訊，真誠自然不浮誇。",
+        ""
+      );
+    }
+
+    lines.push(
+      "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如日期時段、場地地址、票價、品牌／主辦單位與參加方式）；嚴禁憑空捏造原文未提及的數字或細節。",
+      "【活動帖文必備基本資料（嚴格遵守）】：這是一篇活動資訊帖文，內容必須清楚包含活動的三大基本資料（若上方「活動帖文風格參考」或下方「活動帖文生成風格清單」已有指定排版格式，請依該格式呈現）：",
+      "1. 日期：明確寫出活動日期或起訖日期範圍（依下方日期年份規則，今年日期不加年份）。",
+      "2. 時間：若原文或活動資料有提供開始時間、開放時段或場次時間，務必明確寫出；若為全天活動請註明；若原文確實未註明具體時間，則切勿憑空捏造。",
+      "3. 地點：明確寫出活動場地名稱、地址或所在城市區域（依原文資訊準確呈現）。",
+      ""
+    );
+
+    if (eventRef) {
+      lines.push(
+        params.explicitEmojiLevel && params.emojiLevel === "none"
+          ? `【表情符號】：${EMOJI_INSTRUCTIONS.none}`
+          : "【語氣與符號】：請嚴格跟隨上方「活動帖文風格參考」與下方「活動帖文生成風格清單」的語氣、篇幅及符號／Emoji 使用習慣，切勿自行加入與風格參考不符的問候語或格式。"
+      );
+    } else {
+      lines.push(
+        `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
+        `【本次內容詳盡度（${detailMeta.label}）】：${detailMeta.promptRule}`,
+        `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.light}`
+      );
+    }
+
+    lines.push(
+      `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。凡原文日期、活動日期或優惠期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日」或「12 月 19 日至 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期屬於其他年份（如跨年至 ${year + 1} 年）時才標示年份。`,
+      params.channel
+        ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
+        : "請勿於開頭自行加入【XX台】前綴。",
+      `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元）。請務必完整收尾每一句話與每一項條列，寧可精簡措辭或精選重點，嚴禁寫到一半斷尾或使用省略號（...／…）。`,
+      "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。"
+    );
+
+    if (eventRules.length > 0) {
+      lines.push("【活動帖文生成風格清單（最高優先，請逐條嚴格遵守）】：");
+      eventRules.forEach((rule, idx) => {
+        lines.push(`${idx + 1}. ${rule}`);
+      });
+    }
+
+    lines.push(
+      "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+    );
+
+    return lines.join("\n");
+  }
 
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者。",
@@ -349,17 +434,6 @@ export function buildGeminiSystemInstruction(params: {
     ""
   );
 
-  if (params.isEvent) {
-    lines.push(
-      "【活動帖文必備基本資料（嚴格遵守）】：這是一篇活動資訊帖文，內容必須清楚包含活動的三大基本資料：",
-      "1. 日期：明確寫出活動日期或起訖日期範圍（依下方日期年份規則，今年日期不加年份）。",
-      "2. 時間：若原文或活動資料有提供開始時間、開放時段或場次時間，務必明確寫出；若為全天活動請註明；若原文確實未註明具體時間，則切勿憑空捏造。",
-      "3. 地點：明確寫出活動場地名稱、地址或所在城市區域（依原文資訊準確呈現）。",
-      "請確保這三項基本資料清晰易讀（可自然融入內文或以簡潔條列呈現），不可遺漏。",
-      ""
-    );
-  }
-
   // Authentic past-post style imitation (expressly subordinate to explicit detailLevel / customInstruction)
   if (params.pastPosts.length > 0) {
     lines.push(
@@ -373,7 +447,6 @@ export function buildGeminiSystemInstruction(params: {
     lines.push("");
   }
 
-  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
   lines.push(
     `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
     `【本次內容詳盡度（${detailMeta.label}）】：${detailMeta.promptRule}`,
@@ -650,22 +723,27 @@ export async function generateThreadsPostWithGemini(
     urlReserve
   );
 
-  const pastPosts = settings.gemini_use_past_posts
-    ? await loadPastThreadsSamples(db, params.channel, settings.gemini_past_posts_limit)
-    : [];
-
   const cleanCustomInstruction = params.customInstruction?.trim() ?? "";
   const cleanCurrentContent = params.currentContent?.trim() ?? "";
   const isEventPost = Boolean(params.isEvent || params.item.is_event === 1);
+
+  // Event posts follow ONLY the dedicated Event Style Reference & Event Writing Rules (never past Threads posts)
+  const pastPosts =
+    !isEventPost && settings.gemini_use_past_posts
+      ? await loadPastThreadsSamples(db, params.channel, settings.gemini_past_posts_limit)
+      : [];
 
   const systemInstruction = buildGeminiSystemInstruction({
     tone,
     detailLevel,
     emojiLevel,
+    explicitEmojiLevel: Boolean(params.emojiLevel),
     maxBodyLength,
     channel: params.channel,
     pastPosts,
-    writingRules: settings.gemini_writing_rules,
+    writingRules: isEventPost ? undefined : settings.gemini_writing_rules,
+    eventStyleReference: isEventPost ? settings.event_style_reference : undefined,
+    eventWritingRules: isEventPost ? settings.event_writing_rules : undefined,
     hasCustomInstruction: Boolean(cleanCustomInstruction),
     hasCurrentDraft: Boolean(cleanCurrentContent),
     isEvent: isEventPost,
@@ -761,28 +839,32 @@ export async function generateThreadsPostWithGemini(
   });
   content = fitted.content;
 
-  await writeLog(
-    db,
-    "success",
-    "gemini",
-    `已使用 ${model} (${tone}/${detailLevel}) 生成帖文（${params.articleEnriched ? "含原文全文 · " : ""}打包參考 ${pastPosts.length} 篇過往帖文${
-      refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
-    }）`,
-    {
-      itemId: params.item.id,
-      channel: params.channel?.name ?? null,
-      tone,
-      detailLevel,
-      articleEnriched: Boolean(params.articleEnriched),
-      hasCurrentDraft: Boolean(cleanCurrentContent),
-      hasCustomInstruction: Boolean(cleanCustomInstruction),
-      pastPostsUsed: pastPosts.length,
-      referenceImagesCount: refImages.length,
-      samplePreviews: pastPosts.slice(0, 3).map((s) => s.slice(0, 40)),
-      writingRulesCount: settings.gemini_writing_rules.length,
-      charLength: content.length,
-    }
-  );
+  const hasEventStyleRef = Boolean(settings.event_style_reference.trim());
+  const eventRulesCount = settings.event_writing_rules.length;
+  const logSummary = isEventPost
+    ? `已使用 ${model} 生成活動帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用活動專屬風格${
+        hasEventStyleRef ? "範例" : ""
+      }與 ${eventRulesCount} 條規則${refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""}）`
+    : `已使用 ${model} (${tone}/${detailLevel}) 生成帖文（${params.articleEnriched ? "含原文全文 · " : ""}打包參考 ${pastPosts.length} 篇過往帖文${
+        refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
+      }）`;
+
+  await writeLog(db, "success", "gemini", logSummary, {
+    itemId: params.item.id,
+    isEvent: isEventPost,
+    channel: params.channel?.name ?? null,
+    tone,
+    detailLevel,
+    articleEnriched: Boolean(params.articleEnriched),
+    hasCurrentDraft: Boolean(cleanCurrentContent),
+    hasCustomInstruction: Boolean(cleanCustomInstruction),
+    pastPostsUsed: pastPosts.length,
+    referenceImagesCount: refImages.length,
+    samplePreviews: pastPosts.slice(0, 3).map((s) => s.slice(0, 40)),
+    writingRulesCount: isEventPost ? eventRulesCount : settings.gemini_writing_rules.length,
+    hasEventStyleReference: isEventPost ? hasEventStyleRef : undefined,
+    charLength: content.length,
+  });
 
   return {
     content,
