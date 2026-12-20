@@ -2,9 +2,11 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Edit3,
   Flame,
   Loader2,
   Plus,
@@ -141,19 +143,21 @@ function getVisiblePageNumbers(current: number, total: number): Array<number | "
 
 interface AmazonTabProps {
   initialStyleReference: string;
+  initialWritingRules: string[];
   refreshSignal: number;
   removedDealNotice?: { seq: number; ids: string[] };
   onOpenAmazonEditor: (deal: AmazonDeal | null) => void;
-  onStyleReferenceSaved: (nextStyle: string) => void;
+  onStyleSettingsSaved: (nextStyle: string, nextRules: string[]) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export const AmazonTab = memo(function AmazonTab({
   initialStyleReference,
+  initialWritingRules,
   refreshSignal,
   removedDealNotice,
   onOpenAmazonEditor,
-  onStyleReferenceSaved,
+  onStyleSettingsSaved,
   notify,
 }: AmazonTabProps) {
   const [dealsByFeed, setDealsByFeed] = useState<Record<AmazonDealFeedKey, AmazonDeal[]>>({
@@ -179,9 +183,13 @@ export const AmazonTab = memo(function AmazonTab({
     daily: 1,
   });
 
-  // Dedicated Amazon Style Reference Settings Modal
+  // Dedicated Amazon Style Reference & Writing Rules Settings Modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [styleDraft, setStyleDraft] = useState(initialStyleReference);
+  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
+  const [newRuleText, setNewRuleText] = useState("");
+  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
+  const [editingRuleText, setEditingRuleText] = useState("");
   const [savingStyle, setSavingStyle] = useState(false);
 
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
@@ -189,10 +197,15 @@ export const AmazonTab = memo(function AmazonTab({
   const fetchSeqRef = useRef(0);
   const hiddenIdsRef = useRef<Set<string>>(new Set());
   const prevRemovedSeqRef = useRef<number>(removedDealNotice?.seq ?? 0);
+  const rulesListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setStyleDraft(initialStyleReference);
   }, [initialStyleReference]);
+
+  useEffect(() => {
+    setRulesDraft(initialWritingRules);
+  }, [initialWritingRules]);
 
   const loadDeals = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -299,15 +312,76 @@ export const AmazonTab = memo(function AmazonTab({
     }
   }
 
+  function openStyleModal() {
+    setStyleDraft(initialStyleReference);
+    setRulesDraft(initialWritingRules);
+    setNewRuleText("");
+    setEditingRuleIdx(null);
+    setEditingRuleText("");
+    setStyleModalOpen(true);
+  }
+
+  function handleAddAmazonRule(e: React.FormEvent) {
+    e.preventDefault();
+    const text = newRuleText.trim();
+    if (!text) return;
+    setRulesDraft((prev) => [...prev, text]);
+    setNewRuleText("");
+    requestAnimationFrame(() => {
+      const el = rulesListRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  }
+
+  function handleSaveEditedAmazonRule(index: number) {
+    const text = editingRuleText.trim();
+    if (!text) {
+      setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    } else {
+      setRulesDraft((prev) => prev.map((r, i) => (i === index ? text : r)));
+    }
+    setEditingRuleIdx(null);
+  }
+
+  function handleDeleteAmazonRule(index: number) {
+    setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    if (editingRuleIdx === index) {
+      setEditingRuleIdx(null);
+    } else if (editingRuleIdx !== null && editingRuleIdx > index) {
+      setEditingRuleIdx(editingRuleIdx - 1);
+    }
+  }
+
   async function handleSaveStyleReference() {
+    let finalRules = [...rulesDraft];
+    if (editingRuleIdx !== null && editingRuleIdx < finalRules.length) {
+      const edited = editingRuleText.trim();
+      if (edited) {
+        finalRules[editingRuleIdx] = edited;
+      } else {
+        finalRules = finalRules.filter((_, i) => i !== editingRuleIdx);
+      }
+    }
+    const pendingNew = newRuleText.trim();
+    if (pendingNew) {
+      finalRules.push(pendingNew);
+    }
+    finalRules = finalRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+
     setSavingStyle(true);
     try {
-      await api.updateSettings({ amazonStyleReference: styleDraft });
-      onStyleReferenceSaved(styleDraft);
-      notify("success", "已儲存 Amazon 帖文風格參考");
+      await api.updateSettings({
+        amazonStyleReference: styleDraft,
+        amazonWritingRules: finalRules,
+      });
+      setRulesDraft(finalRules);
+      setNewRuleText("");
+      setEditingRuleIdx(null);
+      onStyleSettingsSaved(styleDraft, finalRules);
+      notify("success", "已儲存 Amazon 帖文風格與生成風格清單");
       setStyleModalOpen(false);
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存風格參考失敗");
+      notify("error", err instanceof Error ? err.message : "儲存風格設定失敗");
     } finally {
       setSavingStyle(false);
     }
@@ -374,14 +448,14 @@ export const AmazonTab = memo(function AmazonTab({
 
     return (
       <>
-        <div className="divide-y divide-slate-100">
+        <div className="min-w-0 divide-y divide-slate-100">
           {pageItems.map((deal) => {
             const isDeleting = Boolean(deletingIds[deal.id]);
             const targetLink = deal.amazon_url || deal.camel_url;
             const timeText = formatDealTime(deal.pub_date, todayDate, deal.pub_date_vancouver);
 
             return (
-              <article key={deal.id} className="px-3 py-2 hover:bg-slate-50/70 space-y-1">
+              <article key={deal.id} className="min-w-0 px-3 py-2.5 hover:bg-slate-50/70 space-y-1.5">
                 {/* Price, Discount & Time Row */}
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   {deal.discount_pct !== null && deal.discount_pct >= 1 && (
@@ -412,25 +486,27 @@ export const AmazonTab = memo(function AmazonTab({
                   </span>
                 </div>
 
-                {/* Title & Action Icon Buttons */}
-                <div className="flex items-start justify-between gap-2">
-                  <a
-                    href={targetLink}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="min-w-0 flex-1 whitespace-normal break-words text-[13px] font-medium leading-snug text-slate-900 hover:text-indigo-700 hover:underline"
-                  >
-                    {deal.title}
-                  </a>
+                {/* Title (Full multi-line wrap) & Action Icon Buttons */}
+                <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                  <h3 className="min-w-0 w-full sm:flex-1 text-[13px] font-medium leading-snug text-slate-900">
+                    <a
+                      href={targetLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="block w-full whitespace-normal break-words [overflow-wrap:anywhere] hover:text-indigo-700 hover:underline"
+                    >
+                      {deal.title}
+                    </a>
+                  </h3>
 
-                  <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                  <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-1 sm:pt-0.5">
                     <a
                       href={deal.camel_url}
                       target="_blank"
                       rel="noreferrer"
                       title="查看 CamelCamelCamel 歷史價格走勢"
                       aria-label="查看 CamelCamelCamel 價格走勢"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700"
+                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700"
                     >
                       <TrendingDown className="h-3.5 w-3.5" />
                     </a>
@@ -439,7 +515,7 @@ export const AmazonTab = memo(function AmazonTab({
                       onClick={() => onOpenAmazonEditor(deal)}
                       title="以此商品生成 Amazon 帖文"
                       aria-label="以此商品生成 Amazon 帖文"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
+                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
                     >
                       <Sparkles className="h-3.5 w-3.5" />
                     </button>
@@ -449,7 +525,7 @@ export const AmazonTab = memo(function AmazonTab({
                       onClick={() => void handleDeleteDeal(deal)}
                       title="刪除此優惠"
                       aria-label="刪除此優惠"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
                     >
                       {isDeleting ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -471,7 +547,7 @@ export const AmazonTab = memo(function AmazonTab({
           </span>
 
           {totalPages > 1 && (
-            <div className="flex items-center gap-1">
+            <div className="flex max-w-full items-center gap-1 overflow-x-auto">
               <button
                 type="button"
                 disabled={currentPage <= 1}
@@ -523,12 +599,12 @@ export const AmazonTab = memo(function AmazonTab({
     );
   }
 
-  function renderFeedColumn(feedKey: AmazonDealFeedKey, visibleClassName = "") {
+  function renderFeedColumn(feedKey: AmazonDealFeedKey, visibleClassName = "flex") {
     const meta = FEED_META[feedKey];
     return (
       <section
         key={feedKey}
-        className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs ${visibleClassName}`}
+        className={`min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs ${visibleClassName}`}
       >
         <div
           className={`flex items-center justify-between gap-2 border-b px-3.5 py-2.5 ${meta.headerBg}`}
@@ -562,7 +638,7 @@ export const AmazonTab = memo(function AmazonTab({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜尋 Amazon 商品名稱、價格或 ASIN..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -583,9 +659,9 @@ export const AmazonTab = memo(function AmazonTab({
 
           <button
             type="button"
-            onClick={() => setStyleModalOpen(true)}
-            title="設定 Amazon 帖文風格參考"
-            aria-label="設定 Amazon 帖文風格參考"
+            onClick={openStyleModal}
+            title="設定 Amazon 帖文風格與生成風格清單"
+            aria-label="設定 Amazon 帖文風格與生成風格清單"
             className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
             <SlidersHorizontal className="h-4 w-4" />
@@ -653,9 +729,9 @@ export const AmazonTab = memo(function AmazonTab({
 
           <button
             type="button"
-            onClick={() => setStyleModalOpen(true)}
-            title="設定 Amazon 帖文風格參考"
-            aria-label="設定 Amazon 帖文風格參考"
+            onClick={openStyleModal}
+            title="設定 Amazon 帖文風格與生成風格清單"
+            aria-label="設定 Amazon 帖文風格與生成風格清單"
             className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
             <SlidersHorizontal className="h-4 w-4" />
@@ -674,7 +750,7 @@ export const AmazonTab = memo(function AmazonTab({
       </div>
 
       {/* Top Collapsible Section: 熱門商品 (collapsed by default) */}
-      <section className="overflow-hidden rounded-2xl border border-amber-200/80 bg-white shadow-xs">
+      <section className="min-w-0 overflow-hidden rounded-2xl border border-amber-200/80 bg-white shadow-xs">
         <button
           type="button"
           onClick={() => setShowPopular((prev) => !prev)}
@@ -732,15 +808,15 @@ export const AmazonTab = memo(function AmazonTab({
         {renderFeedColumn("daily", mobileDropTab === "daily" ? "flex" : "hidden lg:flex")}
       </div>
 
-      {/* Dedicated Amazon Style Reference Settings Modal */}
+      {/* Dedicated Amazon Style Reference & Writing Rules Settings Modal */}
       {styleModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
-          <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
+          <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
-              <div className="flex items-center gap-2">
-                <SlidersHorizontal className="h-4 w-4 text-amber-600" />
-                <h3 className="text-sm sm:text-base font-bold text-slate-900">
-                  Amazon 帖文風格參考設定
+              <div className="flex min-w-0 items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4 shrink-0 text-amber-600" />
+                <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
+                  Amazon 帖文風格設定
                 </h3>
               </div>
               <button
@@ -749,23 +825,150 @@ export const AmazonTab = memo(function AmazonTab({
                 onClick={() => setStyleModalOpen(false)}
                 title="關閉"
                 aria-label="關閉"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-2">
-              <p className="text-xs leading-relaxed text-slate-500">
-                Amazon 帖文生成會直接以此欄作為風格與排版參考（不套用過往 Threads 帖文），儲存後將自動同步至雲端設定。
-              </p>
-              <textarea
-                rows={8}
-                value={styleDraft}
-                onChange={(e) => setStyleDraft(e.target.value)}
-                placeholder="貼上希望 Gemini 模仿的 Amazon 帖文範例、排版格式或語氣要求..."
-                className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
-              />
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Left: Amazon Style Reference Textarea */}
+                <div className="min-w-0 space-y-2 lg:col-span-6">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    帖文風格參考
+                  </label>
+                  <p className="text-[11px] leading-relaxed text-slate-500">
+                    Amazon 帖文生成會直接以此欄作為排版範例參考（不套用過往 Threads 帖文），並搭配右側生成風格清單。
+                  </p>
+                  <textarea
+                    rows={10}
+                    value={styleDraft}
+                    onChange={(e) => setStyleDraft(e.target.value)}
+                    placeholder="貼上希望 Gemini 模仿的 Amazon 帖文範例、排版格式或語氣要求..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                {/* Right: Dedicated Amazon Writing Rules List (mirrors Settings Gemini Style) */}
+                <div className="min-w-0 space-y-2 lg:col-span-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-800">
+                      Amazon 帖文生成風格清單 ({rulesDraft.length})
+                    </label>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-slate-500">
+                    每次生成 Amazon 帖文時，Gemini 會逐條嚴格遵守下列專屬規則。
+                  </p>
+
+                  <form onSubmit={handleAddAmazonRule} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newRuleText}
+                      onChange={(e) => setNewRuleText(e.target.value)}
+                      placeholder="新增 Amazon 風格規則（例：標題保留品牌英文）..."
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newRuleText.trim()}
+                      title="新增規則"
+                      aria-label="新增規則"
+                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+
+                  <div
+                    ref={rulesListRef}
+                    className="max-h-64 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
+                  >
+                    {rulesDraft.length === 0 ? (
+                      <div className="py-6 text-center text-[11px] text-slate-400">
+                        尚未加入 Amazon 專屬風格規則
+                      </div>
+                    ) : (
+                      rulesDraft.map((rule, idx) => {
+                        const isEditing = editingRuleIdx === idx;
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
+                          >
+                            {isEditing ? (
+                              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingRuleText}
+                                  onChange={(e) => setEditingRuleText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleSaveEditedAmazonRule(idx);
+                                    } else if (e.key === "Escape") {
+                                      setEditingRuleIdx(null);
+                                    }
+                                  }}
+                                  className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditedAmazonRule(idx)}
+                                  title="確定"
+                                  aria-label="確定"
+                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRuleIdx(null)}
+                                  title="取消"
+                                  aria-label="取消"
+                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="min-w-0 flex-1 leading-relaxed text-slate-800 break-words [overflow-wrap:anywhere]">
+                                  {rule}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingRuleIdx(idx);
+                                      setEditingRuleText(rule);
+                                    }}
+                                    title="編輯規則"
+                                    aria-label="編輯規則"
+                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  >
+                                    <Edit3 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteAmazonRule(idx)}
+                                    title="刪除規則"
+                                    aria-label="刪除規則"
+                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
@@ -783,8 +986,8 @@ export const AmazonTab = memo(function AmazonTab({
                 type="button"
                 disabled={savingStyle}
                 onClick={() => void handleSaveStyleReference()}
-                title="儲存風格參考"
-                aria-label="儲存風格參考"
+                title="儲存風格設定"
+                aria-label="儲存風格設定"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 {savingStyle ? (

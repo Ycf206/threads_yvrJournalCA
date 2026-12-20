@@ -38,6 +38,12 @@ export const DEFAULT_WRITING_RULES: readonly string[] = [
   "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",
 ];
 
+export const DEFAULT_AMAZON_WRITING_RULES: readonly string[] = [
+  "帖文【購物台】右方的標題除了品牌名稱保留英文，標題的產品要翻譯成中文",
+  "如果價格小數點前多於4位數，不需要每3個數位加上\",\"",
+  "標題不用加上折後的價格",
+];
+
 export type SourceType = "rss" | "html";
 
 export type CustomParserType =
@@ -464,6 +470,7 @@ export interface SystemStatus {
   geminiWritingRules: string[];
   publishedPostsCount: number;
   amazonStyleReference: string;
+  amazonWritingRules: string[];
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;

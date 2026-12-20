@@ -264,8 +264,12 @@ export function App() {
     setRefreshSignal((s) => s + 1);
   }, [loadBootstrap]);
 
-  const handleAmazonStyleSaved = useCallback((nextStyle: string) => {
-    setStatus((prev) => (prev ? { ...prev, amazonStyleReference: nextStyle } : prev));
+  const handleAmazonStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
+    setStatus((prev) =>
+      prev
+        ? { ...prev, amazonStyleReference: nextStyle, amazonWritingRules: nextRules }
+        : prev
+    );
   }, []);
 
   if (!authChecked) {
@@ -322,7 +326,7 @@ export function App() {
             value={passwordInput}
             onChange={(e) => setPasswordInput(e.target.value)}
             placeholder="輸入管理密碼"
-            className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-slate-900 focus:outline-none"
+            className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm focus:border-slate-900 focus:outline-none"
           />
           <button
             type="submit"
@@ -332,41 +336,8 @@ export function App() {
             {loginBusy ? "驗證中..." : "登入"}
           </button>
         </form>
-        {amazonEditorState.open && status && (
-        <Suspense
-          fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
-              <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
-                <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
-                載入 Amazon 編輯器中...
-              </div>
-            </div>
-          }
-        >
-          <AmazonEditorModal
-            key={amazonEditorState.deal?.id ?? "amazon-manual"}
-            deal={amazonEditorState.deal}
-            channels={channels}
-            initialStyleReference={status.amazonStyleReference}
-            username={status.threadsToken.username ?? "yvr_journal.ca"}
-            r2UploadsConfigured={status.secrets.r2UploadsConfigured}
-            onClose={() => setAmazonEditorState({ open: false, deal: null })}
-            onPublished={({ publishedAmazonDealIds }) => {
-              if (publishedAmazonDealIds.length > 0) {
-                setRemovedAmazonDealNotice((prev) => ({
-                  seq: prev.seq + 1,
-                  ids: publishedAmazonDealIds,
-                }));
-              }
-              void loadBootstrap({ silent: true });
-              setRefreshSignal((s) => s + 1);
-            }}
-            notify={notify}
-          />
-        </Suspense>
-      )}
 
-      <ToastContainer
+        <ToastContainer
           toasts={toasts}
           onDismiss={(id) => setToasts((p) => p.filter((t) => t.id !== id))}
         />
@@ -377,9 +348,9 @@ export function App() {
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
     { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
-    { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
+    { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
@@ -516,10 +487,11 @@ export function App() {
                 {activeTab === "amazon" && (
                   <AmazonTab
                     initialStyleReference={status.amazonStyleReference}
+                    initialWritingRules={status.amazonWritingRules}
                     refreshSignal={refreshSignal}
                     removedDealNotice={removedAmazonDealNotice}
                     onOpenAmazonEditor={handleOpenAmazonEditor}
-                    onStyleReferenceSaved={handleAmazonStyleSaved}
+                    onStyleSettingsSaved={handleAmazonStyleSaved}
                     notify={notify}
                   />
                 )}

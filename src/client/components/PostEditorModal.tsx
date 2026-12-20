@@ -675,10 +675,10 @@ export function PostEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-2 sm:p-6"
+      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-6"
       onPaste={handlePaste}
     >
-      <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
           <h2 className="text-base font-semibold text-slate-900">
@@ -1058,34 +1058,176 @@ export function PostEditorModal({
               />
             </div>
 
-            {/* Media Type */}
-            <div>
-              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                <ImageIcon className="h-3.5 w-3.5" /> 帖文類型
-              </label>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMediaType("TEXT")}
-                  className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
-                    mediaType === "TEXT"
-                      ? "border-slate-900 bg-slate-900 text-white"
-                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  純文字
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMediaType("IMAGE")}
-                  className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
-                    mediaType === "IMAGE"
-                      ? "border-slate-900 bg-slate-900 text-white"
-                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  附圖片{images.length > 0 ? ` (${images.length})` : ""}
-                </button>
+            {/* Customizable Post URL & Append Toggle */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={includeSourceUrl}
+                    disabled={!trimmedSourceUrl}
+                    onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
+                  />
+                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  <span className="font-medium">於帖文最後附上連結</span>
+                </label>
+                {trimmedSourceUrl && (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySourceUrl()}
+                      title={copiedSourceUrl ? "已複製連結" : "複製連結"}
+                      aria-label="複製連結"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                    >
+                      {copiedSourceUrl ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                      <a
+                        href={trimmedSourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="開啟連結"
+                        aria-label="開啟連結"
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="relative flex items-center">
+                <input
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSourceUrl(nextVal);
+                    const trimmed = nextVal.trim();
+                    if (!trimmed) {
+                      setIncludeSourceUrl(false);
+                    } else if (/^https?:\/\//i.test(trimmed)) {
+                      setIncludeSourceUrl(true);
+                    }
+                  }}
+                  placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+                {sourceUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceUrl("");
+                      setIncludeSourceUrl(false);
+                    }}
+                    title="清除網址"
+                    aria-label="清除網址"
+                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Topic Tag & Media Type */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="relative">
+                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                  <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
+                </label>
+                <div className="relative flex items-center">
+                  <input
+                    type="text"
+                    role="combobox"
+                    aria-expanded={topicMenuOpen}
+                    aria-autocomplete="list"
+                    value={topicTag}
+                    onFocus={() => setTopicMenuOpen(true)}
+                    onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
+                    onChange={(e) => setTopicTag(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setTopicMenuOpen(false);
+                    }}
+                    placeholder={DEFAULT_TOPIC_TAG}
+                    className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    aria-label="展開預設主題標籤"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setTopicMenuOpen((open) => !open);
+                    }}
+                    className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <ChevronDown
+                      className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                </div>
+                {topicMenuOpen && (
+                  <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                    {PRESET_TOPIC_TAGS.map((tag) => {
+                      const active = topicTag.trim() === tag;
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setTopicTag(tag);
+                            setTopicMenuOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                            active
+                              ? "bg-slate-100 font-semibold text-slate-900"
+                              : "text-slate-700 hover:bg-slate-50"
+                          }`}
+                        >
+                          <span>{tag}</span>
+                          {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                  <ImageIcon className="h-3.5 w-3.5" /> 帖文類型
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMediaType("TEXT")}
+                    className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
+                      mediaType === "TEXT"
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    純文字
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMediaType("IMAGE")}
+                    className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
+                      mediaType === "IMAGE"
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                    }`}
+                  >
+                    附圖片{images.length > 0 ? ` (${images.length})` : ""}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1239,7 +1381,7 @@ export function PostEditorModal({
                         }
                       }}
                       placeholder="https://..."
-                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1259,155 +1401,9 @@ export function PostEditorModal({
             )}
           </div>
 
-          {/* Right: Topic Tag, Post URL & Live Threads Preview */}
+          {/* Right: Live Threads Preview */}
           <div className="min-w-0 lg:col-span-5">
-            <div className="lg:sticky lg:top-0 space-y-3">
-              {/* Threads Topic Tag (top-left) & Customizable Post URL (below) */}
-              <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-3">
-                {/* Threads Topic Tag */}
-                <div className="relative">
-                  <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                    <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
-                  </label>
-                  <div className="relative flex items-center">
-                    <input
-                      type="text"
-                      role="combobox"
-                      aria-expanded={topicMenuOpen}
-                      aria-autocomplete="list"
-                      value={topicTag}
-                      onFocus={() => setTopicMenuOpen(true)}
-                      onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                      onChange={(e) => setTopicTag(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") setTopicMenuOpen(false);
-                      }}
-                      placeholder={DEFAULT_TOPIC_TAG}
-                      className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="展開預設主題標籤"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setTopicMenuOpen((open) => !open);
-                      }}
-                      className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    >
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
-                      />
-                    </button>
-                  </div>
-                  {topicMenuOpen && (
-                    <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                      {PRESET_TOPIC_TAGS.map((tag) => {
-                        const active = topicTag.trim() === tag;
-                        return (
-                          <button
-                            key={tag}
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setTopicTag(tag);
-                              setTopicMenuOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
-                              active
-                                ? "bg-slate-100 font-semibold text-slate-900"
-                                : "text-slate-700 hover:bg-slate-50"
-                            }`}
-                          >
-                            <span>{tag}</span>
-                            {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Customizable Post URL & Append Toggle */}
-                <div className="space-y-1.5 border-t border-slate-200/80 pt-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={includeSourceUrl}
-                        disabled={!trimmedSourceUrl}
-                        onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                        className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
-                      />
-                      <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                      <span className="font-medium">於帖文最後附上連結</span>
-                    </label>
-                    {trimmedSourceUrl && (
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => void handleCopySourceUrl()}
-                          title={copiedSourceUrl ? "已複製連結" : "複製連結"}
-                          aria-label="複製連結"
-                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                        >
-                          {copiedSourceUrl ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                          <a
-                            href={trimmedSourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="開啟連結"
-                            aria-label="開啟連結"
-                            className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="relative flex items-center">
-                    <input
-                      type="url"
-                      value={sourceUrl}
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
-                        setSourceUrl(nextVal);
-                        const trimmed = nextVal.trim();
-                        if (!trimmed) {
-                          setIncludeSourceUrl(false);
-                        } else if (/^https?:\/\//i.test(trimmed)) {
-                          setIncludeSourceUrl(true);
-                        }
-                      }}
-                      placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
-                      className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                    />
-                    {sourceUrl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSourceUrl("");
-                          setIncludeSourceUrl(false);
-                        }}
-                        title="清除網址"
-                        aria-label="清除網址"
-                        className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
+            <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
                 <span>Threads 即時預覽</span>
                 {activeLinkAttachment && (
@@ -1664,7 +1660,6 @@ export function PostEditorModal({
                     </div>
                   </div>
                 </div>
-              </div>
               </div>
             </div>
           </div>

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { estimateFreeTierQuota } from "../../shared/quota";
+import { DEFAULT_AMAZON_WRITING_RULES } from "../../shared/types";
 import {
   normalizeAccessTeamDomain,
   parseAllowedEmails,
@@ -1529,5 +1530,29 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(
       detectChannelIdFromText("【電訊台】Starlink 推出限時優惠，首 6 個月享有 50% OFF", sampleChannels)
     ).toBe("ch_telecom");
+  });
+
+  it("seeds default Amazon writing rules and injects both style reference and Amazon rules into Gemini prompt", () => {
+    const defaults = parseSettingsRows([], {});
+    expect(defaults.amazon_writing_rules).toEqual([...DEFAULT_AMAZON_WRITING_RULES]);
+    expect(defaults.amazon_writing_rules).toHaveLength(3);
+
+    // Explicit empty array is preserved (does not re-seed defaults)
+    const cleared = parseSettingsRows([{ key: "amazon_writing_rules", value: "[]" }], {});
+    expect(cleared.amazon_writing_rules).toEqual([]);
+
+    const prompt = buildAmazonGeminiSystemInstruction({
+      styleReference: "簡潔條列商品特色與原價／折後價對比",
+      maxBodyLength: 380,
+      channel: { id: "ch_shop", name: "購物台" } as Channel,
+      emojiLevel: "light",
+      amazonWritingRules: defaults.amazon_writing_rules,
+      writingRules: ["使用繁體中文書面語"],
+    });
+    expect(prompt).toContain("簡潔條列商品特色與原價／折後價對比");
+    expect(prompt).toContain("【Amazon 帖文生成風格清單");
+    expect(prompt).toContain("帖文【購物台】右方的標題除了品牌名稱保留英文，標題的產品要翻譯成中文");
+    expect(prompt).toContain("如果價格小數點前多於4位數，不需要每3個數位加上\",\"");
+    expect(prompt).toContain("標題不用加上折後的價格");
   });
 });

@@ -648,8 +648,8 @@ export function FlyerEditorModal({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-2 sm:p-6">
-      <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-6">
+      <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -694,7 +694,7 @@ export function FlyerEditorModal({
                   value={merchant}
                   onChange={(e) => setMerchant(e.target.value)}
                   placeholder="例如 T&T Supermarket"
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-1.5 sm:py-2 text-base sm:text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                 />
               </div>
               <div className="sm:col-span-7">
@@ -944,7 +944,7 @@ export function FlyerEditorModal({
                       value={itemSearch}
                       onChange={(e) => setItemSearch(e.target.value)}
                       placeholder="搜尋產品名稱、品牌或價格..."
-                      className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-lg border border-slate-200 bg-white pl-8 pr-7 py-1.5 text-base sm:text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
                     />
                     {itemSearch && (
                       <button
@@ -1026,7 +1026,7 @@ export function FlyerEditorModal({
                           />
                         )}
                         <div className="min-w-0 flex-1">
-                          <p className="text-xs font-medium text-slate-800 leading-snug break-words">
+                          <p className="text-xs font-medium text-slate-800 leading-snug break-words [overflow-wrap:anywhere]">
                             {item.name}
                           </p>
                           {item.saleStory && (
@@ -1088,157 +1088,153 @@ export function FlyerEditorModal({
                 }`}
               />
             </div>
-          </div>
 
-          {/* Right: Topic Tag, Post URL & Live Threads Preview */}
-          <div className="min-w-0 lg:col-span-5">
-            <div className="lg:sticky lg:top-0 space-y-3">
-              {/* Threads Topic Tag (top-left) & Customizable Post URL (below) */}
-              <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50/80 p-3">
-                {/* Threads Topic Tag */}
-                <div className="relative">
-                  <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                    <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
-                  </label>
-                  <div className="relative flex items-center">
-                    <input
-                      type="text"
-                      role="combobox"
-                      aria-expanded={topicMenuOpen}
-                      aria-autocomplete="list"
-                      value={topicTag}
-                      onFocus={() => setTopicMenuOpen(true)}
-                      onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                      onChange={(e) => setTopicTag(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") setTopicMenuOpen(false);
-                      }}
-                      placeholder={DEFAULT_TOPIC_TAG}
-                      className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-                    />
+            {/* Customizable Post URL & Append Toggle */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={includeSourceUrl}
+                    disabled={!trimmedSourceUrl}
+                    onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
+                  />
+                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  <span className="font-medium">於帖文最後附上連結</span>
+                </label>
+                {trimmedSourceUrl && (
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      tabIndex={-1}
-                      aria-label="展開預設主題標籤"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setTopicMenuOpen((open) => !open);
-                      }}
-                      className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      onClick={() => void handleCopySourceUrl()}
+                      title={copiedSourceUrl ? "已複製連結" : "複製連結"}
+                      aria-label="複製連結"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
                     >
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
-                      />
+                      {copiedSourceUrl ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
                     </button>
-                  </div>
-                  {topicMenuOpen && (
-                    <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                      {PRESET_TOPIC_TAGS.map((tag) => {
-                        const active = topicTag.trim() === tag;
-                        return (
-                          <button
-                            key={tag}
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setTopicTag(tag);
-                              setTopicMenuOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
-                              active
-                                ? "bg-slate-100 font-semibold text-slate-900"
-                                : "text-slate-700 hover:bg-slate-50"
-                            }`}
-                          >
-                            <span>{tag}</span>
-                            {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Customizable Post URL & Append Toggle */}
-                <div className="space-y-1.5 border-t border-slate-200/80 pt-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
-                      <input
-                        type="checkbox"
-                        checked={includeSourceUrl}
-                        disabled={!trimmedSourceUrl}
-                        onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                        className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
-                      />
-                      <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                      <span className="font-medium">於帖文最後附上連結</span>
-                    </label>
-                    {trimmedSourceUrl && (
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => void handleCopySourceUrl()}
-                          title={copiedSourceUrl ? "已複製連結" : "複製連結"}
-                          aria-label="複製連結"
-                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                        >
-                          {copiedSourceUrl ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-600" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                          <a
-                            href={trimmedSourceUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="開啟連結"
-                            aria-label="開啟連結"
-                            className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <div className="relative flex items-center">
-                    <input
-                      type="url"
-                      value={sourceUrl}
-                      onChange={(e) => {
-                        const nextVal = e.target.value;
-                        setSourceUrl(nextVal);
-                        const trimmed = nextVal.trim();
-                        if (!trimmed) {
-                          setIncludeSourceUrl(false);
-                        } else if (/^https?:\/\//i.test(trimmed)) {
-                          setIncludeSourceUrl(true);
-                        }
-                      }}
-                      placeholder="https://flipp.com/..."
-                      className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                    />
-                    {sourceUrl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSourceUrl("");
-                          setIncludeSourceUrl(false);
-                        }}
-                        title="清除網址"
-                        aria-label="清除網址"
-                        className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                      <a
+                        href={trimmedSourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="開啟連結"
+                        aria-label="開啟連結"
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
                       >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
                     )}
                   </div>
-                </div>
+                )}
               </div>
+              <div className="relative flex items-center">
+                <input
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSourceUrl(nextVal);
+                    const trimmed = nextVal.trim();
+                    if (!trimmed) {
+                      setIncludeSourceUrl(false);
+                    } else if (/^https?:\/\//i.test(trimmed)) {
+                      setIncludeSourceUrl(true);
+                    }
+                  }}
+                  placeholder="https://flipp.com/..."
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+                {sourceUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceUrl("");
+                      setIncludeSourceUrl(false);
+                    }}
+                    title="清除網址"
+                    aria-label="清除網址"
+                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
+            {/* Threads Topic Tag */}
+            <div className="relative">
+              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
+              </label>
+              <div className="relative flex items-center">
+                <input
+                  type="text"
+                  role="combobox"
+                  aria-expanded={topicMenuOpen}
+                  aria-autocomplete="list"
+                  value={topicTag}
+                  onFocus={() => setTopicMenuOpen(true)}
+                  onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
+                  onChange={(e) => setTopicTag(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setTopicMenuOpen(false);
+                  }}
+                  placeholder={DEFAULT_TOPIC_TAG}
+                  className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  aria-label="展開預設主題標籤"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    setTopicMenuOpen((open) => !open);
+                  }}
+                  className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+              </div>
+              {topicMenuOpen && (
+                <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                  {PRESET_TOPIC_TAGS.map((tag) => {
+                    const active = topicTag.trim() === tag;
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setTopicTag(tag);
+                          setTopicMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                          active
+                            ? "bg-slate-100 font-semibold text-slate-900"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span>{tag}</span>
+                        {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right: Live Threads Preview */}
+          <div className="min-w-0 lg:col-span-5">
+            <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
                 <span>Threads 即時預覽</span>
                 {activeLinkAttachment && (
@@ -1423,7 +1419,6 @@ export function FlyerEditorModal({
                     </div>
                   </div>
                 </div>
-              </div>
               </div>
             </div>
           </div>

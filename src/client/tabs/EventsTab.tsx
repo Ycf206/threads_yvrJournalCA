@@ -673,13 +673,13 @@ export const EventsTab = memo(function EventsTab({
     return (
       <article
         key={item.id}
-        className={`px-3 py-2.5 space-y-1.5 ${
+        className={`min-w-0 px-3 py-2.5 space-y-1.5 ${
           isHighlighted ? "bg-indigo-50/50" : "hover:bg-slate-50/70"
         }`}
       >
-        <div className="flex items-start gap-2.5">
+        <div className="flex min-w-0 items-start gap-2.5">
           {item.image_url && (
-            <div className="h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+            <div className="h-12 w-14 sm:w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
               <img
                 src={item.image_url}
                 alt=""
@@ -747,19 +747,19 @@ export const EventsTab = memo(function EventsTab({
             </div>
 
             {/* Title & Action Icon Buttons */}
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-col gap-1.5 min-[400px]:flex-row min-[400px]:items-start min-[400px]:justify-between">
               <h3 className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-slate-900">
                 <a
                   href={officialWebsite || item.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="break-words hover:text-indigo-700 hover:underline"
+                  className="block whitespace-normal break-words [overflow-wrap:anywhere] hover:text-indigo-700 hover:underline"
                 >
                   {item.title}
                 </a>
               </h3>
 
-              <div className="flex shrink-0 items-center gap-1 pt-0.5">
+              <div className="flex shrink-0 items-center justify-end gap-1.5 min-[400px]:gap-1 min-[400px]:pt-0.5">
                 <button
                   type="button"
                   disabled={isGenerating}
@@ -816,7 +816,7 @@ export const EventsTab = memo(function EventsTab({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜尋活動名稱、地點或關鍵字..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
 
@@ -1051,7 +1051,7 @@ export const EventsTab = memo(function EventsTab({
 
           {/* Source Color Legend */}
           {eventSources.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-slate-50/70 px-3.5 py-2 text-[11px] text-slate-600">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 bg-slate-50/70 px-3.5 py-2 text-[11px] text-slate-600">
               {eventSources.map((src) => {
                 const st = getSourceStyle(src.id);
                 const active = sourceId === src.id;
@@ -1060,11 +1060,11 @@ export const EventsTab = memo(function EventsTab({
                     key={src.id}
                     type="button"
                     onClick={() => setSourceId((curr) => (curr === src.id ? "" : src.id))}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-1.5 py-0.5 ${
+                    className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-1.5 py-0.5 ${
                       active ? "bg-slate-900 text-white" : "hover:bg-slate-200/70"
                     }`}
                   >
-                    <span className={`h-2 w-2 rounded-full ${active ? "bg-white" : st.dot}`} />
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${active ? "bg-white" : st.dot}`} />
                     <span className="truncate max-w-[160px]">{src.name}</span>
                   </button>
                 );
@@ -1253,7 +1253,7 @@ export const EventsTab = memo(function EventsTab({
                 {totalPages > 1 ? ` · 第 ${currentPage}/${totalPages} 頁` : ""}
               </span>
               {totalPages > 1 && (
-                <div className="flex items-center gap-1">
+                <div className="flex max-w-full items-center gap-1 overflow-x-auto">
                   <button
                     type="button"
                     disabled={currentPage <= 1}

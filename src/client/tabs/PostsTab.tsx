@@ -281,7 +281,7 @@ export function PostsTab({
                 setPage(1);
               }}
               placeholder="搜尋過往帖文內容或主題標籤..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
 

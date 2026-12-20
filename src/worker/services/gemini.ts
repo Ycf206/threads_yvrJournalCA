@@ -767,6 +767,7 @@ export function buildAmazonGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
   emojiLevel?: EmojiLevel;
+  amazonWritingRules?: string[];
   writingRules?: string[];
 }): string {
   const lines: string[] = [
@@ -798,13 +799,24 @@ export function buildAmazonGeminiSystemInstruction(params: {
       : "請勿於開頭自行加入【XX台】前綴。",
     `【表情符號】：${EMOJI_INSTRUCTIONS[effectiveEmoji] ?? EMOJI_INSTRUCTIONS.moderate}`,
     `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元）。請務必完整寫完每一句話，嚴禁中途斷尾或使用省略號（...／…）。`,
-    "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方另有提供【額外優惠選項】（例如結帳優惠碼或頁面優惠券），務必一併清楚寫出優惠碼、額外折扣或優惠券節省金額與使用方式，切勿遺漏。",
+    "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方另有提供【額外優惠選項】（例如結帳優惠碼或頁面優惠券），務必一併清楚寫出優惠碼、額外折扣或優惠券節省金額與使用方式，切勿遺漏（若下方風格清單對標題或價格格式另有要求，請優先依風格清單執行）。",
     "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
   );
 
-  const rules = (params.writingRules ?? []).map((r) => r.trim()).filter(Boolean);
+  const amazonRules = (params.amazonWritingRules ?? []).map((r) => r.trim()).filter(Boolean);
+  if (amazonRules.length > 0) {
+    lines.push("【Amazon 帖文生成風格清單（最高優先，請逐條嚴格遵守）】：");
+    amazonRules.forEach((rule, idx) => {
+      lines.push(`${idx + 1}. ${rule}`);
+    });
+  }
+
+  const amazonRuleSet = new Set(amazonRules);
+  const rules = (params.writingRules ?? [])
+    .map((r) => r.trim())
+    .filter((r) => Boolean(r) && !amazonRuleSet.has(r));
   if (rules.length > 0) {
-    lines.push("【帳號長期寫作規則（請逐條遵守）】：");
+    lines.push("【帳號通用寫作規則（請一併遵守）】：");
     rules.forEach((rule, idx) => {
       lines.push(`${idx + 1}. ${rule}`);
     });
@@ -883,6 +895,7 @@ export async function generateAmazonPostWithGemini(
     emojiLevel?: EmojiLevel;
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
+    amazonWritingRules?: string[];
   }
 ): Promise<GeneratedPostResult> {
   if (!env.GEMINI_API_KEY) {
@@ -903,11 +916,13 @@ export async function generateAmazonPostWithGemini(
     linkReserve
   );
 
+  const effectiveAmazonRules = params.amazonWritingRules ?? settings.amazon_writing_rules;
   const systemInstruction = buildAmazonGeminiSystemInstruction({
     styleReference: params.styleReference,
     maxBodyLength,
     channel: params.channel,
     emojiLevel,
+    amazonWritingRules: effectiveAmazonRules,
     writingRules: settings.gemini_writing_rules,
   });
 
@@ -992,10 +1007,11 @@ export async function generateAmazonPostWithGemini(
     db,
     "success",
     "amazon",
-    `已使用 ${model} 生成 Amazon 帖文（套用自訂風格參考）`,
+    `已使用 ${model} 生成 Amazon 帖文（套用風格參考與 ${effectiveAmazonRules.length} 條專屬風格規則）`,
     {
       channel: params.channel?.name ?? null,
       hasStyleReference: Boolean(params.styleReference.trim()),
+      amazonWritingRulesCount: effectiveAmazonRules.length,
       charLength: content.length,
     }
   );

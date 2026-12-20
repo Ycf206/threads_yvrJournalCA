@@ -239,7 +239,7 @@ export function parseCamelRssXml(
       feedKey,
       guid,
       asin,
-      title: title.slice(0, 260),
+      title: title.slice(0, 500),
       priceSummary: priceSummary.slice(0, 300),
       discountPct,
       currentPrice,

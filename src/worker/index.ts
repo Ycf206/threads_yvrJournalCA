@@ -366,6 +366,7 @@ async function buildSystemStatusFromData(
     geminiWritingRules: settings.gemini_writing_rules,
     publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
+    amazonWritingRules: settings.amazon_writing_rules,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -621,6 +622,7 @@ app.put("/api/settings", async (c) => {
     geminiDefaultMaxLength: number;
     geminiWritingRules: string[];
     amazonStyleReference: string;
+    amazonWritingRules: string[];
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }> | null;
@@ -690,6 +692,13 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.amazonStyleReference === "string") {
     updates.push(["amazon_style_reference", body.amazonStyleReference.slice(0, 4000)]);
+  }
+  if (Array.isArray(body.amazonWritingRules)) {
+    const cleaned = body.amazonWritingRules
+      .map((r) => String(r).trim().slice(0, 300))
+      .filter(Boolean)
+      .slice(0, 30);
+    updates.push(["amazon_writing_rules", JSON.stringify(cleaned)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);

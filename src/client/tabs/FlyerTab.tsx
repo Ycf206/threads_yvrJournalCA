@@ -303,7 +303,7 @@ export const FlyerTab = memo(function FlyerTab({
                   href={flyer.flyer_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="hover:text-indigo-700 hover:underline break-words"
+                  className="hover:text-indigo-700 hover:underline break-words [overflow-wrap:anywhere]"
                 >
                   {flyer.merchant} — {flyer.name}
                 </a>
@@ -366,7 +366,7 @@ export const FlyerTab = memo(function FlyerTab({
                 setPage(1);
               }}
               placeholder="搜尋商店或傳單名稱（例如 T&T、Walmart、Best Buy）..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
 
