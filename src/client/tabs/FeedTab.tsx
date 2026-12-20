@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -74,7 +74,7 @@ interface FeedTabProps {
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-export function FeedTab({
+export const FeedTab = memo(function FeedTab({
   isActive,
   initialFeed,
   onInitialFeedConsumed,
@@ -393,7 +393,7 @@ export function FeedTab({
     return (
       <article
         key={item.id}
-        className="flex items-start gap-2.5 px-3 py-2 transition hover:bg-slate-50/70"
+        className="flex items-start gap-2.5 px-3 py-2 hover:bg-slate-50/70"
       >
         {item.image_url && (
           <div className="h-14 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 sm:h-15 sm:w-24">
@@ -682,7 +682,7 @@ export function FeedTab({
       )}
     </div>
   );
-}
+});
 
 function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
   if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);

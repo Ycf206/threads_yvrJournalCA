@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Eraser,
@@ -71,10 +70,7 @@ export function AmazonEditorModal({
   onPublished,
   notify,
 }: AmazonEditorModalProps) {
-  const [styleReference, setStyleReference] = useState(initialStyleReference);
-  const [styleExpanded, setStyleExpanded] = useState(false);
-  const [styleSaveState, setStyleSaveState] = useState<"idle" | "saving" | "saved">("idle");
-  const lastSavedStyleRef = useRef(initialStyleReference);
+  const styleReference = initialStyleReference;
 
   const [paidLink, setPaidLink] = useState("");
   const [productTitle, setProductTitle] = useState(() => deal?.title ?? "");
@@ -140,23 +136,31 @@ export function AmazonEditorModal({
   const uploadingImage = uploadingCount > 0;
   const cleanPaidLink = paidLink.trim().replace(/^Paid\s+link\s*:\s*/i, "").trim();
 
-  const hasPreviewContent = Boolean(content.trim() || cleanPaidLink);
-  const finalPreviewText = hasPreviewContent
-    ? buildPreviewContent({
-        body: content,
-        channelName: selectedChannel?.name ?? null,
-        includeSourceUrl: Boolean(cleanPaidLink),
-        sourceUrl: cleanPaidLink || null,
-        sourceUrlPrefix: "Paid link: ",
-      })
-    : "";
+  const finalPreviewText = useMemo(() => {
+    if (!content.trim() && !cleanPaidLink) return "";
+    return buildPreviewContent({
+      body: content,
+      channelName: selectedChannel?.name ?? null,
+      includeSourceUrl: Boolean(cleanPaidLink),
+      sourceUrl: cleanPaidLink || null,
+      sourceUrlPrefix: "Paid link: ",
+    });
+  }, [content, selectedChannel?.name, cleanPaidLink]);
+
+  const previewSegments = useMemo(
+    () => (finalPreviewText ? splitTextWithHttpUrls(finalPreviewText) : []),
+    [finalPreviewText]
+  );
 
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
 
   const effectiveMediaType: "TEXT" | "IMAGE" =
     mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
-  const firstUrlInText = extractFirstHttpUrl(finalPreviewText);
+  const firstUrlInText = useMemo(
+    () => extractFirstHttpUrl(finalPreviewText),
+    [finalPreviewText]
+  );
   const detectedLinkUrl = effectiveMediaType === "TEXT" ? firstUrlInText : null;
   const isLinkDismissed = Boolean(detectedLinkUrl && dismissedLinkUrls[detectedLinkUrl]);
   const activeLinkAttachment =
@@ -227,22 +231,6 @@ export function AmazonEditorModal({
       window.clearTimeout(timer);
     };
   }, [activeLinkAttachment, productTitle]);
-
-  async function saveStyleReferenceIfChanged(value: string) {
-    if (value === lastSavedStyleRef.current) return;
-    setStyleSaveState("saving");
-    try {
-      await api.updateSettings({ amazonStyleReference: value });
-      lastSavedStyleRef.current = value;
-      setStyleSaveState("saved");
-      window.setTimeout(() => {
-        setStyleSaveState((curr) => (curr === "saved" ? "idle" : curr));
-      }, 2000);
-    } catch (err) {
-      setStyleSaveState("idle");
-      notify("error", err instanceof Error ? err.message : "無法儲存風格參考");
-    }
-  }
 
   function cleanupTempUploadKeys(keys: Array<string | null | undefined>) {
     for (const key of keys) {
@@ -435,7 +423,6 @@ export function AmazonEditorModal({
             }
           : undefined,
       });
-      lastSavedStyleRef.current = styleReference;
       setContent(res.content);
       notify("success", `已透過 ${res.model} 生成 Amazon 帖文`);
     } catch (err) {
@@ -499,10 +486,10 @@ export function AmazonEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4"
       onPaste={handlePaste}
     >
-      <div className="flex max-h-[95dvh] sm:max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl">
+      <div className="flex max-h-[95dvh] sm:max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
         {/* Modal Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
@@ -538,7 +525,7 @@ export function AmazonEditorModal({
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5">
+        <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5">
           <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-12">
             {/* Left Column: Inputs & Content */}
             <div className="min-w-0 space-y-3.5 lg:col-span-7">
@@ -690,45 +677,6 @@ export function AmazonEditorModal({
                   placeholder="貼上現價／原價折扣、特色重點或規格..."
                   className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
                 />
-              </div>
-
-              {/* Collapsible Style Reference (Collapsed by default for clean mobile & rapid workflow) */}
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/60">
-                <button
-                  type="button"
-                  onClick={() => setStyleExpanded((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100/70"
-                >
-                  <span className="flex items-center gap-1.5">
-                    <span>帖文風格參考</span>
-                    <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 text-[10px] font-normal text-slate-600">
-                      {styleSaveState === "saving"
-                        ? "儲存中..."
-                        : styleSaveState === "saved"
-                          ? "已自動儲存"
-                          : styleReference.trim()
-                            ? "已設定"
-                            : "選填"}
-                    </span>
-                  </span>
-                  <ChevronDown
-                    className={`h-4 w-4 text-slate-400 transition-transform ${
-                      styleExpanded ? "rotate-180" : ""
-                    }`}
-                  />
-                </button>
-                {styleExpanded && (
-                  <div className="border-t border-slate-200 bg-white p-2.5">
-                    <textarea
-                      rows={4}
-                      value={styleReference}
-                      onChange={(e) => setStyleReference(e.target.value)}
-                      onBlur={() => void saveStyleReferenceIfChanged(styleReference)}
-                      placeholder="貼上希望 Gemini 模仿的 Amazon 帖文範例、排版格式或語氣要求（不參考過往帖文 · 自動儲存）..."
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-base sm:text-xs leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Extra Deal Options (Promo Code & Coupon) */}
@@ -1142,7 +1090,7 @@ export function AmazonEditorModal({
 
                       <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
                         {finalPreviewText ? (
-                          splitTextWithHttpUrls(finalPreviewText).map((seg, idx) =>
+                          previewSegments.map((seg, idx) =>
                             seg.isUrl ? (
                               <span key={idx} className="break-all text-sky-600">
                                 {seg.text}
@@ -1225,7 +1173,7 @@ export function AmazonEditorModal({
                                         }
                                         title="移除連結預覽卡片"
                                         aria-label="移除連結預覽卡片"
-                                        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white backdrop-blur-xs transition hover:bg-slate-900"
+                                        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
                                       >
                                         <X className="h-3.5 w-3.5" />
                                       </button>

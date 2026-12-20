@@ -1264,6 +1264,22 @@ app.get("/api/events", async (c) => {
     ((syncMetaBatch.results[0] as { last_synced_at?: string | null } | undefined)
       ?.last_synced_at ?? null);
 
+  // Opportunistically clean up ended events in the background so expired rows never linger in D1
+  scheduleBackgroundPurge(
+    c,
+    [
+      c.env.DB.prepare(
+        `DELETE FROM feed_items
+         WHERE is_deleted = 0
+           AND status != 'published'
+           AND is_event = 1
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+           AND COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?`
+      ).bind(todayDate),
+    ],
+    "events"
+  );
+
   return c.json({
     events,
     month,

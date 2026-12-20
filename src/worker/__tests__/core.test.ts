@@ -31,6 +31,7 @@ import {
   parseActiveVancouverEventsHtml,
   parseDestinationVancouverEvents,
   parseHtmlListings,
+  parseMonthDayRange,
   parseRssOrAtomXml,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
@@ -1503,7 +1504,18 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(activeItems[0].isEvent).toBe(true);
     expect(activeItems[0].eventStartDate).toBe("2026-11-28");
     expect(activeItems[0].eventEndDate).toBe("2027-02-28");
+    expect(activeItems[0].priceText).not.toContain("📅");
     expect(activeItems[0].summary).toContain("Robson Square");
+
+    // Verify editorial RSS date extraction (e.g. Vancouver Is Awesome Events)
+    expect(parseMonthDayRange("Holiday light display runs Dec. 19 - Dec. 28 in Vancouver", now)).toEqual({
+      startDate: "2026-12-19",
+      endDate: "2026-12-28",
+    });
+    expect(parseMonthDayRange("No dates mentioned in this weekend roundup", now)).toEqual({
+      startDate: null,
+      endDate: null,
+    });
 
     // Verify channel detection strictly matches leading 【XX台】 prefix
     const sampleChannels = [

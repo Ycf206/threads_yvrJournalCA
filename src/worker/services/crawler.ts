@@ -642,7 +642,7 @@ export function parseVancityEventsSitemapXml(
       affiliateUrl: null,
       imageUrl: null,
       author: "Vancity.me Events",
-      priceText: `📅 ${entry.dateStr}`,
+      priceText: entry.dateStr,
       publishedAt: nowIso,
       isEvent: true,
       eventStartDate: entry.dateStr,
@@ -675,7 +675,7 @@ const SHORT_MONTH_MAP: Record<string, number> = {
   dec: 12,
 };
 
-function parseMonthDayRange(
+export function parseMonthDayRange(
   rawDateText: string,
   now: Date
 ): { startDate: string | null; endDate: string | null } {
@@ -813,7 +813,7 @@ export function parseActiveVancouverEventsHtml(
       affiliateUrl: null,
       imageUrl,
       author: "Active Vancouver Events",
-      priceText: dateRange ? `📅 ${dateRange}` : null,
+      priceText: dateRange || null,
       publishedAt: nowIso,
       isEvent: true,
       eventStartDate: startDate,
@@ -972,7 +972,7 @@ export function parseDestinationVancouverEvents(
       affiliateUrl: null,
       imageUrl,
       author: "Destination Vancouver",
-      priceText: dateRange ? `📅 ${dateRange}` : null,
+      priceText: dateRange || null,
       publishedAt: nowIso,
       isEvent: true,
       eventStartDate: startDate || null,
@@ -1125,7 +1125,7 @@ export function parse604NowEventsJson(
       affiliateUrl: null,
       imageUrl,
       author: "604 Now",
-      priceText: dateRange ? `📅 ${dateRange}` : null,
+      priceText: dateRange || null,
       publishedAt: nowIso,
       isEvent: true,
       eventStartDate: startDate || null,
@@ -1266,6 +1266,7 @@ async function fetchUrlCandidates(
     parser === "destination_vancouver" ||
     parser === "six04now_events";
   const isLargeResponseParser =
+    parser === "destination_vancouver" ||
     parser === "six04now_events" ||
     parser === "vancity_events" ||
     parser === "active_vancouver_events";
@@ -1445,6 +1446,10 @@ export async function crawlSingleSource(
     // Keep only items within the Vancouver date window (default: today only),
     // while allowing today's, ongoing, and upcoming events (excluding events ended before today)
     const todayDateStr = getVancouverDateString(now);
+    const [ty, tm, td] = todayDateStr.split("-").map(Number);
+    const editorialEventCutoffStr = new Date(Date.UTC(ty, tm - 1, td - 3, 12, 0, 0))
+      .toISOString()
+      .slice(0, 10);
     const isDedicatedEventSource = (EVENT_SOURCE_IDS as readonly string[]).includes(source.id);
     let skippedOutdated = 0;
     const freshCandidates: CrawledItemCandidate[] = [];
@@ -1452,11 +1457,24 @@ export async function crawlSingleSource(
       if (isDedicatedEventSource && !candidate.isEvent) {
         candidate.isEvent = true;
         if (!candidate.eventStartDate) {
-          const fallbackDate = candidate.publishedAt
-            ? getVancouverDateString(new Date(candidate.publishedAt))
-            : todayDateStr;
-          candidate.eventStartDate = fallbackDate;
-          candidate.eventEndDate = fallbackDate;
+          // For editorial event RSS feeds (e.g. Vancouver Is Awesome Events), extract explicit
+          // event dates from headline/summary when present; otherwise keep fresh (<=3d) roundups active today.
+          const extracted = parseMonthDayRange(`${candidate.title} ${candidate.summary}`, now);
+          if (extracted.startDate && (extracted.endDate || extracted.startDate) >= todayDateStr) {
+            candidate.eventStartDate = extracted.startDate;
+            candidate.eventEndDate = extracted.endDate || extracted.startDate;
+          } else {
+            const pubDateStr = candidate.publishedAt
+              ? getVancouverDateString(new Date(candidate.publishedAt))
+              : todayDateStr;
+            if (pubDateStr >= editorialEventCutoffStr) {
+              candidate.eventStartDate = todayDateStr;
+              candidate.eventEndDate = todayDateStr;
+            } else {
+              candidate.eventStartDate = pubDateStr;
+              candidate.eventEndDate = pubDateStr;
+            }
+          }
         }
       }
 

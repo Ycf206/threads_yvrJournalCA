@@ -240,10 +240,33 @@ export function App() {
     setInitialFeed(null);
   }
 
-  function openPostComposer(draft: PostComposeDraft | null) {
+  // Preload editor modal chunks silently after auth so clicking Generate / Add opens instantaneously
+  useEffect(() => {
+    if (!authenticated) return;
+    const timer = window.setTimeout(() => {
+      void import("./components/PostEditorModal");
+      void import("./components/AmazonEditorModal");
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [authenticated]);
+
+  const openPostComposer = useCallback((draft: PostComposeDraft | null) => {
     setEditorDraft(draft);
     setEditorOpen(true);
-  }
+  }, []);
+
+  const handleOpenAmazonEditor = useCallback((deal: AmazonDeal | null) => {
+    setAmazonEditorState({ open: true, deal });
+  }, []);
+
+  const handleDataMutated = useCallback(() => {
+    void loadBootstrap({ silent: true });
+    setRefreshSignal((s) => s + 1);
+  }, [loadBootstrap]);
+
+  const handleAmazonStyleSaved = useCallback((nextStyle: string) => {
+    setStatus((prev) => (prev ? { ...prev, amazonStyleReference: nextStyle } : prev));
+  }, []);
 
   if (!authChecked) {
     return (
@@ -312,7 +335,7 @@ export function App() {
         {amazonEditorState.open && status && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
               <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
                 載入 Amazon 編輯器中...
@@ -365,7 +388,7 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
         <div className="mx-auto max-w-7xl px-3 sm:px-6">
           <div className="flex h-13 sm:h-14 items-center justify-between gap-2">
             {/* Top-left: Threads logo (returns to Feed) + @yvr_journal.ca (opens Threads profile) */}
@@ -450,11 +473,8 @@ export function App() {
                   defaultTone={status.geminiDefaultTone}
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
-                  onOpenPostComposer={(draft) => openPostComposer(draft)}
-                  onDataMutated={() => {
-                    void loadBootstrap({ silent: true });
-                    setRefreshSignal((s) => s + 1);
-                  }}
+                  onOpenPostComposer={openPostComposer}
+                  onDataMutated={handleDataMutated}
                   notify={notify}
                 />
               </div>
@@ -475,11 +495,8 @@ export function App() {
                     defaultTone={status.geminiDefaultTone}
                     refreshSignal={refreshSignal}
                     removedFeedNotice={removedFeedNotice}
-                    onOpenPostComposer={(draft) => openPostComposer(draft)}
-                    onDataMutated={() => {
-                      void loadBootstrap({ silent: true });
-                      setRefreshSignal((s) => s + 1);
-                    }}
+                    onOpenPostComposer={openPostComposer}
+                    onDataMutated={handleDataMutated}
                     notify={notify}
                   />
                 )}
@@ -498,9 +515,11 @@ export function App() {
 
                 {activeTab === "amazon" && (
                   <AmazonTab
+                    initialStyleReference={status.amazonStyleReference}
                     refreshSignal={refreshSignal}
                     removedDealNotice={removedAmazonDealNotice}
-                    onOpenAmazonEditor={(deal) => setAmazonEditorState({ open: true, deal })}
+                    onOpenAmazonEditor={handleOpenAmazonEditor}
+                    onStyleReferenceSaved={handleAmazonStyleSaved}
                     notify={notify}
                   />
                 )}
@@ -548,7 +567,7 @@ export function App() {
       {editorOpen && status && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
               <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
                 載入編輯器中...
@@ -581,7 +600,7 @@ export function App() {
       {activeFlyerForEditor && status && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
               <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
                 載入 Flyer 編輯器中...
@@ -610,7 +629,7 @@ export function App() {
       {amazonEditorState.open && status && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
               <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
                 載入 Amazon 編輯器中...

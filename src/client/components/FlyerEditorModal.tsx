@@ -648,7 +648,7 @@ export function FlyerEditorModal({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-2 sm:p-6">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-2 sm:p-6">
       <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
@@ -1330,7 +1330,7 @@ export function FlyerEditorModal({
                                       }
                                       title="移除連結預覽卡片"
                                       aria-label="移除連結預覽卡片"
-                                      className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white backdrop-blur-xs transition hover:bg-slate-900"
+                                      className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
                                     >
                                       <X className="h-3.5 w-3.5" />
                                     </button>

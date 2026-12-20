@@ -631,8 +631,8 @@ export function PostsTab({
 
       {/* Edit Local Post Record Modal */}
       {editingPost && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 p-0 sm:p-4 backdrop-blur-xs">
-          <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
+          <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
               <div className="flex items-center gap-2">
                 <Pencil className="h-4 w-4 text-slate-700" />
