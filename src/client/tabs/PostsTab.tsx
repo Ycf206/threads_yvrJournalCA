@@ -81,6 +81,7 @@ export function PostsTab({
   const [editContent, setEditContent] = useState("");
   const [editChannelId, setEditChannelId] = useState<string>("");
   const [editTopicTag, setEditTopicTag] = useState("");
+  const [showEditInfo, setShowEditInfo] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const fetchSeqRef = useRef(0);
 
@@ -196,6 +197,12 @@ export function PostsTab({
     setEditContent(post.content);
     setEditChannelId(detected ?? post.channel_id ?? "");
     setEditTopicTag(post.topic_tag ?? "");
+    setShowEditInfo(false);
+  }
+
+  function closeEditModal() {
+    setEditingPost(null);
+    setShowEditInfo(false);
   }
 
   function handleEditChannelChange(nextChannelId: string) {
@@ -235,7 +242,7 @@ export function PostsTab({
       });
       setPosts((prev) => prev.map((p) => (p.id === res.post.id ? res.post : p)));
       notify("success", "已更新帖文內容與分台記錄");
-      setEditingPost(null);
+      closeEditModal();
       onPostUpdated?.();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "儲存帖文記錄失敗");
@@ -254,8 +261,7 @@ export function PostsTab({
     const elapsedMin = (Date.now() - ts) / 60_000;
     const remaining = Math.ceil(15 - elapsedMin);
     return {
-      canEditOnThreads:
-        elapsedMin >= 0 && elapsedMin <= 15 && Boolean(editingPost.threads_permalink),
+      canEditOnThreads: elapsedMin >= 0 && elapsedMin <= 15,
       minutesRemaining: Math.max(1, remaining),
     };
   })();
@@ -637,11 +643,29 @@ export function PostsTab({
               <div className="flex items-center gap-2">
                 <Pencil className="h-4 w-4 text-slate-700" />
                 <h3 className="text-sm sm:text-base font-bold text-slate-900">編輯帖文記錄</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowEditInfo((v) => !v)}
+                  title={showEditInfo ? "隱藏編輯說明" : "查看編輯說明"}
+                  aria-label={showEditInfo ? "隱藏編輯說明" : "查看編輯說明"}
+                  aria-expanded={showEditInfo}
+                  className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border transition ${
+                    showEditInfo
+                      ? editWindowInfo.canEditOnThreads
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                        : "border-indigo-300 bg-indigo-50 text-indigo-700"
+                      : editWindowInfo.canEditOnThreads
+                        ? "border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100"
+                        : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  }`}
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
               </div>
               <button
                 type="button"
                 disabled={savingEdit}
-                onClick={() => setEditingPost(null)}
+                onClick={closeEditModal}
                 title="關閉"
                 aria-label="關閉"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
@@ -650,38 +674,28 @@ export function PostsTab({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
-              {editWindowInfo.canEditOnThreads ? (
-                <div className="flex items-start justify-between gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3">
-                  <div className="flex min-w-0 items-start gap-2 text-xs text-emerald-900">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3.5">
+              {showEditInfo &&
+                (editWindowInfo.canEditOnThreads ? (
+                  <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 p-3 text-xs text-emerald-900">
                     <Clock className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                     <p className="leading-relaxed">
                       此帖文尚在 Threads <strong>15 分鐘原帖編輯時限內</strong>（約剩{" "}
                       {editWindowInfo.minutesRemaining} 分鐘）。因 Meta Threads API
-                      不支援直接修改已發佈帖文，請點右側按鈕於 Threads 修改原文以保留互動數據，並於此同步儲存記錄。
+                      不支援直接修改已發佈帖文，請於 Threads 修改原文以保留互動數據，並於此同步儲存系統記錄與「數據分析」分台統計（分台會自動跟隨帖文開頭的{" "}
+                      <span className="font-mono font-medium text-emerald-950">【XX台】</span>）。
                     </p>
                   </div>
-                  <a
-                    href={editingPost.threads_permalink ?? "#"}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="前往 Threads 原帖編輯"
-                    aria-label="前往 Threads 原帖編輯"
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-700 text-white hover:bg-emerald-800"
-                  >
-                    <ExternalLink className="h-4 w-4" />
-                  </a>
-                </div>
-              ) : (
-                <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-                  <p className="leading-relaxed">
-                    Meta Threads API 不提供編輯已發佈帖文介面（Threads 原生僅限發佈後 15
-                    分鐘內編輯）。於此處修改會同步更新系統記錄與「數據分析」分台統計，且分台會自動跟隨帖文開頭的{" "}
-                    <span className="font-mono font-medium text-slate-800">【XX台】</span>。
-                  </p>
-                </div>
-              )}
+                ) : (
+                  <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+                    <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                    <p className="leading-relaxed">
+                      Meta Threads API 不提供編輯已發佈帖文介面（Threads 原生僅限發佈後 15
+                      分鐘內編輯）。於此處修改會同步更新系統記錄與「數據分析」分台統計，且分台會自動跟隨帖文開頭的{" "}
+                      <span className="font-mono font-medium text-slate-800">【XX台】</span>。
+                    </p>
+                  </div>
+                ))}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
@@ -736,7 +750,7 @@ export function PostsTab({
               <button
                 type="button"
                 disabled={savingEdit}
-                onClick={() => setEditingPost(null)}
+                onClick={closeEditModal}
                 title="取消"
                 aria-label="取消"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
