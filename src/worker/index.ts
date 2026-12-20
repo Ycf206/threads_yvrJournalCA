@@ -1528,12 +1528,10 @@ app.post("/api/media/delete", async (c) => {
   }
 });
 
-// Generate a Threads post in Manual New Post flow:
-// either by reading a public URL (useUrl=true) OR directly from user-pasted details text / reference images (useUrl=false)
-app.post("/api/posts/generate-from-url", async (c) => {
+// Generate a Threads post in Manual New Post flow directly from user-provided text / instructions / reference images
+app.post("/api/posts/generate-manual", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     url?: string;
-    useUrl?: boolean;
     sourceText?: string;
     channelId?: string | null;
     tone?: PostTone;
@@ -1545,17 +1543,13 @@ app.post("/api/posts/generate-from-url", async (c) => {
     referenceImageKeys?: string[];
   };
 
-  const useUrl = body.useUrl !== false;
   const rawUrl = body.url?.trim() ?? "";
   const rawSourceText = body.sourceText?.trim() ?? "";
   const rawCustomInstruction = body.customInstruction?.trim() ?? "";
+  const rawCurrentContent = body.currentContent?.trim() ?? "";
   const hasRefKeys = Array.isArray(body.referenceImageKeys) && body.referenceImageKeys.length > 0;
 
-  if (useUrl) {
-    if (!rawUrl || !isSafePublicPreviewUrl(rawUrl)) {
-      return c.json({ error: "請輸入有效的公開網頁連結（https://...）" }, 400);
-    }
-  } else if (!rawSourceText && !rawCustomInstruction && !hasRefKeys) {
+  if (!rawSourceText && !rawCustomInstruction && !rawCurrentContent && !hasRefKeys) {
     return c.json({ error: "請輸入文字內容、指令或上傳參考圖片再由 Gemini 生成" }, 400);
   }
 
@@ -1568,112 +1562,58 @@ app.post("/api/posts/generate-from-url", async (c) => {
       preStmts.push(c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(body.channelId));
     }
 
-    let syntheticItem: FeedItem;
-    let pageInfo: {
-      url: string;
-      title: string;
-      siteName: string;
-      imageUrl: string | null;
-    } | null = null;
-    let preloadedSettings: SettingsMap;
-    let channel: Channel | null = null;
-    let refBundle: { keys: string[]; images: GeminiReferenceImage[] };
+    const [dbPreRes, refBundle] = await Promise.all([
+      c.env.DB.batch(preStmts),
+      loadManagedReferenceImages(c.env, body.referenceImageKeys),
+    ]);
+    const preloadedSettings = parseSettingsRows(
+      (dbPreRes[0].results as unknown as Array<{ key: string; value: string }>) ?? [],
+      c.env
+    );
+    const channel = body.channelId
+      ? ((dbPreRes[1]?.results[0] as unknown as Channel | undefined) ?? null)
+      : null;
 
-    if (useUrl) {
-      // Fetch target page & DB settings/channel in parallel; read R2 ref images only after page fetch succeeds
-      const [dbPreRes, page] = await Promise.all([
-        c.env.DB.batch(preStmts),
-        fetchPageContentForGemini(rawUrl),
-      ]);
-      preloadedSettings = parseSettingsRows(
-        (dbPreRes[0].results as unknown as Array<{ key: string; value: string }>) ?? [],
-        c.env
-      );
-      channel = body.channelId
-        ? ((dbPreRes[1]?.results[0] as unknown as Channel | undefined) ?? null)
-        : null;
-      refBundle = await loadManagedReferenceImages(c.env, body.referenceImageKeys);
-      pageInfo = {
-        url: page.url,
-        title: page.title,
-        siteName: page.siteName,
-        imageUrl: page.imageUrl,
-      };
-      syntheticItem = {
-        id: `url_${crypto.randomUUID()}`,
-        source_id: "manual_url",
-        source_name: page.siteName || page.domain,
-        channel_id: channel?.id ?? null,
-        external_id: null,
-        dedupe_hash: "",
-        title_fingerprint: "",
-        title: page.title,
-        summary: page.bodyText,
-        url: page.url,
-        affiliate_url: null,
-        image_url: page.imageUrl,
-        author: null,
-        price_text: null,
-        metadata_json: "{}",
-        published_at: page.publishedAt,
-        fetched_at: nowIso,
-        status: "new",
-        is_deleted: 0,
-      };
-    } else {
-      const [dbPreRes, loadedRefs] = await Promise.all([
-        c.env.DB.batch(preStmts),
-        loadManagedReferenceImages(c.env, body.referenceImageKeys),
-      ]);
-      preloadedSettings = parseSettingsRows(
-        (dbPreRes[0].results as unknown as Array<{ key: string; value: string }>) ?? [],
-        c.env
-      );
-      channel = body.channelId
-        ? ((dbPreRes[1]?.results[0] as unknown as Channel | undefined) ?? null)
-        : null;
-      refBundle = loadedRefs;
-      if (!rawSourceText && !rawCustomInstruction && refBundle.images.length === 0) {
-        return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
-      }
-
-      const primaryText = rawSourceText || rawCustomInstruction;
-      const firstLine =
-        primaryText
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .find(Boolean)
-          ?.slice(0, 160) ?? "圖片參考資訊";
-      let domainLabel = "手動輸入資訊";
-      if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
-        try {
-          domainLabel = new URL(rawUrl).hostname.replace(/^www\./i, "");
-        } catch {
-          domainLabel = "手動輸入資訊";
-        }
-      }
-      syntheticItem = {
-        id: `manual_${crypto.randomUUID()}`,
-        source_id: "manual_text",
-        source_name: domainLabel,
-        channel_id: channel?.id ?? null,
-        external_id: null,
-        dedupe_hash: "",
-        title_fingerprint: "",
-        title: firstLine,
-        summary: rawSourceText ? rawSourceText.slice(0, 4000) : "",
-        url: rawUrl,
-        affiliate_url: null,
-        image_url: null,
-        author: null,
-        price_text: null,
-        metadata_json: "{}",
-        published_at: null,
-        fetched_at: nowIso,
-        status: "new",
-        is_deleted: 0,
-      };
+    if (!rawSourceText && !rawCustomInstruction && !rawCurrentContent && refBundle.images.length === 0) {
+      return c.json({ error: "找不到有效的參考圖片，請重新上傳後再試" }, 400);
     }
+
+    const primaryText = rawSourceText || rawCustomInstruction || rawCurrentContent;
+    const firstLine =
+      primaryText
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find(Boolean)
+        ?.slice(0, 160) ?? "圖片參考資訊";
+    let domainLabel = "手動輸入資訊";
+    if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+      try {
+        domainLabel = new URL(rawUrl).hostname.replace(/^www\./i, "");
+      } catch {
+        domainLabel = "手動輸入資訊";
+      }
+    }
+    const syntheticItem: FeedItem = {
+      id: `manual_${crypto.randomUUID()}`,
+      source_id: "manual_text",
+      source_name: domainLabel,
+      channel_id: channel?.id ?? null,
+      external_id: null,
+      dedupe_hash: "",
+      title_fingerprint: "",
+      title: firstLine,
+      summary: rawSourceText ? rawSourceText.slice(0, 4000) : "",
+      url: rawUrl,
+      affiliate_url: null,
+      image_url: null,
+      author: null,
+      price_text: null,
+      metadata_json: "{}",
+      published_at: null,
+      fetched_at: nowIso,
+      status: "new",
+      is_deleted: 0,
+    };
 
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
       item: syntheticItem,
@@ -1684,7 +1624,7 @@ app.post("/api/posts/generate-from-url", async (c) => {
       includeSourceUrl: body.includeSourceUrl ?? Boolean(rawUrl),
       customInstruction: body.customInstruction,
       currentContent: body.currentContent,
-      articleEnriched: useUrl,
+      articleEnriched: false,
       referenceImages: refBundle.images,
       preloadedSettings,
     });
@@ -1701,7 +1641,6 @@ app.post("/api/posts/generate-from-url", async (c) => {
       emojiLevel: generated.emojiLevel,
       pastPostsUsed: generated.pastPostsUsed,
       cleanedReferenceImages,
-      page: pageInfo,
     });
   } catch (err) {
     return c.json(
@@ -1979,6 +1918,7 @@ app.post("/api/flyers/:id/generate", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     merchant?: string;
     period?: string;
+    includePerPoundNote?: boolean;
     selectedItems?: Array<{
       name?: string;
       priceDisplay?: string;
@@ -2044,6 +1984,7 @@ app.post("/api/flyers/:id/generate", async (c) => {
       merchant,
       flyerName: flyer.name,
       period,
+      includePerPoundNote: Boolean(body.includePerPoundNote),
       selectedItems,
       channel,
       includeSourceUrl,

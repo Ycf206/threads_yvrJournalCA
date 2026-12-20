@@ -876,11 +876,11 @@ export function AmazonTab({
                   setDragActive(false);
                   void handleImageFilesSelected(e.dataTransfer.files);
                 }}
-                className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
+                className={`flex items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
                   dragActive ? "border-indigo-500 bg-indigo-50" : "border-slate-300 bg-white"
                 }`}
               >
-                <div className="flex w-full sm:w-auto min-w-0 items-center justify-center sm:justify-start gap-2 text-xs text-slate-600">
+                <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-slate-600">
                   {uploadingImage ? (
                     <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
                   ) : (
@@ -894,7 +894,7 @@ export function AmazonTab({
                         : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
                   </span>
                 </div>
-                <div className="flex w-full sm:w-auto items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
                     disabled={

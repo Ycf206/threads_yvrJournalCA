@@ -650,7 +650,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] font-medium text-slate-600">模型</label>
               <select
@@ -953,7 +953,9 @@ function QuotaBar({ label, value, pct }: { label: string; value: string; pct: nu
         <span>{label}</span>
         <span className="font-mono font-semibold text-slate-700">{pct}%</span>
       </div>
-      <div className="mt-1 font-mono text-xs font-semibold text-slate-900">{value}</div>
+      <div className="mt-1 font-mono text-[11px] sm:text-xs font-semibold text-slate-900 break-words">
+        {value}
+      </div>
       <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
         <div className={`h-full rounded-full ${barColor}`} style={{ width: `${safePct}%` }} />
       </div>

@@ -295,8 +295,8 @@ export function SourcesTab({
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
-                  <div className="flex items-center gap-2">
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-100">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <select
                       aria-label={`${src.name} 更新頻率`}
                       disabled={isBusy}
@@ -312,7 +312,7 @@ export function SourcesTab({
                         </option>
                       ))}
                     </select>
-                    <span className="text-[11px] text-slate-500">
+                    <span className="truncate text-[11px] text-slate-500">
                       {formatRelativeTime(src.last_fetched_at)} (+{src.last_new_count})
                     </span>
                   </div>
@@ -503,9 +503,9 @@ export function SourcesTab({
 
   return (
     <div className="space-y-4">
-      {/* Compact Single-Row Toolbar: Search + Sort + Master Pause/Play & Crawl All Buttons */}
+      {/* Compact Responsive Toolbar: Search + Sort + Master Pause/Play & Crawl All Buttons */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -517,47 +517,49 @@ export function SourcesTab({
             />
           </div>
 
-          <div className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-            <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" />
-            <select
-              aria-label="排序方式"
-              value={sortBy}
-              onChange={(e) => handleSortChange(e.target.value as SortKey)}
-              className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex min-w-0 flex-1 sm:flex-none sm:inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+              <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+              <select
+                aria-label="排序方式"
+                value={sortBy}
+                onChange={(e) => handleSortChange(e.target.value as SortKey)}
+                className="min-w-0 flex-1 sm:flex-none bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+              >
+                <option value="category">類別排序</option>
+                <option value="name">名稱 A–Z</option>
+                <option value="frequency">更新頻率</option>
+                <option value="last_fetched">上次抓取</option>
+                <option value="status">異常優先</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              disabled={togglingMaster}
+              onClick={() => void handleToggleMaster()}
+              title={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
+              aria-label={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition ${
+                crawlerEnabled
+                  ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                  : "border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
+              }`}
             >
-              <option value="category">類別排序</option>
-              <option value="name">名稱 A–Z</option>
-              <option value="frequency">更新頻率</option>
-              <option value="last_fetched">上次抓取</option>
-              <option value="status">異常優先</option>
-            </select>
+              {crawlerEnabled ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              disabled={crawlingAll}
+              onClick={() => void handleCrawlAll()}
+              title="手動更新全部啟用來源"
+              aria-label="手動更新全部啟用來源"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
+            </button>
           </div>
-
-          <button
-            type="button"
-            disabled={togglingMaster}
-            onClick={() => void handleToggleMaster()}
-            title={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
-            aria-label={crawlerEnabled ? "暫停自動更新排程" : "啟動自動更新排程"}
-            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition ${
-              crawlerEnabled
-                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                : "border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700"
-            }`}
-          >
-            {crawlerEnabled ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            disabled={crawlingAll}
-            onClick={() => void handleCrawlAll()}
-            title="手動更新全部啟用來源"
-            aria-label="手動更新全部啟用來源"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${crawlingAll ? "animate-spin" : ""}`} />
-          </button>
         </div>
       </div>
 

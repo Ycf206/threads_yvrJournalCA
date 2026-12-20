@@ -415,8 +415,8 @@ export function FlyerTab({
 
       {/* Pagination Bar */}
       {!loading && total > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-xs">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-xs">
+          <div className="flex items-center justify-between sm:justify-start gap-2">
             <span>共 {total} 份今日更新傳單</span>
             <select
               aria-label="每頁顯示數量"
@@ -436,7 +436,7 @@ export function FlyerTab({
           </div>
 
           {totalPages > 1 && (
-            <div className="flex items-center gap-1">
+            <div className="flex items-center justify-center sm:justify-end gap-1 overflow-x-auto">
               <button
                 type="button"
                 disabled={page <= 1}

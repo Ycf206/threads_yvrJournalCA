@@ -115,27 +115,41 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
     <div className="space-y-4 sm:space-y-5">
       <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-xs space-y-4">
         {/* Top Row: Title + Date Range Controls + Sync Button */}
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex items-center gap-2">
-            <div className="rounded-xl bg-indigo-50 p-2 text-indigo-600 shrink-0">
-              <BarChart3 className="h-4 w-4" />
+        <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="rounded-xl bg-indigo-50 p-2 text-indigo-600 shrink-0">
+                <BarChart3 className="h-4 w-4" />
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                  Threads 帳號數據分析
+                </h2>
+                {acct?.syncedAt && (
+                  <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                    {analytics?.range.fromCache ? "快取於" : "更新於"}{" "}
+                    {formatVancouverTime(acct.syncedAt)}
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="flex flex-wrap items-baseline gap-2 min-w-0">
-              <h2 className="text-sm sm:text-base font-semibold text-slate-900">
-                Threads 帳號數據分析
-              </h2>
-              {acct?.syncedAt && (
-                <span className="text-[11px] text-slate-400 whitespace-nowrap">
-                  {analytics?.range.fromCache ? "快取於" : "更新於"}{" "}
-                  {formatVancouverTime(acct.syncedAt)}
-                </span>
-              )}
-            </div>
+
+            {/* Mobile Sync Button aligned with title */}
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSyncAnalytics()}
+              title="手動同步最新帳號與帖文數據"
+              aria-label="同步 Threads 數據"
+              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             {/* Quick Range Presets */}
-            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+            <div className="grid grid-cols-4 sm:inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
               {[
                 { days: 7, label: "7 天" },
                 { days: 14, label: "14 天" },
@@ -146,7 +160,7 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
                   key={preset.days}
                   type="button"
                   onClick={() => applyPresetDays(preset.days)}
-                  className={`rounded-lg px-2 py-1 font-medium transition ${
+                  className={`rounded-lg px-2 py-1.5 sm:py-1 text-center font-medium transition ${
                     activePreset === preset.days
                       ? "bg-slate-900 text-white"
                       : "text-slate-600 hover:text-slate-900"
@@ -158,7 +172,7 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
             </div>
 
             {/* Custom Date Range Inputs */}
-            <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 text-xs">
+            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-2 py-1.5 sm:py-1 text-xs">
               <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
               <input
                 type="date"
@@ -171,9 +185,9 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
                     setFromDate(e.target.value);
                   }
                 }}
-                className="bg-transparent text-[11px] text-slate-700 focus:outline-none"
+                className="w-full min-w-0 bg-transparent text-[11px] text-slate-700 focus:outline-none"
               />
-              <span className="text-slate-400">–</span>
+              <span className="text-center text-slate-400">–</span>
               <input
                 type="date"
                 aria-label="結束日期"
@@ -186,18 +200,18 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
                     setToDate(e.target.value);
                   }
                 }}
-                className="bg-transparent text-[11px] text-slate-700 focus:outline-none"
+                className="w-full min-w-0 bg-transparent text-[11px] text-slate-700 focus:outline-none"
               />
             </div>
 
-            {/* Manual Sync Icon Button */}
+            {/* Desktop Sync Icon Button */}
             <button
               type="button"
               disabled={syncing}
               onClick={() => void handleSyncAnalytics()}
               title="手動同步最新帳號與帖文數據"
               aria-label="同步 Threads 數據"
-              className="ml-auto sm:ml-0 inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
             </button>
@@ -345,8 +359,8 @@ function ViewsLineChart({
 }) {
   const width = 640;
   const height = 190;
-  const padL = 46;
-  const padR = 16;
+  const padL = 54;
+  const padR = 22;
   const padT = 14;
   const padB = 26;
   const plotW = width - padL - padR;
@@ -393,10 +407,10 @@ function ViewsLineChart({
         </div>
       )}
 
-      <div className="relative w-full">
+      <div className="relative w-full overflow-hidden">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="h-48 sm:h-56 w-full overflow-visible select-none"
+          className="h-44 sm:h-56 w-full select-none"
           onMouseLeave={() => onHoverIdx(null)}
         >
           <defs>

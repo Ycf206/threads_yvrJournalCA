@@ -213,7 +213,7 @@ export function PostsTab({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <div className="grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
           {/* Channel Filter */}
           <select
             aria-label="篩選分台"
@@ -222,7 +222,7 @@ export function PostsTab({
               setChannelId(e.target.value);
               setPage(1);
             }}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            className="w-full min-w-0 sm:w-auto rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
             <option value="">全部分台</option>
             {channels.map((ch) => (
@@ -233,8 +233,28 @@ export function PostsTab({
             <option value="__none__">未分類</option>
           </select>
 
+          {/* Sort */}
+          <div className="flex w-full min-w-0 sm:w-auto sm:inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+            <select
+              aria-label="排序方式"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as PostSortKey);
+                setPage(1);
+              }}
+              className="min-w-0 flex-1 sm:flex-none bg-transparent text-xs text-slate-700 focus:outline-none"
+            >
+              <option value="newest">最新發佈</option>
+              <option value="oldest">最舊發佈</option>
+              <option value="views">瀏覽量高至低</option>
+              <option value="likes">讚好高至低</option>
+              <option value="engagement">互動最高</option>
+            </select>
+          </div>
+
           {/* Date Range Filter */}
-          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs">
+          <div className="col-span-2 grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)_auto] sm:inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs">
             <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" />
             <input
               type="date"
@@ -246,9 +266,9 @@ export function PostsTab({
                 setFromDate(e.target.value);
                 setPage(1);
               }}
-              className="bg-transparent text-[11px] text-slate-700 focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-[11px] text-slate-700 focus:outline-none"
             />
-            <span className="text-slate-400">–</span>
+            <span className="text-center text-slate-400">–</span>
             <input
               type="date"
               aria-label="結束日期"
@@ -259,9 +279,9 @@ export function PostsTab({
                 setToDate(e.target.value);
                 setPage(1);
               }}
-              className="bg-transparent text-[11px] text-slate-700 focus:outline-none"
+              className="w-full min-w-0 bg-transparent text-[11px] text-slate-700 focus:outline-none"
             />
-            {(fromDate || toDate) && (
+            {fromDate || toDate ? (
               <button
                 type="button"
                 onClick={() => {
@@ -275,35 +295,17 @@ export function PostsTab({
               >
                 <X className="h-3 w-3" />
               </button>
+            ) : (
+              <span className="w-0 sm:hidden" />
             )}
-          </div>
-
-          {/* Sort */}
-          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
-            <ArrowUpDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-            <select
-              aria-label="排序方式"
-              value={sortBy}
-              onChange={(e) => {
-                setSortBy(e.target.value as PostSortKey);
-                setPage(1);
-              }}
-              className="bg-transparent text-xs text-slate-700 focus:outline-none"
-            >
-              <option value="newest">最新發佈</option>
-              <option value="oldest">最舊發佈</option>
-              <option value="views">瀏覽量高至低</option>
-              <option value="likes">讚好高至低</option>
-              <option value="engagement">互動最高</option>
-            </select>
           </div>
 
           {/* Sync Count Selector */}
           <div
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs"
+            className="col-span-2 sm:col-span-1 flex sm:inline-flex items-center justify-between sm:justify-start gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 sm:px-2 py-1.5 text-xs"
             title="每次同步從 Threads 取得的過往帖文篇數"
           >
-            <span className="text-[11px] text-slate-500">同步</span>
+            <span className="text-[11px] text-slate-500">同步篇數</span>
             <select
               aria-label="同步篇數"
               disabled={syncing}
@@ -460,8 +462,8 @@ export function PostsTab({
           </div>
 
           {/* Pagination & Page Size Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+            <div className="flex items-center justify-between sm:justify-start gap-2">
               <span>共 {total} 篇</span>
               <select
                 aria-label="每頁顯示篇數"
@@ -481,7 +483,7 @@ export function PostsTab({
             </div>
 
             {totalPages > 1 && (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center justify-center sm:justify-end gap-1 overflow-x-auto">
                 <button
                   type="button"
                   disabled={page <= 1}

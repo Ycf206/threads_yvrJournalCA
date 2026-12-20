@@ -104,9 +104,7 @@ export function PostEditorModal({
   const [dragActive, setDragActive] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [activeQuickChip, setActiveQuickChip] = useState<string | null>(null);
-  const [generateFromUrlMode, setGenerateFromUrlMode] = useState(true);
   const [manualSourceText, setManualSourceText] = useState("");
-  const [fetchedPageTitle, setFetchedPageTitle] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
 
@@ -517,30 +515,16 @@ export function PostEditorModal({
     }
   }
 
-  function handleSwitchManualMode(nextUseUrl: boolean) {
-    if (!nextUseUrl && !manualSourceText.trim() && customInstruction.trim()) {
-      setManualSourceText(customInstruction.trim());
-      setCustomInstruction("");
-    }
-    setGenerateFromUrlMode(nextUseUrl);
-  }
-
   async function handleGenerateManual(overrideInstruction?: string, chipLabel?: string) {
-    const useUrl = generateFromUrlMode;
     const targetUrl = sourceUrl.trim();
     const trimmedManual = manualSourceText.trim();
-    const trimmedCustom = (overrideInstruction ?? customInstruction).trim();
+    const trimmedCustom = (overrideInstruction ?? "").trim();
     const currentDraft = content.trim();
     const refKeys = geminiRefImages
       .map((img) => img.r2Key)
       .filter((k): k is string => Boolean(k));
 
-    if (useUrl) {
-      if (!/^https?:\/\//i.test(targetUrl)) {
-        notify("error", "請先貼上有效的公開網頁連結（https://...）");
-        return;
-      }
-    } else if (!trimmedManual && !trimmedCustom && refKeys.length === 0) {
+    if (!trimmedManual && !trimmedCustom && refKeys.length === 0) {
       notify("error", "請先輸入文字內容、指令或加入參考圖片");
       return;
     }
@@ -548,10 +532,9 @@ export function PostEditorModal({
     setRegenerating(true);
     setActiveQuickChip(chipLabel ?? null);
     try {
-      const res = await api.generatePostFromUrl({
+      const res = await api.generateManualPost({
         url: targetUrl || undefined,
-        useUrl,
-        sourceText: useUrl ? undefined : trimmedManual || undefined,
+        sourceText: trimmedManual || undefined,
         channelId: channelId || null,
         tone,
         detailLevel,
@@ -562,7 +545,6 @@ export function PostEditorModal({
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
       setContent(res.content);
-      setFetchedPageTitle(res.page?.title ?? null);
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
       }
@@ -574,29 +556,10 @@ export function PostEditorModal({
         "success",
         chipLabel
           ? `已依「${chipLabel}」重新生成${refSuffix}`
-          : useUrl
-            ? `已讀取連結並以 ${res.model} 生成帖文${refSuffix}`
-            : `已以 ${res.model} 生成帖文${refSuffix}`
+          : `已以 ${res.model} 生成帖文${refSuffix}`
       );
     } catch (err) {
-      const errMsg =
-        err instanceof Error
-          ? err.message
-          : useUrl
-            ? "讀取連結並生成帖文失敗"
-            : "Gemini 生成帖文失敗";
-      // Auto-fallback to manual text/image mode when target website blocks crawling (WAF / CAPTCHA / 403)
-      if (
-        useUrl &&
-        /防爬蟲|人機驗證|拒絕自動讀取|無法自動讀取|無法開啟|動態載入|不是網頁|HTTP 40[13]|HTTP 429/i.test(
-          errMsg
-        )
-      ) {
-        handleSwitchManualMode(false);
-        notify("error", "此網頁無法自動讀取，已自動切換為「文字／圖片生成」模式，請貼上文字或參考圖後再生成");
-      } else {
-        notify("error", errMsg);
-      }
+      notify("error", err instanceof Error ? err.message : "Gemini 生成帖文失敗");
     } finally {
       setRegenerating(false);
       setActiveQuickChip(null);
@@ -715,7 +678,7 @@ export function PostEditorModal({
       className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-2 sm:p-6"
       onPaste={handlePaste}
     >
-      <div className="flex max-h-[95vh] sm:max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
           <h2 className="text-base font-semibold text-slate-900">
@@ -736,157 +699,6 @@ export function PostEditorModal({
         <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto p-3.5 sm:p-5 lg:grid-cols-12">
           {/* Left: Editor */}
           <div className="min-w-0 space-y-3.5 lg:col-span-7">
-            {/* Manual Mode: Radio mode switcher (讀取網頁生成 vs 文字／圖片生成) */}
-            {!isFeedMode && (
-              <div className="space-y-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div
-                    role="radiogroup"
-                    aria-label="生成方式"
-                    className="flex flex-wrap items-center gap-2"
-                  >
-                    <label
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer select-none transition ${
-                        generateFromUrlMode
-                          ? "border-indigo-500 bg-white text-indigo-950 shadow-2xs"
-                          : "border-transparent bg-indigo-100/50 text-slate-600 hover:bg-indigo-100"
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="manual-generate-mode"
-                        checked={generateFromUrlMode}
-                        onChange={() => handleSwitchManualMode(true)}
-                        className="h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
-                      />
-                      <span>讀取網頁生成</span>
-                    </label>
-                    <label
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer select-none transition ${
-                        !generateFromUrlMode
-                          ? "border-indigo-500 bg-white text-indigo-950 shadow-2xs"
-                          : "border-transparent bg-indigo-100/50 text-slate-600 hover:bg-indigo-100"
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        name="manual-generate-mode"
-                        checked={!generateFromUrlMode}
-                        onChange={() => handleSwitchManualMode(false)}
-                        className="h-3.5 w-3.5 text-indigo-600 focus:ring-indigo-500"
-                      />
-                      <span>文字／圖片生成</span>
-                    </label>
-                  </div>
-
-                  {generateFromUrlMode && trimmedSourceUrl && (
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopySourceUrl()}
-                        title={copiedSourceUrl ? "已複製連結" : "複製連結"}
-                        aria-label="複製連結"
-                        className="rounded-md p-1 text-indigo-600 hover:bg-indigo-100/70"
-                      >
-                        {copiedSourceUrl ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                        <a
-                          href={trimmedSourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="開啟連結"
-                          aria-label="開啟連結"
-                          className="rounded-md p-1 text-indigo-600 hover:bg-indigo-100/70"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* URL Input + Append Toggle (shown at top only in 讀取網頁生成 mode) */}
-                {generateFromUrlMode && (
-                  <>
-                    <div className="relative flex items-center">
-                      <input
-                        type="url"
-                        autoFocus
-                        value={sourceUrl}
-                        onChange={(e) => {
-                          const nextVal = e.target.value;
-                          setSourceUrl(nextVal);
-                          const trimmed = nextVal.trim();
-                          if (!trimmed) {
-                            setIncludeSourceUrl(false);
-                            setFetchedPageTitle(null);
-                          } else if (/^https?:\/\//i.test(trimmed)) {
-                            setIncludeSourceUrl(true);
-                          }
-                        }}
-                        onKeyDown={(e) => {
-                          if (
-                            e.key === "Enter" &&
-                            !regenerating &&
-                            /^https?:\/\//i.test(trimmedSourceUrl)
-                          ) {
-                            e.preventDefault();
-                            void handleGenerateManual();
-                          }
-                        }}
-                        placeholder="貼上網頁連結（https://...）"
-                        className="w-full rounded-lg border border-indigo-200 bg-white pl-3 pr-8 py-2 sm:py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
-                      />
-                      {sourceUrl && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSourceUrl("");
-                            setIncludeSourceUrl(false);
-                            setFetchedPageTitle(null);
-                          }}
-                          title="清除網址"
-                          aria-label="清除網址"
-                          className="absolute right-1.5 inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <label className="flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={includeSourceUrl}
-                          disabled={!trimmedSourceUrl}
-                          onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                          className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
-                        />
-                        <span>於帖文最後附上連結</span>
-                      </label>
-                      {regenerating && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700">
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                          正在讀取網頁並生成...
-                        </span>
-                      )}
-                      {!regenerating && fetchedPageTitle && (
-                        <span className="min-w-0 max-w-full truncate text-[11px] text-slate-500">
-                          已讀取：{fetchedPageTitle}
-                        </span>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-
             {isFeedMode && draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
@@ -966,23 +778,15 @@ export function PostEditorModal({
 
             {/* Unified single Gemini Generate / Regenerate action bar + Gemini reference images */}
             {(() => {
-              const isManualTextMode = !isFeedMode && !generateFromUrlMode;
+              const isManualMode = !isFeedMode;
               const canRunGemini = isFeedMode
                 ? true
-                : generateFromUrlMode
-                  ? /^https?:\/\//i.test(trimmedSourceUrl)
-                  : Boolean(manualSourceText.trim()) ||
-                    Boolean(customInstruction.trim()) ||
-                    geminiRefImages.length > 0;
+                : Boolean(manualSourceText.trim()) || geminiRefImages.length > 0;
               const generateTooltip = isFeedMode
                 ? "重新生成"
-                : generateFromUrlMode
-                  ? content.trim()
-                    ? "重新讀取網頁並生成"
-                    : "讀取網頁並以 Gemini 生成"
-                  : content.trim()
-                    ? "以 Gemini 重新生成"
-                    : "以 Gemini 生成帖文";
+                : content.trim()
+                  ? "以 Gemini 重新生成"
+                  : "以 Gemini 生成帖文";
               return (
                 <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
                   <input
@@ -994,7 +798,7 @@ export function PostEditorModal({
                     onChange={(e) => void handleRefImageFilesSelected(e.target.files)}
                   />
 
-                  {isManualTextMode ? (
+                  {isManualMode ? (
                     <div className="space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-xs font-medium text-indigo-950">
@@ -1153,10 +957,10 @@ export function PostEditorModal({
                   )}
 
                   {/* Quick one-click refinement chips (immediately apply targeted edits with Gemini) */}
-                  {(!isManualTextMode || canRunGemini || Boolean(content.trim())) && (
+                  {(!isManualMode || canRunGemini || Boolean(content.trim())) && (
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                       {GEMINI_QUICK_REFINE_CHIPS.map((chip) => {
-                        const chipEnabled = isManualTextMode
+                        const chipEnabled = isManualMode
                           ? canRunGemini || Boolean(content.trim())
                           : canRunGemini;
                         const isRunningChip = regenerating && activeQuickChip === chip.label;
@@ -1254,85 +1058,83 @@ export function PostEditorModal({
               />
             </div>
 
-            {/* Customizable Post URL & Append Toggle (Feed Mode & Manual Text/Image Mode; Manual URL Mode uses top URL bar) */}
-            {(isFeedMode || !generateFromUrlMode) && (
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={includeSourceUrl}
-                      disabled={!trimmedSourceUrl}
-                      onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                      className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
-                    />
-                    <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                    <span className="font-medium">於帖文最後附上連結</span>
-                  </label>
-                  {trimmedSourceUrl && (
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopySourceUrl()}
-                        title={copiedSourceUrl ? "已複製連結" : "複製連結"}
-                        aria-label="複製連結"
-                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                      >
-                        {copiedSourceUrl ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                        <a
-                          href={trimmedSourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="開啟連結"
-                          aria-label="開啟連結"
-                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="relative flex items-center">
+            {/* Customizable Post URL & Append Toggle */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
                   <input
-                    type="url"
-                    value={sourceUrl}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      setSourceUrl(nextVal);
-                      const trimmed = nextVal.trim();
-                      if (!trimmed) {
-                        setIncludeSourceUrl(false);
-                      } else if (/^https?:\/\//i.test(trimmed)) {
-                        setIncludeSourceUrl(true);
-                      }
-                    }}
-                    placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
-                    className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                    type="checkbox"
+                    checked={includeSourceUrl}
+                    disabled={!trimmedSourceUrl}
+                    onChange={(e) => setIncludeSourceUrl(e.target.checked)}
+                    className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
                   />
-                  {sourceUrl && (
+                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  <span className="font-medium">於帖文最後附上連結</span>
+                </label>
+                {trimmedSourceUrl && (
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      onClick={() => {
-                        setSourceUrl("");
-                        setIncludeSourceUrl(false);
-                      }}
-                      title="清除網址"
-                      aria-label="清除網址"
-                      className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      onClick={() => void handleCopySourceUrl()}
+                      title={copiedSourceUrl ? "已複製連結" : "複製連結"}
+                      aria-label="複製連結"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      {copiedSourceUrl ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
                     </button>
-                  )}
-                </div>
+                    {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                      <a
+                        href={trimmedSourceUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="開啟連結"
+                        aria-label="開啟連結"
+                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
+              <div className="relative flex items-center">
+                <input
+                  type="url"
+                  value={sourceUrl}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSourceUrl(nextVal);
+                    const trimmed = nextVal.trim();
+                    if (!trimmed) {
+                      setIncludeSourceUrl(false);
+                    } else if (/^https?:\/\//i.test(trimmed)) {
+                      setIncludeSourceUrl(true);
+                    }
+                  }}
+                  placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
+                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+                {sourceUrl && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceUrl("");
+                      setIncludeSourceUrl(false);
+                    }}
+                    title="清除網址"
+                    aria-label="清除網址"
+                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
 
             {/* Topic Tag & Media Type */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1452,13 +1254,13 @@ export function PostEditorModal({
                     setDragActive(false);
                     void handleImageFilesSelected(e.dataTransfer.files);
                   }}
-                  className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
+                  className={`flex items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
                     dragActive
                       ? "border-indigo-500 bg-indigo-50"
                       : "border-slate-300 bg-white"
                   }`}
                 >
-                  <div className="flex w-full sm:w-auto min-w-0 items-center justify-center sm:justify-start gap-2 text-xs text-slate-600">
+                  <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-slate-600">
                     {uploadingImage ? (
                       <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
                     ) : (
@@ -1472,7 +1274,7 @@ export function PostEditorModal({
                           : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
                     </span>
                   </div>
-                  <div className="flex w-full sm:w-auto items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       disabled={
@@ -1627,7 +1429,7 @@ export function PostEditorModal({
                 )}
               </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-xs">
                 <div className="flex items-start gap-3">
                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
                     YVR
@@ -1864,7 +1666,7 @@ export function PostEditorModal({
         </div>
 
         {/* Footer Actions — Direct Publish Only (No Approval Step) */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
           <button
             type="button"
             onClick={handleCloseModal}

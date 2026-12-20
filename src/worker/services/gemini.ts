@@ -158,8 +158,9 @@ async function ensureContentFitsLimit(params: {
   content: string;
   hardMax: number;
   preserveStripRegex?: RegExp;
+  bulletsOnly?: boolean;
 }): Promise<{ content: string; condensed: boolean }> {
-  const { env, model, hardMax } = params;
+  const { env, model, hardMax, bulletsOnly } = params;
   const initial = params.content.trim();
   if (initial.length <= hardMax) {
     return { content: initial, condensed: false };
@@ -188,14 +189,23 @@ async function ensureContentFitsLimit(params: {
         systemInstruction: {
           parts: [
             {
-              text: [
-                "你是專業繁體中文社群編輯，負責精簡過長的 Threads 帖文草稿。",
-                `請將下方草稿改寫為不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）的完整帖文：`,
-                "1. 保留核心事實、商店、日期與具體價格數據，精簡冗字或合併次要敘述。",
-                "2. 若條列項目過多，請縮短每行措辭（保留品名與價格），確保每一句與每一項條列皆完整收尾。",
-                "3. 嚴禁在句子中途截斷，亦嚴禁使用省略號（... 或 …）。",
-                "4. 切勿加上【XX台】前綴或網址，直接輸出純文字正文即可。",
-              ].join("\n"),
+              text: (bulletsOnly
+                ? [
+                    "你是專業繁體中文社群編輯，負責精簡過長的優惠商品條列清單。",
+                    `請將下方清單縮短至不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）：`,
+                    "1. 保持「每行 1 項商品」的條列格式（保留行首 emoji、精簡品名與確切價格／折扣 %）。",
+                    "2. 盡量保留全部商品，僅縮短過長品名措辭；確保每一行皆完整收尾，嚴禁斷尾或使用省略號（... 或 …）。",
+                    "3. 嚴禁加上標題、開場白、結語、【XX台】前綴或網址，直接輸出商品條列純文字即可。",
+                  ]
+                : [
+                    "你是專業繁體中文社群編輯，負責精簡過長的 Threads 帖文草稿。",
+                    `請將下方草稿改寫為不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）的完整帖文：`,
+                    "1. 保留核心事實、商店、日期與具體價格數據，精簡冗字或合併次要敘述。",
+                    "2. 若條列項目過多，請縮短每行措辭（保留品名與價格），確保每一句與每一項條列皆完整收尾。",
+                    "3. 嚴禁在句子中途截斷，亦嚴禁使用省略號（... 或 …）。",
+                    "4. 切勿加上【XX台】前綴或網址，直接輸出純文字正文即可。",
+                  ]
+              ).join("\n"),
             },
           ],
         },
@@ -1006,60 +1016,99 @@ export async function generateAmazonPostWithGemini(
  * Dedicated Flyer system prompt (fixed casual tone, strict selected-items adherence,
  * conservative length target to prevent any mid-sentence truncation).
  */
+export const FLYER_PER_POUND_NOTE = "（部份產品以每磅計算）";
+
+/**
+ * Builds the deterministic fixed header line for Flyer posts (placed right after 【購物台】):
+ * - Default: `{merchant} {period}優惠清單`
+ * - With per-pound note: `{merchant} {period}優惠清單（部份產品以每磅計算）`
+ */
+export function buildFlyerHeaderLine(params: {
+  merchant: string;
+  period: string;
+  includePerPoundNote?: boolean;
+  currentYear?: number;
+}): string {
+  const merchant = params.merchant.trim();
+  const displayPeriod = formatPeriodOmittingCurrentYear(params.period, params.currentYear).trim();
+  const base = displayPeriod ? `${merchant} ${displayPeriod}優惠清單` : `${merchant} 優惠清單`;
+  return params.includePerPoundNote ? `${base}${FLYER_PER_POUND_NOTE}` : base;
+}
+
+/**
+ * Strips any accidental 【XX台】 prefix or duplicate header line from Gemini's flyer bullet output.
+ */
+export function sanitizeFlyerBullets(raw: string, merchant: string): string {
+  const cleaned = extractGeminiPostText(raw)
+    .replace(/^【[^】]{1,16}】\s*/, "")
+    .trim();
+  const lines = cleaned
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+
+  const merchantLower = merchant.trim().toLowerCase();
+  if (
+    lines.length > 1 &&
+    (lines[0].includes("優惠清單") ||
+      lines[0].includes(FLYER_PER_POUND_NOTE) ||
+      (merchantLower &&
+        lines[0].toLowerCase().startsWith(merchantLower) &&
+        /優惠|傳單|特價/.test(lines[0])))
+  ) {
+    lines.shift();
+  }
+  return lines.join("\n");
+}
+
 export function buildFlyerGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
   emojiLevel: EmojiLevel;
-  pastPosts: string[];
+  pastPosts?: string[];
   writingRules?: string[];
   selectedCount: number;
   currentYear?: number;
 }): string {
   const year = params.currentYear ?? getCurrentVancouverYear();
-  const casualMeta = POST_TONE_OPTIONS[0];
-  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
+  const softTarget = Math.max(60, Math.floor(params.maxBodyLength * 0.88));
+  const useEmoji = params.emojiLevel !== "none";
 
   const lines: string[] = [
-    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門整理大溫哥華各大商店最新一期的優惠傳單（Flyer）重點。",
-    "【語氣風格】：固定採用日常隨和語氣——" + casualMeta.promptRule,
-    "【禁止問候語（嚴格遵守）】：開頭絕對不可加上任何問候語、打招呼或寒暄（例如「溫哥華的朋友們好」、「大家好」、「各位好」、「哈囉」、「早安」等），請直接從商店名稱、優惠期或本週特價重點切入正文。",
-    `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。若優惠期日期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日至 12 月 22 日」或「即日起至 12 月 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期跨年至其他年份（如 ${year + 1} 年）時才標示年份。`,
-    params.selectedCount > 0
-      ? "【指定產品清單規則（嚴格遵守）】：使用者已親自勾選本次要介紹的傳單商品。請**完整且只介紹**使用者勾選的這些商品與確切價格（可將英文品名自然翻譯或保留常用品牌名，並精簡為簡潔的一行一項條列），嚴禁自行捏造或加入清單以外的商品。"
-      : "【傳單簡介規則】：本次未勾選特定商品，請根據商店名稱、傳單主題與優惠期，撰寫簡短自然的最新傳單上架提醒，切勿憑空編造未提供的商品價格。",
+    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門整理大溫哥華各大商店最新一期的優惠傳單（Flyer）清單。",
+    "【禁止問候語與開場白（嚴格遵守）】：絕對不可加上任何問候語、開場白、標題行或結語（例如「溫哥華的朋友們好」、「大家好」、「Michaels 優惠清單」、「快去選購」等），系統已自動固定加入開頭標題與結尾傳單網址。",
+    `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。若內容提及今年（${year} 年）日期，一律不要加上年份，只寫月與日；僅在跨年至其他年份（如 ${year + 1} 年）時才標示年份。`,
   ];
 
-  if (params.pastPosts.length > 0) {
+  if (params.selectedCount > 0) {
     lines.push(
-      "",
-      "【帳號語感參考】",
-      `以下為本帳號過往實際發佈的 ${params.pastPosts.length} 篇帖文，請參考其自然口吻與標點節奏，但排版仍以本次勾選商品清楚易讀為優先：`
+      "【固定產品清單格式（嚴格遵守）】：",
+      "1. 使用者已勾選本次要列出的傳單商品，請**完整且只輸出**這些商品的清單，每項獨立一行，嚴禁自行捏造或加入清單以外的商品。",
+      useEmoji
+        ? "2. 每一行開頭加上 1 個最貼合該商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 等聖誕烘焙用品 50% OFF\n✨ Cricut EasyPress SE 加墊組特價 $109.99"
+        : "2. 嚴禁使用任何 Emoji。每一行以「- 」開頭，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n- Studio Decor 聖誕相框系列 50% OFF\n- Cricut EasyPress SE 加墊組特價 $109.99",
+      "3. 各行之間單換行即可，不要加入空白行、項目編號、分台【購物台】前綴、商店標題行、優惠期、網址或 #hashtag。",
+      `4. 【字數與完整收尾（嚴格遵守）】：產品清單總字數請控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元。請將每項品名精簡扼要，務必每一行皆完整收尾，嚴禁斷尾或使用省略號（...／…）。`
     );
-    params.pastPosts.slice(0, 6).forEach((sample, idx) => {
-      lines.push(`=== 範例 ${idx + 1} ===\n${sample}`);
-    });
-    lines.push("");
+  } else {
+    lines.push(
+      "【傳單簡介規則】：本次未勾選特定商品，請根據商店名稱、傳單主題與優惠期，直接撰寫 1–2 句簡短自然的最新傳單上架重點提醒（切勿重複商店與優惠期標題行，亦勿憑空編造未提供的商品價格）。",
+      `【字數與完整收尾（嚴格遵守）】：請控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元，嚴禁斷尾或使用省略號（...／…）。`,
+      "【連結與標籤】：請勿加入【購物台】前綴、網址連結或 #hashtag。"
+    );
   }
-
-  lines.push(
-    params.channel
-      ? `【目標分台】：${params.channel.name}（系統會自動加上【${params.channel.name}】前綴，請勿自行重複加入）。`
-      : "請勿於開頭自行加入【XX台】前綴。",
-    `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.light}`,
-    `【字數與完整收尾（嚴格遵守）】：請將正文精準控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外加上分台前綴與傳單連結，確保總長 ≤ 500 字元）。開頭 1–2 句點出商店與優惠期即可，每個商品項目精簡扼要寫出品名與價格，務必每一項皆完整收尾，嚴禁斷尾或使用省略號（...／…）。`,
-    "【連結與標籤】：請勿在正文中附上網址連結（系統會自動附加），亦勿堆砌 #hashtag。"
-  );
 
   const rules = (params.writingRules ?? []).map((r) => r.trim()).filter(Boolean);
   if (rules.length > 0) {
-    lines.push("【帳號長期寫作規則（請逐條遵守）】：");
+    lines.push("【帳號長期寫作規則（與上述固定格式不衝突處請遵守）】：");
     rules.forEach((rule, idx) => {
       lines.push(`${idx + 1}. ${rule}`);
     });
   }
 
   lines.push(
-    "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+    "\n請直接輸出純文字清單內容即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
   );
   return lines.join("\n");
 }
@@ -1086,7 +1135,7 @@ export function buildFlyerUserPrompt(params: {
       return details ? `- ${item.name.trim()}：${details}` : `- ${item.name.trim()}`;
     });
     parts.push(
-      `【已勾選要包含到帖文中的傳單產品（共 ${params.selectedItems.length} 項）】：\n${bulletLines.join("\n")}`
+      `【已勾選要列出的傳單產品（共 ${params.selectedItems.length} 項，請依固定格式逐行輸出，不要輸出標題或開場白）】：\n${bulletLines.join("\n")}`
     );
   }
 
@@ -1101,6 +1150,7 @@ export async function generateFlyerPostWithGemini(
     merchant: string;
     flyerName?: string;
     period: string;
+    includePerPoundNote?: boolean;
     selectedItems: Array<Pick<FlippFlyerItem, "name" | "priceDisplay" | "saleStory">>;
     channel: Channel | null;
     includeSourceUrl: boolean;
@@ -1121,25 +1171,28 @@ export async function generateFlyerPostWithGemini(
   const cleanUrl = params.sourceUrl.trim();
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
   const urlReserve = params.includeSourceUrl && cleanUrl ? cleanUrl.length + 2 : 0;
-  const { hardMax: maxBodyLength } = computeSafeBodyTargets(
+  // Flyer fixed lists can use the full Threads 500-char ceiling safely since header + URL are deterministic
+  const flyerTotalCap = Math.max(
     settings.gemini_default_max_length || 450,
+    FREE_TIER_LIMITS.THREADS_POST_MAX_CHARS
+  );
+  const { hardMax: maxBodyLength } = computeSafeBodyTargets(
+    flyerTotalCap,
     prefixReserve,
     urlReserve
   );
 
-  const pastPosts = settings.gemini_use_past_posts
-    ? await loadPastThreadsSamples(
-        db,
-        params.channel,
-        Math.min(10, settings.gemini_past_posts_limit)
-      )
-    : [];
+  const headerLine = buildFlyerHeaderLine({
+    merchant: params.merchant,
+    period: params.period,
+    includePerPoundNote: params.includePerPoundNote,
+  });
+  const bulletHardMax = Math.max(60, maxBodyLength - headerLine.length - 2);
 
   const systemInstruction = buildFlyerGeminiSystemInstruction({
-    maxBodyLength,
+    maxBodyLength: bulletHardMax,
     channel: params.channel,
     emojiLevel,
-    pastPosts,
     writingRules: settings.gemini_writing_rules,
     selectedCount: params.selectedItems.length,
   });
@@ -1162,7 +1215,7 @@ export async function generateFlyerPostWithGemini(
       systemInstruction: { parts: [{ text: systemInstruction }] },
       contents: [{ role: "user", parts: [{ text: userPromptText }] }],
       generationConfig: {
-        temperature: 0.65,
+        temperature: 0.45,
         maxOutputTokens: 1536,
         thinkingConfig: {
           thinkingLevel: thinkingLevel.toUpperCase(),
@@ -1198,17 +1251,26 @@ export async function generateFlyerPostWithGemini(
     throw new Error("Gemini API 回傳空白內容，請重試。");
   }
 
-  let content = extractGeminiPostText(rawText)
-    .replace(/^【[^】]{1,16}】\s*/, "")
-    .trim();
+  let bodySection =
+    params.selectedItems.length > 0
+      ? sanitizeFlyerBullets(rawText, params.merchant)
+      : extractGeminiPostText(rawText)
+          .replace(/^【[^】]{1,16}】\s*/, "")
+          .trim();
 
   const fitted = await ensureContentFitsLimit({
     env,
     model,
-    content,
-    hardMax: maxBodyLength,
+    content: bodySection,
+    hardMax: bulletHardMax,
+    bulletsOnly: params.selectedItems.length > 0,
   });
-  content = fitted.content;
+  bodySection =
+    params.selectedItems.length > 0
+      ? sanitizeFlyerBullets(fitted.content, params.merchant)
+      : fitted.content.trim();
+
+  const content = bodySection ? `${headerLine}\n\n${bodySection}` : headerLine;
 
   await writeLog(
     db,
@@ -1221,6 +1283,7 @@ export async function generateFlyerPostWithGemini(
       flyerId: params.flyerId,
       merchant: params.merchant,
       period: params.period,
+      includePerPoundNote: Boolean(params.includePerPoundNote),
       selectedItemsCount: params.selectedItems.length,
       condensed: fitted.condensed,
       charLength: content.length,
@@ -1235,7 +1298,7 @@ export async function generateFlyerPostWithGemini(
     tone: "casual",
     detailLevel: "standard",
     emojiLevel,
-    pastPostsUsed: pastPosts.length,
+    pastPostsUsed: 0,
   };
 }
 

@@ -45,13 +45,16 @@ import {
   buildAmazonUserPrompt,
   buildFinalThreadsContent,
   buildFlyerGeminiSystemInstruction,
+  buildFlyerHeaderLine,
   buildFlyerUserPrompt,
   buildGeminiSystemInstruction,
   buildThreadsUserPrompt,
   computeSafeBodyTargets,
   extractGeminiPostText,
+  FLYER_PER_POUND_NOTE,
   formatPeriodOmittingCurrentYear,
   resolveValidThinkingLevel,
+  sanitizeFlyerBullets,
   selectPastThreadsSamples,
   trimContentToCompleteBoundary,
 } from "../services/gemini";
@@ -1310,17 +1313,42 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(trimmedPara).not.toMatch(/\.{3}|…/);
     expect(trimmedPara.length).toBeLessThanOrEqual(65);
 
-    // Flyer prompt restricts strictly to user-selected items, forbids greetings, and omits current year
+    // Fixed Flyer header line & optional per-pound note match exact template
+    expect(
+      buildFlyerHeaderLine({
+        merchant: "Michaels",
+        period: "2026-12-18 至 2026-12-24",
+        includePerPoundNote: false,
+        currentYear: 2026,
+      })
+    ).toBe("Michaels 12 月 18 日至 12 月 24 日優惠清單");
+    expect(
+      buildFlyerHeaderLine({
+        merchant: "T&T Supermarket",
+        period: "2026-12-18 至 2026-12-24",
+        includePerPoundNote: true,
+        currentYear: 2026,
+      })
+    ).toBe(`T&T Supermarket 12 月 18 日至 12 月 24 日優惠清單${FLYER_PER_POUND_NOTE}`);
+
+    // Sanitizer strips accidental 【購物台】 or duplicate header line from Gemini bullets
+    expect(
+      sanitizeFlyerBullets(
+        "【購物台】Michaels 12 月 18 日至 12 月 24 日優惠清單\n\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 烘焙用品 50% OFF",
+        "Michaels"
+      )
+    ).toBe("🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 烘焙用品 50% OFF");
+
+    // Flyer prompt enforces fixed product-only lines, forbids greetings, and omits current year
     const flyerSys = buildFlyerGeminiSystemInstruction({
-      maxBodyLength: 400,
+      maxBodyLength: 360,
       channel: { id: "ch_shop", name: "購物台" } as Channel,
       emojiLevel: "light",
-      pastPosts: [],
       selectedCount: 2,
       currentYear: 2026,
     });
     expect(flyerSys).toContain("嚴禁斷尾或使用省略號");
-    expect(flyerSys).toContain("完整且只介紹");
+    expect(flyerSys).toContain("完整且只輸出");
     expect(flyerSys).toContain("禁止問候語");
     expect(flyerSys).toContain("今年為 2026 年");
     expect(flyerSys).toContain("不要加上年份");

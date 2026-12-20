@@ -189,9 +189,8 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
-  generatePostFromUrl: (payload: {
+  generateManualPost: (payload: {
     url?: string;
-    useUrl?: boolean;
     sourceText?: string;
     channelId?: string | null;
     tone?: PostTone;
@@ -211,13 +210,7 @@ export const api = {
       emojiLevel: EmojiLevel;
       pastPostsUsed: number;
       cleanedReferenceImages?: number;
-      page: {
-        url: string;
-        title: string;
-        siteName: string;
-        imageUrl: string | null;
-      } | null;
-    }>("/api/posts/generate-from-url", {
+    }>("/api/posts/generate-manual", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -357,6 +350,7 @@ export const api = {
     payload: {
       merchant: string;
       period: string;
+      includePerPoundNote?: boolean;
       selectedItems: Array<{
         name: string;
         priceDisplay: string;

@@ -436,11 +436,11 @@ export function FeedTab({
 
         <div className="min-w-0 flex-1 space-y-0.5">
           <div className="flex flex-wrap items-center gap-1 text-[11px]">
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-medium leading-none text-slate-700">
+            <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-medium leading-none text-slate-700">
               {item.source_name ?? "未知來源"}
             </span>
             {cleanedBadge && (
-              <span className="rounded bg-orange-50 px-1.5 py-0.5 font-medium leading-none text-orange-700">
+              <span className="max-w-full truncate rounded bg-orange-50 px-1.5 py-0.5 font-medium leading-none text-orange-700">
                 {cleanedBadge}
               </span>
             )}
@@ -450,14 +450,14 @@ export function FeedTab({
                 target="_blank"
                 rel="noreferrer"
                 title={`開啟活動官方網站：${officialWebsite}`}
-                className="inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700 transition hover:bg-indigo-100"
+                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700 transition hover:bg-indigo-100"
               >
                 <Globe className="h-3 w-3" />
                 官網
               </a>
             )}
             <span
-              className="ml-auto font-mono text-[10px] text-slate-400"
+              className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10px] text-slate-400"
               title={timeTooltip}
             >
               {formatVancouverTime(displayTime)}
@@ -563,7 +563,7 @@ export function FeedTab({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2">
           <select
             aria-label="篩選資料來源"
             value={sourceId}
@@ -571,7 +571,7 @@ export function FeedTab({
               setSourceId(e.target.value);
               setPage(1);
             }}
-            className="min-w-0 flex-1 lg:flex-none lg:max-w-[190px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            className="min-w-0 flex-1 truncate lg:flex-none lg:max-w-[190px] rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
             <option value="">全部來源</option>
             {sources.map((src) => (
@@ -716,8 +716,8 @@ export function FeedTab({
           </div>
 
           {/* Pagination & Page Size Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+            <div className="flex items-center justify-between sm:justify-start gap-2">
               <span>共 {total} 則</span>
               <select
                 aria-label="每頁顯示筆數"
@@ -737,7 +737,7 @@ export function FeedTab({
             </div>
 
             {totalPages > 1 && (
-              <div className="flex items-center gap-1">
+              <div className="flex items-center justify-center sm:justify-end gap-1 overflow-x-auto">
                 <button
                   type="button"
                   disabled={page <= 1}

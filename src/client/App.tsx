@@ -331,7 +331,7 @@ export function App() {
           </div>
 
           <nav
-            className="-mb-px flex items-center justify-start gap-0.5 sm:gap-1 overflow-x-auto"
+            className="no-scrollbar -mb-px flex items-center justify-start gap-0.5 sm:gap-1 overflow-x-auto"
             aria-label="主導覽分頁"
           >
             {navItems.map((tab) => {

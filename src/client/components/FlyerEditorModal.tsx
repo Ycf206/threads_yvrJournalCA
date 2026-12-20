@@ -58,6 +58,8 @@ const VALID_ITEM_SORT_KEYS: readonly ProductSortKey[] = [
   "name_asc",
 ];
 
+const FLYER_PER_POUND_NOTE = "（部份產品以每磅計算）";
+
 const QUICK_PICK_SORT_MAP: Record<QuickPickMode, ProductSortKey> = {
   cover: "cover",
   discount: "discount_desc",
@@ -227,6 +229,7 @@ export function FlyerEditorModal({
   const [endDate, setEndDate] = useState(() =>
     toIsoDateInput(flyer.valid_to || flyer.valid_from)
   );
+  const [includePerPoundNote, setIncludePerPoundNote] = useState(false);
   const [items, setItems] = useState<FlippFlyerItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(true);
   const [itemSearch, setItemSearch] = useState("");
@@ -555,6 +558,20 @@ export function FlyerEditorModal({
     }
   }
 
+  function handleTogglePerPoundNote(checked: boolean) {
+    setIncludePerPoundNote(checked);
+    setContent((prev) => {
+      if (!prev.trim()) return prev;
+      if (checked) {
+        if (prev.includes(FLYER_PER_POUND_NOTE)) return prev;
+        const lines = prev.split("\n");
+        lines[0] = `${lines[0].trimEnd()}${FLYER_PER_POUND_NOTE}`;
+        return lines.join("\n");
+      }
+      return prev.replaceAll(FLYER_PER_POUND_NOTE, "");
+    });
+  }
+
   async function handleGenerate() {
     if (!merchant.trim()) {
       notify("error", "請輸入商店名稱");
@@ -569,6 +586,7 @@ export function FlyerEditorModal({
       const res = await api.generatePostFromFlyer(flyer.id, {
         merchant: merchant.trim(),
         period: formattedPeriod,
+        includePerPoundNote,
         selectedItems: selectedItemsList.map((item) => ({
           name: item.name,
           priceDisplay: item.priceDisplay,
@@ -631,7 +649,7 @@ export function FlyerEditorModal({
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 backdrop-blur-xs p-2 sm:p-6">
-      <div className="flex max-h-[95vh] sm:max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -683,7 +701,7 @@ export function FlyerEditorModal({
                 <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
                   <Calendar className="h-3.5 w-3.5" /> 優惠期
                 </label>
-                <div className="flex items-center gap-1.5">
+                <div className="grid grid-cols-1 gap-1.5 min-[360px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] min-[360px]:items-center">
                   <input
                     type="date"
                     aria-label="優惠開始日期"
@@ -695,18 +713,29 @@ export function FlyerEditorModal({
                         setEndDate(next);
                       }
                     }}
-                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                    className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                   />
-                  <span className="shrink-0 text-xs text-slate-400">至</span>
+                  <span className="hidden min-[360px]:inline shrink-0 text-center text-xs text-slate-400">
+                    至
+                  </span>
                   <input
                     type="date"
                     aria-label="優惠結束日期"
                     value={endDate}
                     min={startDate || undefined}
                     onChange={(e) => setEndDate(e.target.value)}
-                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                    className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
                   />
                 </div>
+                <label className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={includePerPoundNote}
+                    onChange={(e) => handleTogglePerPoundNote(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>加入「（部份產品以每磅計算）」</span>
+                </label>
               </div>
             </div>
 
@@ -721,7 +750,7 @@ export function FlyerEditorModal({
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
                   {selectedIds.size > 0 && (
                     <>
                       <button
@@ -765,7 +794,7 @@ export function FlyerEditorModal({
                       </button>
 
                       {quickPickOpen && (
-                        <div className="absolute right-0 z-20 mt-1 w-56 overflow-hidden rounded-xl border border-slate-200 bg-white pb-1 shadow-lg">
+                        <div className="absolute right-0 z-20 mt-1 w-56 max-w-[calc(100vw-3rem)] overflow-hidden rounded-xl border border-slate-200 bg-white pb-1 shadow-lg">
                           <div className="flex items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/80 px-3 py-2">
                             <span className="text-[11px] font-medium text-slate-600">勾選數量</span>
                             <div className="flex items-center gap-1">
@@ -897,7 +926,7 @@ export function FlyerEditorModal({
 
               {/* Product Search & Sort */}
               {items.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
                   <div className="relative min-w-0 flex-1">
                     <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                     <input
@@ -919,13 +948,13 @@ export function FlyerEditorModal({
                     )}
                   </div>
 
-                  <div className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5">
+                  <div className="inline-flex w-full sm:w-auto shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5">
                     <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                     <select
                       aria-label="產品排序方式"
                       value={itemSort}
                       onChange={(e) => handleItemSortChange(e.target.value as ProductSortKey)}
-                      className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+                      className="min-w-0 flex-1 sm:flex-none bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
                     >
                       <option value="cover">封面優先</option>
                       <option value="discount_desc">優惠比率高至低</option>
@@ -965,7 +994,7 @@ export function FlyerEditorModal({
                     return (
                       <label
                         key={item.id}
-                        className={`flex items-center gap-2.5 px-2.5 py-2 cursor-pointer select-none transition ${
+                        className={`flex items-center gap-2 sm:gap-2.5 px-2.5 py-2 cursor-pointer select-none transition ${
                           checked ? "bg-indigo-50/70" : "hover:bg-slate-50"
                         }`}
                       >
@@ -998,11 +1027,12 @@ export function FlyerEditorModal({
                         </div>
                         {item.priceDisplay && (
                           <span
-                            className={`shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[11px] font-semibold ${
+                            className={`max-w-[44%] sm:max-w-none truncate shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold ${
                               hasDiscountOnly
                                 ? "bg-emerald-50 border-emerald-200/80 text-emerald-800"
                                 : "bg-amber-50 border-amber-200/70 text-amber-900"
                             }`}
+                            title={item.priceDisplay}
                           >
                             {item.priceDisplay}
                           </span>
@@ -1204,7 +1234,7 @@ export function FlyerEditorModal({
                 )}
               </div>
 
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-xs">
                 <div className="flex items-start gap-3">
                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
                     YVR
@@ -1385,7 +1415,7 @@ export function FlyerEditorModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3">
+        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
           <button
             type="button"
             disabled={publishing}
