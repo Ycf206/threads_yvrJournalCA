@@ -4,8 +4,10 @@ import {
   CalendarCheck,
   CalendarDays,
   CalendarRange,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Globe,
   Info,
   Loader2,
@@ -342,6 +344,7 @@ export const EventsTab = memo(function EventsTab({
   const [sortBy, setSortBy] = useState<EventSortKey>("date_asc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(10);
+  const [showOngoing, setShowOngoing] = useState(false);
   const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
   const [expandedSummaryIds, setExpandedSummaryIds] = useState<Record<string, boolean>>({});
 
@@ -491,20 +494,47 @@ export const EventsTab = memo(function EventsTab({
     return base;
   }, [listScope, activeEvents, selectedDayEvents, sortBy, selectedDate, highlightedEventId]);
 
+  // Separate already-started ongoing events into a collapsible drawer, keeping today's / selected-day events in the main list
+  const { ongoingEvents, primaryEvents } = useMemo(() => {
+    const refDate = listScope === "day" ? selectedDate : todayDate;
+    const ongoing: FeedItem[] = [];
+    const primary: FeedItem[] = [];
+
+    for (const ev of displayedEvents) {
+      const start = (ev.event_start_date || "").slice(0, 10);
+      const end = (ev.event_end_date || start).slice(0, 10);
+      const isOngoing = Boolean(start && end && start < refDate && end >= refDate);
+      if (isOngoing) {
+        ongoing.push(ev);
+      } else {
+        primary.push(ev);
+      }
+    }
+
+    return { ongoingEvents: ongoing, primaryEvents: primary };
+  }, [displayedEvents, listScope, selectedDate, todayDate]);
+
   useEffect(() => {
     setPage(1);
   }, [selectedDate, listScope, sortBy, pageSize, currentMonth, sourceId, search]);
 
-  const totalPages = Math.max(1, Math.ceil(displayedEvents.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(primaryEvents.length / pageSize));
   const currentPage = Math.min(page, totalPages);
-  const pagedEvents = useMemo(
-    () => displayedEvents.slice((currentPage - 1) * pageSize, currentPage * pageSize),
-    [displayedEvents, currentPage, pageSize]
+  const pagedPrimaryEvents = useMemo(
+    () => primaryEvents.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [primaryEvents, currentPage, pageSize]
   );
   const pageNumbers = useMemo(
     () => getVisiblePageNumbers(currentPage, totalPages),
     [currentPage, totalPages]
   );
+
+  const primarySectionTitle =
+    listScope === "day"
+      ? selectedDate === todayDate
+        ? "今日活動"
+        : `${formatSelectedDateHeading(selectedDate)} 活動`
+      : "今日及未來活動";
 
   function handleChangeMonth(delta: number) {
     const nextMonth = shiftMonthStr(currentMonth, delta);
@@ -535,6 +565,11 @@ export const EventsTab = memo(function EventsTab({
   }
 
   function handleClickSpanBar(seg: WeekBarSegment) {
+    const evStart = (seg.event.event_start_date || "").slice(0, 10);
+    const evEnd = (seg.event.event_end_date || evStart).slice(0, 10);
+    if (evStart && evEnd && evStart < seg.selectDateStr && evEnd >= seg.selectDateStr) {
+      setShowOngoing(true);
+    }
     setSelectedDate(seg.selectDateStr);
     setHighlightedEventId(seg.event.id);
     setListScope("day");
@@ -604,6 +639,169 @@ export const EventsTab = memo(function EventsTab({
         return next;
       });
     }
+  }
+
+  function renderEventRow(item: FeedItem, inOngoingSection: boolean) {
+    const isGenerating = generatingId === item.id;
+    const isDeleting = Boolean(deletingIds[item.id]);
+    const srcStyle = getSourceStyle(item.source_id);
+    const orangeDateLabel = formatOrangeDateLabel(item);
+    const isExpanded = Boolean(expandedSummaryIds[item.id]);
+    const isHighlighted = highlightedEventId === item.id;
+    const showOngoingBadge =
+      !inOngoingSection &&
+      Boolean(item.event_start_date && item.event_end_date) &&
+      item.event_start_date !== item.event_end_date &&
+      (item.event_start_date ?? "") < todayDate &&
+      (item.event_end_date ?? "") >= todayDate;
+
+    let officialWebsite: string | null = null;
+    try {
+      const meta = JSON.parse(item.metadata_json || "{}") as {
+        officialWebsite?: string;
+      };
+      if (
+        typeof meta.officialWebsite === "string" &&
+        /^https?:\/\//i.test(meta.officialWebsite)
+      ) {
+        officialWebsite = meta.officialWebsite.trim();
+      }
+    } catch {
+      // Ignore malformed metadata
+    }
+
+    return (
+      <article
+        key={item.id}
+        className={`px-3 py-2.5 space-y-1.5 ${
+          isHighlighted ? "bg-indigo-50/50" : "hover:bg-slate-50/70"
+        }`}
+      >
+        <div className="flex items-start gap-2.5">
+          {item.image_url && (
+            <div className="h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
+              <img
+                src={item.image_url}
+                alt=""
+                loading="lazy"
+                decoding="async"
+                className="h-full w-full object-cover"
+                onError={(e) => {
+                  (e.currentTarget.parentElement as HTMLElement).style.display = "none";
+                }}
+              />
+            </div>
+          )}
+
+          <div className="min-w-0 flex-1 space-y-1">
+            {/* Badges Row: Source + Single Orange Date Badge + Touch Info Button + Official Site */}
+            <div className="flex flex-wrap items-center gap-1 text-[11px]">
+              <span
+                className={`max-w-full truncate rounded border px-1.5 py-0.5 font-medium leading-none ${srcStyle.badge}`}
+              >
+                {item.source_name ?? "活動來源"}
+              </span>
+              {showOngoingBadge && (
+                <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700">
+                  進行中
+                </span>
+              )}
+              {orangeDateLabel && (
+                <span className="max-w-full truncate rounded bg-orange-50 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-orange-700">
+                  {orangeDateLabel}
+                </span>
+              )}
+              {item.summary && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedSummaryIds((prev) => ({
+                      ...prev,
+                      [item.id]: !prev[item.id],
+                    }))
+                  }
+                  title={isExpanded ? "隱藏詳情說明" : "查看活動詳情說明"}
+                  aria-label={isExpanded ? "隱藏詳情說明" : "查看活動詳情說明"}
+                  aria-expanded={isExpanded}
+                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                    isExpanded
+                      ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                      : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  }`}
+                >
+                  <Info className="h-3 w-3" />
+                </button>
+              )}
+              {officialWebsite && (
+                <a
+                  href={officialWebsite}
+                  target="_blank"
+                  rel="noreferrer"
+                  title={`開啟活動官方網站：${officialWebsite}`}
+                  aria-label="開啟活動官方網站"
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                >
+                  <Globe className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+
+            {/* Title & Action Icon Buttons */}
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-slate-900">
+                <a
+                  href={officialWebsite || item.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="break-words hover:text-indigo-700 hover:underline"
+                >
+                  {item.title}
+                </a>
+              </h3>
+
+              <div className="flex shrink-0 items-center gap-1 pt-0.5">
+                <button
+                  type="button"
+                  disabled={isGenerating}
+                  onClick={() => void handleGenerate(item)}
+                  title="生成活動帖文"
+                  aria-label="生成活動帖文"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                >
+                  {isGenerating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => void handleDeleteEvent(item)}
+                  title="刪除活動"
+                  aria-label="刪除活動"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                >
+                  {isDeleting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Expandable Touch Detail Box */}
+        {isExpanded && item.summary && (
+          <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 whitespace-pre-line break-words">
+            {item.summary}
+          </div>
+        )}
+      </article>
+    );
   }
 
   return (
@@ -988,178 +1186,70 @@ export const EventsTab = memo(function EventsTab({
                 )}
               </div>
             ) : (
-              <div className="divide-y divide-slate-100">
-                {pagedEvents.map((item) => {
-                  const isGenerating = generatingId === item.id;
-                  const isDeleting = Boolean(deletingIds[item.id]);
-                  const srcStyle = getSourceStyle(item.source_id);
-                  const orangeDateLabel = formatOrangeDateLabel(item);
-                  const isExpanded = Boolean(expandedSummaryIds[item.id]);
-                  const isHighlighted = highlightedEventId === item.id;
-                  const isOngoingMultiDay =
-                    Boolean(item.event_start_date && item.event_end_date) &&
-                    item.event_start_date !== item.event_end_date &&
-                    (item.event_start_date ?? "") <= todayDate &&
-                    (item.event_end_date ?? "") >= todayDate;
-
-                  let officialWebsite: string | null = null;
-                  try {
-                    const meta = JSON.parse(item.metadata_json || "{}") as {
-                      officialWebsite?: string;
-                    };
-                    if (
-                      typeof meta.officialWebsite === "string" &&
-                      /^https?:\/\//i.test(meta.officialWebsite)
-                    ) {
-                      officialWebsite = meta.officialWebsite.trim();
-                    }
-                  } catch {
-                    // Ignore malformed metadata
-                  }
-
-                  return (
-                    <article
-                      key={item.id}
-                      className={`px-3 py-2.5 space-y-1.5 ${
-                        isHighlighted ? "bg-indigo-50/50" : "hover:bg-slate-50/70"
-                      }`}
+              <div>
+                {/* Collapsible Section: 進行中活動 */}
+                {ongoingEvents.length > 0 && (
+                  <div className="border-b border-emerald-200/80 bg-white">
+                    <button
+                      type="button"
+                      onClick={() => setShowOngoing((prev) => !prev)}
+                      aria-expanded={showOngoing}
+                      className="flex w-full items-center justify-between gap-2 bg-emerald-50/70 px-3.5 py-2.5 text-left hover:bg-emerald-50"
                     >
-                      <div className="flex items-start gap-2.5">
-                        {item.image_url && (
-                          <div className="h-12 w-16 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100">
-                            <img
-                              src={item.image_url}
-                              alt=""
-                              loading="lazy"
-                              decoding="async"
-                              className="h-full w-full object-cover"
-                              onError={(e) => {
-                                (e.currentTarget.parentElement as HTMLElement).style.display =
-                                  "none";
-                              }}
-                            />
-                          </div>
-                        )}
-
-                        <div className="min-w-0 flex-1 space-y-1">
-                          {/* Badges Row: Source + Ongoing + Single Orange Date Badge (no calendar emoji) + Touch Info Button + Official Site */}
-                          <div className="flex flex-wrap items-center gap-1 text-[11px]">
-                            <span
-                              className={`max-w-full truncate rounded border px-1.5 py-0.5 font-medium leading-none ${srcStyle.badge}`}
-                            >
-                              {item.source_name ?? "活動來源"}
-                            </span>
-                            {isOngoingMultiDay && (
-                              <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700">
-                                進行中
-                              </span>
-                            )}
-                            {orangeDateLabel && (
-                              <span className="max-w-full truncate rounded bg-orange-50 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-orange-700">
-                                {orangeDateLabel}
-                              </span>
-                            )}
-                            {item.summary && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedSummaryIds((prev) => ({
-                                    ...prev,
-                                    [item.id]: !prev[item.id],
-                                  }))
-                                }
-                                title={isExpanded ? "隱藏詳情說明" : "查看活動詳情說明"}
-                                aria-label={isExpanded ? "隱藏詳情說明" : "查看活動詳情說明"}
-                                aria-expanded={isExpanded}
-                                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
-                                  isExpanded
-                                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
-                                    : "border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                                }`}
-                              >
-                                <Info className="h-3 w-3" />
-                              </button>
-                            )}
-                            {officialWebsite && (
-                              <a
-                                href={officialWebsite}
-                                target="_blank"
-                                rel="noreferrer"
-                                title={`開啟活動官方網站：${officialWebsite}`}
-                                aria-label="開啟活動官方網站"
-                                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                              >
-                                <Globe className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-
-                          {/* Title & Action Icon Buttons */}
-                          <div className="flex items-start justify-between gap-2">
-                            <h3 className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-slate-900">
-                              <a
-                                href={officialWebsite || item.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="break-words hover:text-indigo-700 hover:underline"
-                              >
-                                {item.title}
-                              </a>
-                            </h3>
-
-                            <div className="flex shrink-0 items-center gap-1 pt-0.5">
-                              <button
-                                type="button"
-                                disabled={isGenerating}
-                                onClick={() => void handleGenerate(item)}
-                                title="生成活動帖文"
-                                aria-label="生成活動帖文"
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
-                              >
-                                {isGenerating ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Sparkles className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-
-                              <button
-                                type="button"
-                                disabled={isDeleting}
-                                onClick={() => void handleDeleteEvent(item)}
-                                title="刪除活動"
-                                aria-label="刪除活動"
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                              >
-                                {isDeleting ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                )}
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Expandable Touch Detail Box */}
-                      {isExpanded && item.summary && (
-                        <div className="rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 whitespace-pre-line break-words">
-                          {item.summary}
-                        </div>
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
+                        <Clock className="h-3.5 w-3.5 text-emerald-600" />
+                        進行中活動
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          {ongoingEvents.length}
+                        </span>
+                      </span>
+                      {showOngoing ? (
+                        <ChevronDown className="h-4 w-4 text-emerald-600" />
+                      ) : (
+                        <ChevronRight className="h-4 w-4 text-emerald-600" />
                       )}
-                    </article>
-                  );
-                })}
+                    </button>
+                    {showOngoing && (
+                      <div className="divide-y divide-slate-100 border-t border-emerald-100">
+                        {ongoingEvents.map((item) => renderEventRow(item, true))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Main List Section Header (when ongoing drawer is present) */}
+                {ongoingEvents.length > 0 && (
+                  <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/60 px-3.5 py-1.5 text-[11px] font-semibold text-slate-600">
+                    <span>{primarySectionTitle}</span>
+                    <span className="rounded-full bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                      {primaryEvents.length}
+                    </span>
+                  </div>
+                )}
+
+                {/* Primary Event List (Today / Selected Day / Month Upcoming) */}
+                {primaryEvents.length === 0 ? (
+                  <div className="px-4 py-8 text-center text-xs text-slate-400">
+                    {listScope === "day"
+                      ? selectedDate === todayDate
+                        ? "今日暫無新開始的活動，可展開上方「進行中活動」查看"
+                        : `${formatSelectedDateHeading(selectedDate)} 暫無當日新開始的活動，可展開上方「進行中活動」查看`
+                      : "本月暫無今日及未來新開始的活動，可展開上方「進行中活動」查看"}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {pagedPrimaryEvents.map((item) => renderEventRow(item, false))}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
           {/* Right Panel Pagination Footer */}
-          {!loading && displayedEvents.length > 0 && (
+          {!loading && primaryEvents.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
               <span>
-                共 {displayedEvents.length} 項
+                共 {primaryEvents.length} 項
                 {totalPages > 1 ? ` · 第 ${currentPage}/${totalPages} 頁` : ""}
               </span>
               {totalPages > 1 && (
