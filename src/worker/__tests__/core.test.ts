@@ -1215,6 +1215,9 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(parsed.totalInFeed).toBe(4);
     expect(parsed.skippedOngoing).toBe(1);
     expect(parsed.todayFlyers).toHaveLength(1);
+    expect(parsed.upcomingFlyers).toHaveLength(1);
+    expect(parsed.upcomingFlyers[0].flippId).toBe("8299999");
+    expect(parsed.upcomingFlyers[0].merchant).toBe("Shoppers Drug Mart");
     expect(parsed.todayFlyers[0]).toEqual({
       flippId: "8285605",
       merchant: "T&T Supermarket",
@@ -1226,10 +1229,11 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       flyerUrl: "https://flipp.com/en-ca/vancouver-bc/flyer/8285605",
     });
 
-    // One-time initial backfill (includeOngoing: true) imports active ongoing flyers too, still skipping future flyers
+    // One-time initial backfill (includeOngoing: true) imports active ongoing flyers AND upcoming flyers
     const seeded = parseFlippVancouverFlyers(sampleFeed, "2026-12-18", { includeOngoing: true });
     expect(seeded.skippedOngoing).toBe(0);
     expect(seeded.todayFlyers.map((f) => f.flippId)).toEqual(["8285605", "8280001"]);
+    expect(seeded.upcomingFlyers.map((f) => f.flippId)).toEqual(["8299999"]);
 
     const detailJson = JSON.stringify({
       items: [

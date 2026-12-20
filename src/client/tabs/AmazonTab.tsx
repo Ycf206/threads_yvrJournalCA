@@ -1,5 +1,6 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   CalendarClock,
   ChevronDown,
   ChevronLeft,
@@ -21,8 +22,61 @@ import type { AmazonDeal, AmazonDealFeedKey } from "../../shared/types";
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
 
-type FeedFilterKey = "all" | AmazonDealFeedKey;
+type AmazonSortKey =
+  | "newest"
+  | "oldest"
+  | "discount_desc"
+  | "price_asc"
+  | "price_desc"
+  | "name_asc"
+  | "name_desc";
+
 const PAGE_SIZE_OPTIONS = [10, 20] as const;
+
+function parseDealPriceNum(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  if (!cleaned) return null;
+  const val = Number.parseFloat(cleaned);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+function sortAmazonDeals(items: AmazonDeal[], sortBy: AmazonSortKey): AmazonDeal[] {
+  const copy = [...items];
+  copy.sort((a, b) => {
+    const timeDesc = Date.parse(b.pub_date) - Date.parse(a.pub_date);
+    switch (sortBy) {
+      case "oldest":
+        return -timeDesc || a.title.localeCompare(b.title);
+      case "discount_desc": {
+        const da = typeof a.discount_pct === "number" && a.discount_pct > 0 ? a.discount_pct : -1;
+        const db = typeof b.discount_pct === "number" && b.discount_pct > 0 ? b.discount_pct : -1;
+        if (db !== da) return db - da;
+        return timeDesc;
+      }
+      case "price_asc": {
+        const pa = parseDealPriceNum(a.current_price) ?? Number.POSITIVE_INFINITY;
+        const pb = parseDealPriceNum(b.current_price) ?? Number.POSITIVE_INFINITY;
+        if (pa !== pb) return pa - pb;
+        return timeDesc;
+      }
+      case "price_desc": {
+        const pa = parseDealPriceNum(a.current_price) ?? -1;
+        const pb = parseDealPriceNum(b.current_price) ?? -1;
+        if (pb !== pa) return pb - pa;
+        return timeDesc;
+      }
+      case "name_asc":
+        return a.title.localeCompare(b.title, "en", { numeric: true, sensitivity: "base" });
+      case "name_desc":
+        return b.title.localeCompare(a.title, "en", { numeric: true, sensitivity: "base" });
+      case "newest":
+      default:
+        return timeDesc;
+    }
+  });
+  return copy;
+}
 
 const FEED_META: Record<
   AmazonDealFeedKey,
@@ -113,11 +167,11 @@ export const AmazonTab = memo(function AmazonTab({
   const [syncing, setSyncing] = useState(false);
 
   const [search, setSearch] = useState("");
-  const [feedFilter, setFeedFilter] = useState<FeedFilterKey>("all");
+  const [sortBy, setSortBy] = useState<AmazonSortKey>("newest");
   const [mobileDropTab, setMobileDropTab] = useState<"recent" | "daily">("recent");
   const [showPopular, setShowPopular] = useState(false);
 
-  // Per-list pagination state (default 10 items/page for crisp height & fast scroll)
+  // Unified page size & per-list page state (default 10 items/page for crisp height & fast scroll)
   const [pageSize, setPageSize] = useState<number>(10);
   const [pages, setPages] = useState<Record<AmazonDealFeedKey, number>>({
     popular: 1,
@@ -186,10 +240,19 @@ export const AmazonTab = memo(function AmazonTab({
     return () => window.clearTimeout(timer);
   }, [loadDeals, refreshSignal, search]);
 
-  // Reset pagination to page 1 when search or pageSize changes
+  // Reset pagination to page 1 when search, sort, or pageSize changes
   useEffect(() => {
     setPages({ popular: 1, recent: 1, daily: 1 });
-  }, [search, pageSize]);
+  }, [search, sortBy, pageSize]);
+
+  const sortedDealsByFeed = useMemo(
+    () => ({
+      popular: sortAmazonDeals(dealsByFeed.popular, sortBy),
+      recent: sortAmazonDeals(dealsByFeed.recent, sortBy),
+      daily: sortAmazonDeals(dealsByFeed.daily, sortBy),
+    }),
+    [dealsByFeed, sortBy]
+  );
 
   // Auto-refresh every 10 minutes while visible
   useEffect(() => {
@@ -284,7 +347,7 @@ export const AmazonTab = memo(function AmazonTab({
   }
 
   function renderDealListBody(feedKey: AmazonDealFeedKey) {
-    const allItems = dealsByFeed[feedKey];
+    const allItems = sortedDealsByFeed[feedKey];
     const total = allItems.length;
     const totalPages = Math.max(1, Math.ceil(total / pageSize));
     const currentPage = Math.min(pages[feedKey], totalPages);
@@ -355,7 +418,7 @@ export const AmazonTab = memo(function AmazonTab({
                     href={targetLink}
                     target="_blank"
                     rel="noreferrer"
-                    className="min-w-0 flex-1 text-[13px] font-medium leading-snug text-slate-900 hover:text-indigo-700 hover:underline line-clamp-2 break-words"
+                    className="min-w-0 flex-1 whitespace-normal break-words text-[13px] font-medium leading-snug text-slate-900 hover:text-indigo-700 hover:underline"
                   >
                     {deal.title}
                   </a>
@@ -401,23 +464,11 @@ export const AmazonTab = memo(function AmazonTab({
           })}
         </div>
 
-        {/* Per-List Pagination & Page Size Footer */}
+        {/* Per-List Pagination Footer (Page size controlled uniformly in top toolbar) */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          <div className="flex items-center gap-2">
-            <span>共 {total} 項</span>
-            <select
-              aria-label="每頁顯示數量"
-              value={pageSize}
-              onChange={(e) => setPageSize(Number(e.target.value))}
-              className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none"
-            >
-              {PAGE_SIZE_OPTIONS.map((sz) => (
-                <option key={sz} value={sz}>
-                  {sz} 項 / 頁
-                </option>
-              ))}
-            </select>
-          </div>
+          <span>
+            共 {total} 項{totalPages > 1 ? ` · 第 ${currentPage}/${totalPages} 頁` : ""}
+          </span>
 
           {totalPages > 1 && (
             <div className="flex items-center gap-1">
@@ -552,29 +603,38 @@ export const AmazonTab = memo(function AmazonTab({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Unified Page Size Selector (placed where RSS filter dropdown used to sit) */}
           <select
-            aria-label="篩選 Amazon RSS 來源"
-            value={feedFilter}
-            onChange={(e) => {
-              const next = e.target.value as FeedFilterKey;
-              setFeedFilter(next);
-              if (next === "recent" || next === "daily") {
-                setMobileDropTab(next);
-              }
-            }}
-            className="min-w-0 flex-1 lg:flex-none rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            aria-label="每頁顯示數量"
+            value={pageSize}
+            onChange={(e) => setPageSize(Number(e.target.value))}
+            className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
           >
-            <option value="all">全部清單</option>
-            <option value="recent">即時降價 ({dealsByFeed.recent.length})</option>
-            <option value="daily">每日降價 ({dealsByFeed.daily.length})</option>
-            <option value="popular">熱門商品 ({dealsByFeed.popular.length})</option>
+            {PAGE_SIZE_OPTIONS.map((sz) => (
+              <option key={sz} value={sz}>
+                {sz} 項 / 頁
+              </option>
+            ))}
           </select>
 
-          {lastSyncedAt && (
-            <span className="hidden xl:inline shrink-0 font-mono text-[11px] text-slate-400">
-              {formatVancouverTime(lastSyncedAt)}
-            </span>
-          )}
+          {/* Sort Selector */}
+          <div className="flex min-w-0 flex-1 lg:flex-none items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <select
+              aria-label="Amazon 優惠排序方式"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as AmazonSortKey)}
+              className="min-w-0 flex-1 lg:flex-none bg-transparent text-xs text-slate-700 focus:outline-none"
+            >
+              <option value="newest">時間：由新至舊</option>
+              <option value="oldest">時間：由舊至新</option>
+              <option value="discount_desc">優惠比率：高至低</option>
+              <option value="price_asc">價格：低至高</option>
+              <option value="price_desc">價格：高至低</option>
+              <option value="name_asc">名稱：A → Z</option>
+              <option value="name_desc">名稱：Z → A</option>
+            </select>
+          </div>
 
           <button
             type="button"
@@ -613,71 +673,64 @@ export const AmazonTab = memo(function AmazonTab({
         </div>
       </div>
 
-      {/* Default All View: Top Collapsible Popular + Bottom Left/Right Recent & Daily Drops */}
-      {feedFilter === "all" ? (
-        <>
-          {/* Top Collapsible Section: 熱門商品 (collapsed by default) */}
-          <section className="overflow-hidden rounded-2xl border border-amber-200/80 bg-white shadow-xs">
+      {/* Top Collapsible Section: 熱門商品 (collapsed by default) */}
+      <section className="overflow-hidden rounded-2xl border border-amber-200/80 bg-white shadow-xs">
+        <button
+          type="button"
+          onClick={() => setShowPopular((prev) => !prev)}
+          title={FEED_META.popular.cadenceHint}
+          className="flex w-full items-center justify-between gap-2 bg-amber-50/70 px-3.5 py-2.5 text-left hover:bg-amber-50"
+        >
+          <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-amber-950">
+            <Flame className="h-4 w-4 text-amber-600 shrink-0" />
+            <span>熱門商品</span>
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
+              {dealsByFeed.popular.length}
+            </span>
+          </span>
+          {showPopular ? (
+            <ChevronDown className="h-4 w-4 text-amber-600" />
+          ) : (
+            <ChevronRight className="h-4 w-4 text-amber-600" />
+          )}
+        </button>
+
+        {showPopular && (
+          <div className="border-t border-amber-100">{renderDealListBody("popular")}</div>
+        )}
+      </section>
+
+      {/* Mobile 2-Tab Switcher for Recent Drops vs Daily Drops */}
+      <div className="grid grid-cols-2 gap-1 rounded-2xl border border-slate-200 bg-white p-1 shadow-xs lg:hidden">
+        {(["recent", "daily"] as const).map((key) => {
+          const active = mobileDropTab === key;
+          return (
             <button
+              key={key}
               type="button"
-              onClick={() => setShowPopular((prev) => !prev)}
-              title={FEED_META.popular.cadenceHint}
-              className="flex w-full items-center justify-between gap-2 bg-amber-50/70 px-3.5 py-2.5 text-left hover:bg-amber-50"
+              onClick={() => setMobileDropTab(key)}
+              className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold ${
+                active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+              }`}
             >
-              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-amber-950">
-                <Flame className="h-4 w-4 text-amber-600 shrink-0" />
-                <span>熱門商品</span>
-                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
-                  {dealsByFeed.popular.length}
-                </span>
+              <span>{FEED_META[key].label}</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                  active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {dealsByFeed[key].length}
               </span>
-              {showPopular ? (
-                <ChevronDown className="h-4 w-4 text-amber-600" />
-              ) : (
-                <ChevronRight className="h-4 w-4 text-amber-600" />
-              )}
             </button>
+          );
+        })}
+      </div>
 
-            {showPopular && (
-              <div className="border-t border-amber-100">{renderDealListBody("popular")}</div>
-            )}
-          </section>
-
-          {/* Mobile 2-Tab Switcher for Recent Drops vs Daily Drops */}
-          <div className="grid grid-cols-2 gap-1 rounded-2xl border border-slate-200 bg-white p-1 shadow-xs lg:hidden">
-            {(["recent", "daily"] as const).map((key) => {
-              const active = mobileDropTab === key;
-              return (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setMobileDropTab(key)}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold ${
-                    active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
-                  }`}
-                >
-                  <span>{FEED_META[key].label}</span>
-                  <span
-                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
-                      active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    {dealsByFeed[key].length}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Bottom 2-Column Split (Left: 即時降價, Right: 每日降價) */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
-            {renderFeedColumn("recent", mobileDropTab === "recent" ? "flex" : "hidden lg:flex")}
-            {renderFeedColumn("daily", mobileDropTab === "daily" ? "flex" : "hidden lg:flex")}
-          </div>
-        </>
-      ) : (
-        <div className="grid grid-cols-1">{renderFeedColumn(feedFilter)}</div>
-      )}
+      {/* Bottom 2-Column Split (Left: 即時降價, Right: 每日降價) */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
+        {renderFeedColumn("recent", mobileDropTab === "recent" ? "flex" : "hidden lg:flex")}
+        {renderFeedColumn("daily", mobileDropTab === "daily" ? "flex" : "hidden lg:flex")}
+      </div>
 
       {/* Dedicated Amazon Style Reference Settings Modal */}
       {styleModalOpen && (

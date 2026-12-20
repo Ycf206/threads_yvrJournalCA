@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowUpDown,
+  CalendarClock,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -15,6 +17,14 @@ import { api } from "../api";
 import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
+
+type FlyerSortKey =
+  | "merchant_asc"
+  | "merchant_desc"
+  | "end_asc"
+  | "end_desc"
+  | "start_desc"
+  | "start_asc";
 
 function formatShortPeriod(validFrom: string, validTo: string): string {
   const fmt = (d: string) => {
@@ -48,7 +58,7 @@ interface FlyerTabProps {
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-export function FlyerTab({
+export const FlyerTab = memo(function FlyerTab({
   refreshSignal,
   removedFlyerNotice,
   onOpenFlyerEditor,
@@ -56,17 +66,20 @@ export function FlyerTab({
 }: FlyerTabProps) {
   const [flyers, setFlyers] = useState<FlippFlyer[]>([]);
   const [ongoingFlyers, setOngoingFlyers] = useState<FlippFlyer[]>([]);
+  const [upcomingFlyers, setUpcomingFlyers] = useState<FlippFlyer[]>([]);
   const [total, setTotal] = useState(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [todayDate, setTodayDate] = useState("");
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
 
-  // Collapsible Ongoing Flyers section — hidden by default (matches FeedTab 進行中)
+  // Collapsible Ongoing (top) & Upcoming (below Ongoing) sections — hidden by default
   const [showOngoing, setShowOngoing] = useState(false);
+  const [showUpcoming, setShowUpcoming] = useState(false);
 
-  // Filters & Pagination
+  // Filters, Sort & Pagination
   const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState<FlyerSortKey>("merchant_asc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -92,6 +105,7 @@ export function FlyerTab({
       try {
         const res = await api.getFlyers({
           search: search.trim() || undefined,
+          sort: sortBy,
           limit: pageSize,
           offset: (page - 1) * pageSize,
         });
@@ -105,6 +119,7 @@ export function FlyerTab({
           clampingPage = true;
           setTotal(res.total);
           setOngoingFlyers(filterHidden(res.ongoingFlyers ?? []));
+          setUpcomingFlyers(filterHidden(res.upcomingFlyers ?? []));
           setLastSyncedAt(res.lastSyncedAt);
           setTodayDate(res.todayDate);
           setPage(maxValidPage);
@@ -113,6 +128,7 @@ export function FlyerTab({
 
         setFlyers(filterHidden(res.flyers));
         setOngoingFlyers(filterHidden(res.ongoingFlyers ?? []));
+        setUpcomingFlyers(filterHidden(res.upcomingFlyers ?? []));
         setTotal(res.total);
         setLastSyncedAt(res.lastSyncedAt);
         setTodayDate(res.todayDate);
@@ -127,10 +143,10 @@ export function FlyerTab({
         }
       }
     },
-    [search, page, pageSize, notify]
+    [search, sortBy, page, pageSize, notify]
   );
 
-  // Immediately remove published flyer at 0 ms from both Today & Ongoing lists
+  // Immediately remove published flyer at 0 ms from Today, Ongoing & Upcoming lists
   useEffect(() => {
     if (!removedFlyerNotice || removedFlyerNotice.seq === prevRemovedSeqRef.current) return;
     prevRemovedSeqRef.current = removedFlyerNotice.seq;
@@ -145,6 +161,7 @@ export function FlyerTab({
     const removedTodayCount = flyersRef.current.filter((f) => idSet.has(f.id)).length;
     setFlyers((prev) => prev.filter((f) => !idSet.has(f.id)));
     setOngoingFlyers((prev) => prev.filter((f) => !idSet.has(f.id)));
+    setUpcomingFlyers((prev) => prev.filter((f) => !idSet.has(f.id)));
     if (removedTodayCount > 0) {
       const nextTotal = Math.max(0, totalRef.current - removedTodayCount);
       const nextTotalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
@@ -171,11 +188,12 @@ export function FlyerTab({
     setSyncing(true);
     try {
       const res = await api.syncFlyers();
+      const upcomingCount = res.matchedUpcoming ?? 0;
       notify(
         "success",
         res.insertedCount > 0
-          ? `已同步今日（${res.todayDate}）更新傳單：新增 ${res.insertedCount} 家（略過持續優惠 ${res.skippedOngoing} 家）`
-          : `今日（${res.todayDate}）無新增傳單（當日更新 ${res.matchedToday} 家皆已同步，略過持續優惠 ${res.skippedOngoing} 家）`
+          ? `已同步（${res.todayDate}）：新增 ${res.insertedCount} 家（今日更新 ${res.matchedToday}、即將開始 ${upcomingCount}、略過持續優惠 ${res.skippedOngoing}）`
+          : `同步完成（${res.todayDate}）：無新增傳單（今日更新 ${res.matchedToday}、即將開始 ${upcomingCount}、略過持續優惠 ${res.skippedOngoing}）`
       );
       setPage(1);
       await loadFlyers();
@@ -196,6 +214,7 @@ export function FlyerTab({
       const remainingTodayCount = flyersRef.current.length - (wasInTodayList ? 1 : 0);
       setFlyers((prev) => prev.filter((f) => f.id !== flyer.id));
       setOngoingFlyers((prev) => prev.filter((f) => f.id !== flyer.id));
+      setUpcomingFlyers((prev) => prev.filter((f) => f.id !== flyer.id));
       if (wasInTodayList) {
         const nextTotal = Math.max(0, totalRef.current - 1);
         const nextTotalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
@@ -223,11 +242,12 @@ export function FlyerTab({
   function renderFlyerRow(flyer: FlippFlyer) {
     const isDeleting = Boolean(deletingIds[flyer.id]);
     const isTodayUpdated = Boolean(todayDate && flyer.valid_from === todayDate);
+    const isUpcoming = Boolean(todayDate && flyer.valid_from > todayDate);
 
     return (
       <article
         key={flyer.id}
-        className="flex items-start gap-3 px-3 py-2.5 transition hover:bg-slate-50/70"
+        className="flex items-start gap-3 px-3 py-2.5 hover:bg-slate-50/70"
       >
         {flyer.thumbnail_url && (
           <a
@@ -264,6 +284,11 @@ export function FlyerTab({
             {isTodayUpdated && (
               <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-medium leading-none text-emerald-700">
                 今日更新
+              </span>
+            )}
+            {isUpcoming && (
+              <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700">
+                即將開始
               </span>
             )}
             <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium leading-none text-amber-800">
@@ -328,41 +353,76 @@ export function FlyerTab({
 
   return (
     <div className="space-y-4">
-      {/* Filter & Sync Toolbar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs flex items-center gap-2">
-        <div className="relative min-w-0 flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setPage(1);
-            }}
-            placeholder="搜尋商店或傳單名稱（例如 T&T、Walmart、Best Buy）..."
-            className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
-          />
+      {/* Filter, Sort & Sync Toolbar */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 sm:space-y-0 sm:flex sm:items-center sm:gap-2">
+        <div className="flex items-center gap-2 sm:flex-1">
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder="搜尋商店或傳單名稱（例如 T&T、Walmart、Best Buy）..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+            />
+          </div>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncNow()}
+            title={syncTooltip}
+            aria-label="同步今日更新與即將開始傳單"
+            className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
         </div>
 
-        <button
-          type="button"
-          disabled={syncing}
-          onClick={() => void handleSyncNow()}
-          title={syncTooltip}
-          aria-label="同步今日更新傳單"
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-        </button>
+        <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 sm:flex-none items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
+            <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+            <select
+              aria-label="傳單排序方式"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as FlyerSortKey);
+                setPage(1);
+              }}
+              className="min-w-0 flex-1 sm:flex-none bg-transparent text-xs text-slate-700 focus:outline-none"
+            >
+              <option value="merchant_asc">商店：A → Z</option>
+              <option value="merchant_desc">商店：Z → A</option>
+              <option value="end_asc">結束日：最快到期</option>
+              <option value="end_desc">結束日：最晚到期</option>
+              <option value="start_desc">開始日：最新優先</option>
+              <option value="start_asc">開始日：最早優先</option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void handleSyncNow()}
+            title={syncTooltip}
+            aria-label="同步今日更新與即將開始傳單"
+            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+        </div>
       </div>
 
-      {/* Collapsible Section: 進行中 (Previous-day ongoing flyers still within valid_to, unpublished & undeleted; hidden by default) */}
+      {/* 1. Collapsible Section: 進行中 */}
       {!loading && (
         <div className="overflow-hidden rounded-2xl border border-emerald-200/80 bg-white shadow-xs">
           <button
             type="button"
             onClick={() => setShowOngoing((prev) => !prev)}
-            className="flex w-full items-center justify-between gap-2 bg-emerald-50/60 px-4 py-2.5 text-left transition hover:bg-emerald-50"
+            className="flex w-full items-center justify-between gap-2 bg-emerald-50/60 px-4 py-2.5 text-left hover:bg-emerald-50"
           >
             <span className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-950">
               <Clock className="h-4 w-4 text-emerald-600" />
@@ -385,6 +445,41 @@ export function FlyerTab({
                 </div>
               ) : (
                 ongoingFlyers.map((flyer) => renderFlyerRow(flyer))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 2. Collapsible Section: 即將開始 (Directly below 進行中; hidden by default) */}
+      {!loading && (
+        <div className="overflow-hidden rounded-2xl border border-indigo-200/80 bg-white shadow-xs">
+          <button
+            type="button"
+            onClick={() => setShowUpcoming((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 bg-indigo-50/60 px-4 py-2.5 text-left hover:bg-indigo-50"
+          >
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-indigo-950">
+              <CalendarClock className="h-4 w-4 text-indigo-600" />
+              即將開始
+              <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                {upcomingFlyers.length}
+              </span>
+            </span>
+            {showUpcoming ? (
+              <ChevronDown className="h-4 w-4 text-indigo-500" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-indigo-500" />
+            )}
+          </button>
+          {showUpcoming && (
+            <div className="divide-y divide-slate-100 border-t border-indigo-100">
+              {upcomingFlyers.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  目前沒有即將開始的傳單
+                </div>
+              ) : (
+                upcomingFlyers.map((flyer) => renderFlyerRow(flyer))
               )}
             </div>
           )}
@@ -481,4 +576,4 @@ export function FlyerTab({
       )}
     </div>
   );
-}
+});

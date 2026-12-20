@@ -89,6 +89,7 @@ export interface AmazonDealsResponse {
 export interface FlyersResponse {
   flyers: FlippFlyer[];
   ongoingFlyers: FlippFlyer[];
+  upcomingFlyers: FlippFlyer[];
   total: number;
   lastSyncedAt: string | null;
   todayDate: string;
@@ -363,11 +364,13 @@ export const api = {
   // Flipp Vancouver Flyers (Flyer Tab)
   getFlyers: (params: {
     search?: string;
+    sort?: string;
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params.search) qs.set("search", params.search);
+    if (params.sort) qs.set("sort", params.sort);
     if (params.limit) qs.set("limit", String(params.limit));
     if (params.offset !== undefined) qs.set("offset", String(params.offset));
     return request<FlyersResponse>(`/api/flyers?${qs.toString()}`);
@@ -378,6 +381,7 @@ export const api = {
       todayDate: string;
       totalInFeed: number;
       matchedToday: number;
+      matchedUpcoming?: number;
       insertedCount: number;
       skippedExisting: number;
       skippedOngoing: number;

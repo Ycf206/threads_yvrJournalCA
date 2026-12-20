@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   CalendarCheck,
   CalendarDays,
   CalendarRange,
@@ -26,6 +27,21 @@ import { formatVancouverTime } from "../utils";
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const MAX_VISIBLE_BAR_LANES = 4;
+const EVENT_PAGE_SIZE_OPTIONS = [10, 20] as const;
+
+type EventSortKey = "date_asc" | "date_desc" | "end_asc" | "name_asc" | "name_desc" | "source";
+
+function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
+  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages: Array<number | "..."> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("...");
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (end < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}
 
 interface SourceBadgeStyle {
   bar: string;
@@ -323,6 +339,9 @@ export const EventsTab = memo(function EventsTab({
   const [currentMonth, setCurrentMonth] = useState(() => initialToday.slice(0, 7));
   const [selectedDate, setSelectedDate] = useState(initialToday);
   const [listScope, setListScope] = useState<"day" | "month">("day");
+  const [sortBy, setSortBy] = useState<EventSortKey>("date_asc");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(10);
   const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
   const [expandedSummaryIds, setExpandedSummaryIds] = useState<Record<string, boolean>>({});
 
@@ -417,13 +436,17 @@ export const EventsTab = memo(function EventsTab({
 
   const selectedDayEvents = useMemo(() => {
     if (selectedDate < todayDate) return [];
-    const list = activeEvents.filter((ev) => {
+    return activeEvents.filter((ev) => {
       const start = (ev.event_start_date || "").slice(0, 10);
       const end = (ev.event_end_date || start).slice(0, 10);
       return Boolean(start && end && start <= selectedDate && selectedDate <= end);
     });
-    list.sort((a, b) => {
-      if (highlightedEventId) {
+  }, [activeEvents, selectedDate, todayDate]);
+
+  const displayedEvents = useMemo(() => {
+    const base = [...(listScope === "month" ? activeEvents : selectedDayEvents)];
+    base.sort((a, b) => {
+      if (highlightedEventId && listScope === "day") {
         if (a.id === highlightedEventId) return -1;
         if (b.id === highlightedEventId) return 1;
       }
@@ -431,15 +454,57 @@ export const EventsTab = memo(function EventsTab({
       const aEnd = (a.event_end_date || aStart).slice(0, 10);
       const bStart = (b.event_start_date || "").slice(0, 10);
       const bEnd = (b.event_end_date || bStart).slice(0, 10);
-      const aBucket = aStart === aEnd ? 0 : aStart === selectedDate ? 1 : 2;
-      const bBucket = bStart === bEnd ? 0 : bStart === selectedDate ? 1 : 2;
-      if (aBucket !== bBucket) return aBucket - bBucket;
-      return a.title.localeCompare(b.title);
-    });
-    return list;
-  }, [activeEvents, selectedDate, todayDate, highlightedEventId]);
 
-  const displayedEvents = listScope === "month" ? activeEvents : selectedDayEvents;
+      switch (sortBy) {
+        case "date_desc": {
+          const cmp = bStart.localeCompare(aStart);
+          if (cmp !== 0) return cmp;
+          return bEnd.localeCompare(aEnd) || a.title.localeCompare(b.title);
+        }
+        case "end_asc": {
+          const cmp = aEnd.localeCompare(bEnd);
+          if (cmp !== 0) return cmp;
+          return aStart.localeCompare(bStart) || a.title.localeCompare(b.title);
+        }
+        case "name_asc":
+          return a.title.localeCompare(b.title, "zh-Hant", { numeric: true, sensitivity: "base" });
+        case "name_desc":
+          return b.title.localeCompare(a.title, "zh-Hant", { numeric: true, sensitivity: "base" });
+        case "source": {
+          const srcCmp = (a.source_name ?? "").localeCompare(b.source_name ?? "");
+          if (srcCmp !== 0) return srcCmp;
+          return aStart.localeCompare(bStart) || a.title.localeCompare(b.title);
+        }
+        case "date_asc":
+        default: {
+          if (listScope === "day") {
+            const aBucket = aStart === aEnd ? 0 : aStart === selectedDate ? 1 : 2;
+            const bBucket = bStart === bEnd ? 0 : bStart === selectedDate ? 1 : 2;
+            if (aBucket !== bBucket) return aBucket - bBucket;
+          }
+          const cmp = aStart.localeCompare(bStart);
+          if (cmp !== 0) return cmp;
+          return aEnd.localeCompare(bEnd) || a.title.localeCompare(b.title);
+        }
+      }
+    });
+    return base;
+  }, [listScope, activeEvents, selectedDayEvents, sortBy, selectedDate, highlightedEventId]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [selectedDate, listScope, sortBy, pageSize, currentMonth, sourceId, search]);
+
+  const totalPages = Math.max(1, Math.ceil(displayedEvents.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pagedEvents = useMemo(
+    () => displayedEvents.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [displayedEvents, currentPage, pageSize]
+  );
+  const pageNumbers = useMemo(
+    () => getVisiblePageNumbers(currentPage, totalPages),
+    [currentPage, totalPages]
+  );
 
   function handleChangeMonth(delta: number) {
     const nextMonth = shiftMonthStr(currentMonth, delta);
@@ -812,42 +877,77 @@ export const EventsTab = memo(function EventsTab({
 
         {/* Right: Selected Day / Full Month Event List Panel */}
         <section className="min-w-0 flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs lg:col-span-5 xl:col-span-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]">
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-900">
-              <CalendarDays className="h-4 w-4 text-indigo-600 shrink-0" />
-              <span className="truncate">
-                {listScope === "day"
-                  ? `${formatSelectedDateHeading(selectedDate)} 活動`
-                  : `${formatMonthHeading(currentMonth)} 全部活動`}
-              </span>
-              <span className="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                {displayedEvents.length}
-              </span>
+          <div className="shrink-0 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-900">
+                <CalendarDays className="h-4 w-4 text-indigo-600 shrink-0" />
+                <span className="truncate">
+                  {listScope === "day"
+                    ? `${formatSelectedDateHeading(selectedDate)} 活動`
+                    : `${formatMonthHeading(currentMonth)} 全部活動`}
+                </span>
+                <span className="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                  {displayedEvents.length}
+                </span>
+              </div>
+
+              <div className="inline-flex shrink-0 rounded-xl border border-slate-200 bg-white p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setListScope("day")}
+                  className={`rounded-lg px-2 py-1 font-medium ${
+                    listScope === "day"
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  當日 ({selectedDayEvents.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setListScope("month")}
+                  className={`rounded-lg px-2 py-1 font-medium ${
+                    listScope === "month"
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  本月 ({activeEvents.length})
+                </button>
+              </div>
             </div>
 
-            <div className="inline-flex shrink-0 rounded-xl border border-slate-200 bg-white p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setListScope("day")}
-                className={`rounded-lg px-2 py-1 font-medium ${
-                  listScope === "day"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
+            {/* Sort & Page Size Controls */}
+            <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1">
+                <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <select
+                  aria-label="活動排序方式"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as EventSortKey)}
+                  className="min-w-0 flex-1 bg-transparent text-xs text-slate-700 focus:outline-none"
+                >
+                  <option value="date_asc">日期：最近優先</option>
+                  <option value="date_desc">日期：最遠優先</option>
+                  <option value="end_asc">結束日：最快結束</option>
+                  <option value="name_asc">名稱：A → Z</option>
+                  <option value="name_desc">名稱：Z → A</option>
+                  <option value="source">依資料來源</option>
+                </select>
+              </div>
+
+              <select
+                aria-label="每頁顯示活動數量"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="shrink-0 rounded-xl border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none"
               >
-                當日 ({selectedDayEvents.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setListScope("month")}
-                className={`rounded-lg px-2 py-1 font-medium ${
-                  listScope === "month"
-                    ? "bg-slate-900 text-white"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                本月 ({activeEvents.length})
-              </button>
+                {EVENT_PAGE_SIZE_OPTIONS.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} 項 / 頁
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -889,7 +989,7 @@ export const EventsTab = memo(function EventsTab({
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {displayedEvents.map((item) => {
+                {pagedEvents.map((item) => {
                   const isGenerating = generatingId === item.id;
                   const isDeleting = Boolean(deletingIds[item.id]);
                   const srcStyle = getSourceStyle(item.source_id);
@@ -1054,6 +1154,60 @@ export const EventsTab = memo(function EventsTab({
               </div>
             )}
           </div>
+
+          {/* Right Panel Pagination Footer */}
+          {!loading && displayedEvents.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
+              <span>
+                共 {displayedEvents.length} 項
+                {totalPages > 1 ? ` · 第 ${currentPage}/${totalPages} 頁` : ""}
+              </span>
+              {totalPages > 1 && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    title="上一頁"
+                    aria-label="上一頁"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  {pageNumbers.map((num, idx) =>
+                    num === "..." ? (
+                      <span key={`e-${idx}`} className="px-1 text-slate-400">
+                        …
+                      </span>
+                    ) : (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => setPage(num)}
+                        className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium ${
+                          num === currentPage
+                            ? "bg-slate-900 text-white"
+                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    title="下一頁"
+                    aria-label="下一頁"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       </div>
     </div>

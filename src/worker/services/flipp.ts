@@ -40,9 +40,10 @@ function formatFlippPriceValue(raw: unknown): string {
 
 /**
  * Parses Flipp Vancouver `/api/flipp/data` JSON.
- * - Default (normal daily sync): keeps ONLY flyers whose `valid_from` matches `targetDate` (skips ongoing unchanged flyers).
- * - When `options.includeOngoing` is true (one-time initial seed): keeps all currently active flyers
- *   (`valid_from <= targetDate && valid_to >= targetDate`), still skipping future and expired flyers.
+ * - Default (normal daily sync): keeps flyers whose `valid_from` matches `targetDate` (todayFlyers)
+ *   AND upcoming flyers whose `valid_from > targetDate` (upcomingFlyers), skipping unchanged ongoing flyers.
+ * - When `options.includeOngoing` is true (one-time initial seed): also keeps all currently active ongoing flyers
+ *   (`valid_from < targetDate && valid_to >= targetDate`) in `todayFlyers`.
  */
 export function parseFlippVancouverFlyers(
   jsonText: string,
@@ -52,12 +53,13 @@ export function parseFlippVancouverFlyers(
   totalInFeed: number;
   skippedOngoing: number;
   todayFlyers: ParsedFlippFlyer[];
+  upcomingFlyers: ParsedFlippFlyer[];
 } {
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
   } catch {
-    return { totalInFeed: 0, skippedOngoing: 0, todayFlyers: [] };
+    return { totalInFeed: 0, skippedOngoing: 0, todayFlyers: [], upcomingFlyers: [] };
   }
 
   const rawFlyers =
@@ -69,6 +71,7 @@ export function parseFlippVancouverFlyers(
   const includeOngoing = Boolean(options?.includeOngoing);
   const seenIds = new Set<string>();
   const todayFlyers: ParsedFlippFlyer[] = [];
+  const upcomingFlyers: ParsedFlippFlyer[] = [];
   let skippedOngoing = 0;
 
   for (const flyer of rawFlyers) {
@@ -80,8 +83,11 @@ export function parseFlippVancouverFlyers(
     const validTo = String(flyer.valid_to ?? "").trim().slice(0, 10) || validFrom;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(validFrom)) continue;
 
-    if (validFrom !== today) {
-      const isActiveOngoing = validFrom < today && validTo >= today;
+    const isToday = validFrom === today;
+    const isUpcoming = validFrom > today && validTo >= validFrom;
+    const isActiveOngoing = validFrom < today && validTo >= today;
+
+    if (!isToday && !isUpcoming) {
       if (!includeOngoing) {
         if (isActiveOngoing) {
           skippedOngoing++;
@@ -103,7 +109,7 @@ export function parseFlippVancouverFlyers(
       normalizeImageHttps(flyer.thumbnail_url);
     const merchantLogo = normalizeImageHttps(flyer.merchant_logo);
 
-    todayFlyers.push({
+    const parsedEntry: ParsedFlippFlyer = {
       flippId,
       merchant: merchant.slice(0, 120),
       merchantLogo,
@@ -112,13 +118,20 @@ export function parseFlippVancouverFlyers(
       validTo,
       thumbnailUrl,
       flyerUrl: `https://flipp.com/en-ca/vancouver-bc/flyer/${encodeURIComponent(flippId)}`,
-    });
+    };
+
+    if (isUpcoming) {
+      upcomingFlyers.push(parsedEntry);
+    } else {
+      todayFlyers.push(parsedEntry);
+    }
   }
 
   return {
     totalInFeed: rawFlyers.length,
     skippedOngoing,
     todayFlyers,
+    upcomingFlyers,
   };
 }
 
@@ -267,6 +280,7 @@ export interface FlippSyncResult {
   todayDate: string;
   totalInFeed: number;
   matchedToday: number;
+  matchedUpcoming: number;
   insertedCount: number;
   skippedExisting: number;
   skippedOngoing: number;
@@ -275,14 +289,15 @@ export interface FlippSyncResult {
 }
 
 export const FLIPP_ONGOING_SEEDED_KEY = "flipp_ongoing_seeded_v1";
+export const FLIPP_UPCOMING_SEEDED_KEY = "flipp_upcoming_seeded_v1";
 
 /**
  * Syncs Flipp Vancouver flyers into D1:
  * - On the very first run (`flipp_ongoing_seeded_v1 !== '1'`), performs a ONE-TIME backfill
  *   importing all currently active ongoing flyers (`valid_from <= today && valid_to >= today`)
  *   so the "進行中" collapsible list is populated immediately.
- * - On every subsequent daily sync, inserts ONLY flyers whose `valid_from` equals today's
- *   Vancouver date (skipping unchanged ongoing flyers).
+ * - Always imports both today's newly updated flyers (`valid_from = today`) AND upcoming flyers
+ *   (`valid_from > today`), skipping unchanged ongoing flyers after initial seed.
  * - Never overwrites or resurrects already stored, published, or deleted flyers.
  * - Prunes expired flyers (`valid_to < today`, retaining deleted/published tombstones for 14 days).
  */
@@ -318,16 +333,17 @@ export async function syncFlippFlyers(
   }
 
   const jsonText = await response.text();
-  const { totalInFeed, skippedOngoing, todayFlyers } = parseFlippVancouverFlyers(
+  const { totalInFeed, skippedOngoing, todayFlyers, upcomingFlyers } = parseFlippVancouverFlyers(
     jsonText,
     todayDate,
     { includeOngoing: isInitialBackfill }
   );
+  const candidateFlyers = [...todayFlyers, ...upcomingFlyers];
 
   // Check existing flipp_ids (including deleted/published tombstones) to compute accurate inserted count
   const existingIds = new Set<string>();
-  for (let i = 0; i < todayFlyers.length; i += 40) {
-    const chunk = todayFlyers.slice(i, i + 40);
+  for (let i = 0; i < candidateFlyers.length; i += 40) {
+    const chunk = candidateFlyers.slice(i, i + 40);
     const placeholders = chunk.map(() => "?").join(",");
     const { results } = await db
       .prepare(`SELECT flipp_id FROM flipp_flyers WHERE flipp_id IN (${placeholders})`)
@@ -338,7 +354,7 @@ export async function syncFlippFlyers(
     }
   }
 
-  const toInsert = todayFlyers.filter((f) => !existingIds.has(f.flippId));
+  const toInsert = candidateFlyers.filter((f) => !existingIds.has(f.flippId));
   if (toInsert.length > 0) {
     const insertStmt = db.prepare(
       `INSERT OR IGNORE INTO flipp_flyers (
@@ -392,22 +408,24 @@ export async function syncFlippFlyers(
     ["flipp_last_synced_at", nowIso],
     ["flipp_last_sync_date", todayDate],
     [FLIPP_ONGOING_SEEDED_KEY, "1"],
+    [FLIPP_UPCOMING_SEEDED_KEY, "1"],
   ]);
 
-  const skippedExisting = todayFlyers.length - toInsert.length;
+  const skippedExisting = candidateFlyers.length - toInsert.length;
   await writeLog(
     db,
     "success",
     "crawler",
     isInitialBackfill
-      ? `Flipp 溫哥華傳單首次回補完成（${todayDate}）：共收錄有效傳單 ${todayFlyers.length} 家，新增 ${toInsert.length} 家（已存在 ${skippedExisting}、清理過期 ${prunedExpired}）`
-      : `Flipp 溫哥華傳單同步完成（${todayDate}）：今日更新 ${todayFlyers.length} 家，新增 ${toInsert.length} 家（已存在 ${skippedExisting}、持續優惠略過 ${skippedOngoing}、清理過期 ${prunedExpired}）`,
+      ? `Flipp 溫哥華傳單首次回補完成（${todayDate}）：收錄有效傳單 ${todayFlyers.length} 家、即將開始 ${upcomingFlyers.length} 家，新增 ${toInsert.length} 家（已存在 ${skippedExisting}、清理過期 ${prunedExpired}）`
+      : `Flipp 溫哥華傳單同步完成（${todayDate}）：今日更新 ${todayFlyers.length} 家、即將開始 ${upcomingFlyers.length} 家，新增 ${toInsert.length} 家（已存在 ${skippedExisting}、持續優惠略過 ${skippedOngoing}、清理過期 ${prunedExpired}）`,
     {
       manual: Boolean(options?.manual),
       initialBackfill: isInitialBackfill,
       todayDate,
       totalInFeed,
       matchedToday: todayFlyers.length,
+      matchedUpcoming: upcomingFlyers.length,
       insertedCount: toInsert.length,
       skippedExisting,
       skippedOngoing,
@@ -419,6 +437,7 @@ export async function syncFlippFlyers(
     todayDate,
     totalInFeed,
     matchedToday: todayFlyers.length,
+    matchedUpcoming: upcomingFlyers.length,
     insertedCount: toInsert.length,
     skippedExisting,
     skippedOngoing,

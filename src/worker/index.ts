@@ -59,6 +59,7 @@ import { computeDedupeKeys } from "./services/dedupe";
 import {
   fetchFlippFlyerItems,
   FLIPP_ONGOING_SEEDED_KEY,
+  FLIPP_UPCOMING_SEEDED_KEY,
   mapFlippFlyerRow,
   syncFlippFlyers,
   type FlippFlyerRow,
@@ -2031,24 +2032,26 @@ app.post("/api/amazon/generate", async (c) => {
 
 app.get("/api/flyers", async (c) => {
   const search = c.req.query("search")?.trim() || "";
+  const sort = c.req.query("sort")?.trim() || "merchant_asc";
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
   const todayDate = getVancouverDateString();
 
-  // Check if today's once-daily sync & one-time ongoing backfill have completed
+  // Check if today's once-daily sync, ongoing backfill & upcoming backfill have completed
   const syncMetaRows = await c.env.DB.prepare(
-    `SELECT key, value FROM system_settings WHERE key IN ('flipp_last_sync_date', 'flipp_last_synced_at', ?)`
+    `SELECT key, value FROM system_settings WHERE key IN ('flipp_last_sync_date', 'flipp_last_synced_at', ?, ?)`
   )
-    .bind(FLIPP_ONGOING_SEEDED_KEY)
+    .bind(FLIPP_ONGOING_SEEDED_KEY, FLIPP_UPCOMING_SEEDED_KEY)
     .all<{ key: string; value: string }>();
 
   const syncMap = new Map(syncMetaRows.results.map((r) => [r.key, r.value]));
   let lastSyncDate = syncMap.get("flipp_last_sync_date") ?? null;
   let lastSyncedAt = syncMap.get("flipp_last_synced_at") ?? null;
   const ongoingSeeded = syncMap.get(FLIPP_ONGOING_SEEDED_KEY) === "1";
+  const upcomingSeeded = syncMap.get(FLIPP_UPCOMING_SEEDED_KEY) === "1";
 
-  if (lastSyncDate !== todayDate || !ongoingSeeded) {
+  if (lastSyncDate !== todayDate || !ongoingSeeded || !upcomingSeeded) {
     try {
       const synced = await syncFlippFlyers(c.env.DB, {
         manual: false,
@@ -2066,6 +2069,43 @@ app.get("/api/flyers", async (c) => {
     }
   }
 
+  let orderBySql = "merchant ASC, name ASC";
+  let ongoingOrderBySql = "valid_from DESC, merchant ASC, name ASC";
+  let upcomingOrderBySql = "valid_from ASC, merchant ASC, name ASC";
+  switch (sort) {
+    case "merchant_desc":
+      orderBySql = "merchant DESC, name DESC";
+      ongoingOrderBySql = "merchant DESC, name DESC";
+      upcomingOrderBySql = "merchant DESC, name DESC";
+      break;
+    case "end_asc":
+      orderBySql = "valid_to ASC, merchant ASC, name ASC";
+      ongoingOrderBySql = "valid_to ASC, merchant ASC, name ASC";
+      upcomingOrderBySql = "valid_to ASC, merchant ASC, name ASC";
+      break;
+    case "end_desc":
+      orderBySql = "valid_to DESC, merchant ASC, name ASC";
+      ongoingOrderBySql = "valid_to DESC, merchant ASC, name ASC";
+      upcomingOrderBySql = "valid_to DESC, merchant ASC, name ASC";
+      break;
+    case "start_desc":
+      orderBySql = "valid_from DESC, merchant ASC, name ASC";
+      ongoingOrderBySql = "valid_from DESC, merchant ASC, name ASC";
+      upcomingOrderBySql = "valid_from DESC, merchant ASC, name ASC";
+      break;
+    case "start_asc":
+      orderBySql = "valid_from ASC, merchant ASC, name ASC";
+      ongoingOrderBySql = "valid_from ASC, merchant ASC, name ASC";
+      upcomingOrderBySql = "valid_from ASC, merchant ASC, name ASC";
+      break;
+    case "merchant_asc":
+    default:
+      orderBySql = "merchant ASC, name ASC";
+      ongoingOrderBySql = "merchant ASC, name ASC";
+      upcomingOrderBySql = "merchant ASC, name ASC";
+      break;
+  }
+
   const commonWhere: string[] = ["is_deleted = 0", "status != 'published'", "valid_to >= ?"];
   const commonParams: unknown[] = [todayDate];
 
@@ -2080,25 +2120,33 @@ app.get("/api/flyers", async (c) => {
                 valid_from, valid_to, thumbnail_url, flyer_url, items_summary,
                 status, is_deleted, fetched_at, updated_at`;
 
-  const [todayCountBatch, todayListBatch, ongoingListBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS total FROM flipp_flyers WHERE ${commonSql} AND valid_from = ?`
-    ).bind(...commonParams, todayDate),
-    c.env.DB.prepare(
-      `SELECT ${cols}
-       FROM flipp_flyers
-       WHERE ${commonSql} AND valid_from = ?
-       ORDER BY merchant ASC, name ASC
-       LIMIT ? OFFSET ?`
-    ).bind(...commonParams, todayDate, limit, offset),
-    c.env.DB.prepare(
-      `SELECT ${cols}
-       FROM flipp_flyers
-       WHERE ${commonSql} AND valid_from < ?
-       ORDER BY valid_from DESC, merchant ASC, name ASC
-       LIMIT 200`
-    ).bind(...commonParams, todayDate),
-  ]);
+  const [todayCountBatch, todayListBatch, ongoingListBatch, upcomingListBatch] =
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS total FROM flipp_flyers WHERE ${commonSql} AND valid_from = ?`
+      ).bind(...commonParams, todayDate),
+      c.env.DB.prepare(
+        `SELECT ${cols}
+         FROM flipp_flyers
+         WHERE ${commonSql} AND valid_from = ?
+         ORDER BY ${orderBySql}
+         LIMIT ? OFFSET ?`
+      ).bind(...commonParams, todayDate, limit, offset),
+      c.env.DB.prepare(
+        `SELECT ${cols}
+         FROM flipp_flyers
+         WHERE ${commonSql} AND valid_from < ?
+         ORDER BY ${ongoingOrderBySql}
+         LIMIT 200`
+      ).bind(...commonParams, todayDate),
+      c.env.DB.prepare(
+        `SELECT ${cols}
+         FROM flipp_flyers
+         WHERE ${commonSql} AND valid_from > ?
+         ORDER BY ${upcomingOrderBySql}
+         LIMIT 200`
+      ).bind(...commonParams, todayDate),
+    ]);
 
   const total = Number(
     (todayCountBatch.results[0] as { total?: number } | undefined)?.total ?? 0
@@ -2107,10 +2155,14 @@ app.get("/api/flyers", async (c) => {
   const ongoingFlyers = ((ongoingListBatch.results as unknown as FlippFlyerRow[]) ?? []).map(
     mapFlippFlyerRow
   );
+  const upcomingFlyers = ((upcomingListBatch.results as unknown as FlippFlyerRow[]) ?? []).map(
+    mapFlippFlyerRow
+  );
 
   return c.json({
     flyers,
     ongoingFlyers,
+    upcomingFlyers,
     total,
     lastSyncedAt,
     todayDate,
