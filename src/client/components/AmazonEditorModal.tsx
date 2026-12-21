@@ -87,6 +87,7 @@ export function AmazonEditorModal({
   const [uploadingCount, setUploadingCount] = useState(0);
   const [enrichingDeal, setEnrichingDeal] = useState(false);
   const [enrichState, setEnrichState] = useState<"idle" | "loaded" | "fallback">("idle");
+  const [enrichFallbackReason, setEnrichFallbackReason] = useState<string | null>(null);
   const [liveDealPrices, setLiveDealPrices] = useState<{
     currentPrice: string | null;
     originalPrice: string | null;
@@ -123,6 +124,7 @@ export function AmazonEditorModal({
     let cancelled = false;
     setEnrichingDeal(true);
     setEnrichState("idle");
+    setEnrichFallbackReason(null);
 
     void (async () => {
       try {
@@ -147,10 +149,20 @@ export function AmazonEditorModal({
           }
           setEnrichState("loaded");
         } else {
+          if (res.reason === "bot_check") {
+            setEnrichFallbackReason("Amazon.ca 防爬蟲驗證阻擋");
+          } else if (res.httpStatus && res.httpStatus >= 400) {
+            setEnrichFallbackReason(`Amazon.ca 阻擋（HTTP ${res.httpStatus}）`);
+          } else if (res.reason === "timeout") {
+            setEnrichFallbackReason("Amazon.ca 讀取逾時");
+          } else {
+            setEnrichFallbackReason("保留原 RSS 資料");
+          }
           setEnrichState("fallback");
         }
       } catch {
         if (!cancelled) {
+          setEnrichFallbackReason("保留原 RSS 資料");
           setEnrichState("fallback");
         }
       } finally {
@@ -670,7 +682,9 @@ export function AmazonEditorModal({
                       已讀取 Amazon.ca
                     </span>
                   ) : enrichState === "fallback" ? (
-                    <span className="text-[11px] text-slate-400">保留原 RSS 資料</span>
+                    <span className="text-[11px] text-amber-600">
+                      {enrichFallbackReason || "保留原 RSS 資料"}
+                    </span>
                   ) : null}
                 </div>
                 <div className="relative flex items-center">

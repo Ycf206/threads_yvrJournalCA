@@ -2479,10 +2479,30 @@ app.post("/api/amazon/deals/:id/enrich", async (c) => {
       .catch(() => undefined);
   }
 
+  if (!enriched) {
+    await writeLog(
+      c.env.DB,
+      "warn",
+      "amazon",
+      `無法自動讀取 Amazon.ca 商品頁（${asin} · ${details.failureReason ?? "unknown"}${
+        details.httpStatus ? ` · HTTP ${details.httpStatus}` : ""
+      }）`,
+      {
+        asin,
+        dealId: deal.id,
+        httpStatus: details.httpStatus ?? null,
+        blocked: Boolean(details.blockedByBotCheck),
+        reason: details.failureReason ?? "unknown",
+      }
+    );
+  }
+
   return c.json({
     ok: true,
     enriched,
     blocked: Boolean(details.blockedByBotCheck),
+    httpStatus: details.httpStatus ?? null,
+    reason: details.failureReason ?? null,
     fullTitle,
     currentPrice: details.currentPrice || deal.current_price,
     originalPrice: details.originalPrice || deal.original_price,

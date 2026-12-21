@@ -265,10 +265,22 @@ export interface AmazonProductPageDetails {
   originalPrice: string | null;
   bullets: string[];
   blockedByBotCheck?: boolean;
+  httpStatus?: number;
+  failureReason?: string;
 }
 
-const AMAZON_BOT_CHECK_RE =
-  /validateCaptcha|Robot Check|Type the characters you see in this image|Sorry! Something went wrong|api-services-support@amazon\.com/i;
+function isAmazonBotCheckHtml(html: string): boolean {
+  // If real productTitle is already present, this is a genuine product page (not a CAPTCHA interstitial)
+  if (/<span[^>]*\bid=["']productTitle["']/i.test(html)) return false;
+  const headSlice = html.slice(0, 35_000);
+  return (
+    /<form[^>]*validateCaptcha/i.test(headSlice) ||
+    /Type the characters you see in this image/i.test(headSlice) ||
+    /Click the button below to continue shopping/i.test(headSlice) ||
+    /api-services-support@amazon\.com/i.test(headSlice) ||
+    /<title>\s*(?:Robot Check|Sorry!\s*Something went wrong!?|503\b[^<]*)\s*<\/title>/i.test(headSlice)
+  );
+}
 
 function normalizeAmazonPrice(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -375,9 +387,14 @@ export function extractAmazonProductFromHtml(
     bullets: [],
   };
 
-  if (!html || html.length < 200) return empty;
-  if (AMAZON_BOT_CHECK_RE.test(html.slice(0, 25_000))) {
-    return { ...empty, blockedByBotCheck: true };
+  if (!html) {
+    return { ...empty, failureReason: "empty_html" };
+  }
+  if (isAmazonBotCheckHtml(html)) {
+    return { ...empty, blockedByBotCheck: true, failureReason: "bot_check" };
+  }
+  if (html.length < 200) {
+    return { ...empty, failureReason: "empty_html" };
   }
 
   // 1. Full Product Title: prefer #productTitle -> #title -> <meta name="title"> -> <title>
@@ -548,6 +565,9 @@ export function extractAmazonProductFromHtml(
     currentPrice,
     originalPrice,
     bullets,
+    ...(!fullTitle && !currentPrice && bullets.length === 0
+      ? { failureReason: "parse_empty" }
+      : {}),
   };
 }
 
@@ -627,7 +647,12 @@ export async function fetchAmazonCaProductDetails(
     } as RequestInit);
 
     if (!resp.ok) {
-      return empty;
+      return {
+        ...empty,
+        httpStatus: resp.status,
+        blockedByBotCheck: resp.status === 403 || resp.status === 429 || resp.status === 503,
+        failureReason: `http_${resp.status}`,
+      };
     }
 
     // Cap read to ~650 KB so huge Amazon pages never exceed Workers Free Tier CPU/memory limits
@@ -644,8 +669,8 @@ export async function fetchAmazonCaProductDetails(
           if (value) {
             received += value.byteLength;
             html += decoder.decode(value, { stream: true });
-            // Stop streaming early once we already have bot-check or both feature-bullets/description + price
-            if (received >= 20_000 && AMAZON_BOT_CHECK_RE.test(html.slice(0, 25_000))) {
+            // Stop streaming early if Amazon returned a small CAPTCHA / interstitial page
+            if (received >= 10_000 && isAmazonBotCheckHtml(html)) {
               break;
             }
             if (
@@ -656,7 +681,7 @@ export async function fetchAmazonCaProductDetails(
                 html.includes('id="productDescription"')) &&
               html.includes("</div>")
             ) {
-              // Read one extra ~32KB tail past the marker so the closing tags of feature-bullets are captured
+              // Read one extra ~25KB tail past the marker so the closing tags of feature-bullets are captured
               const markerPos = Math.max(
                 html.indexOf('id="feature-bullets"'),
                 html.indexOf('id="productFactsDesktopExpander"'),
@@ -669,6 +694,8 @@ export async function fetchAmazonCaProductDetails(
           }
         }
         html += decoder.decode();
+      } catch {
+        // Keep whatever HTML was already streamed before timeout/abort so <head>/<productTitle> can still parse
       } finally {
         void reader.cancel().catch(() => undefined);
       }
@@ -676,9 +703,17 @@ export async function fetchAmazonCaProductDetails(
       html = (await resp.text()).slice(0, 650_000);
     }
 
-    return extractAmazonProductFromHtml(html, normalizedAsin, url);
-  } catch {
-    return empty;
+    const parsed = extractAmazonProductFromHtml(html, normalizedAsin, url);
+    return {
+      ...parsed,
+      httpStatus: resp.status,
+    };
+  } catch (err) {
+    const isTimeout = err instanceof Error && err.name === "TimeoutError";
+    return {
+      ...empty,
+      failureReason: isTimeout ? "timeout" : "network_error",
+    };
   }
 }
 

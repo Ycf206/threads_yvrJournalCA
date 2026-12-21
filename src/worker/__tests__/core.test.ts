@@ -2068,8 +2068,39 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       "https://www.amazon.ca/dp/B09MGKK53Y"
     );
     expect(parsedCaptcha.blockedByBotCheck).toBe(true);
+    expect(parsedCaptcha.failureReason).toBe("bot_check");
     expect(parsedCaptcha.fullTitle).toBeNull();
     expect(parsedCaptcha.currentPrice).toBeNull();
     expect(parsedCaptcha.bullets).toEqual([]);
+
+    // 4. "Continue shopping" bot interstitial is also rejected cleanly, while genuine product pages with JS error strings pass
+    const continueShoppingHtml = `<!doctype html><html><head><title>Amazon.ca</title></head><body>
+      <h4>Click the button below to continue shopping</h4><button>Continue shopping</button>
+    </body></html>`;
+    const parsedInterstitial = extractAmazonProductFromHtml(
+      continueShoppingHtml,
+      "B0GCHJB6VJ",
+      "https://www.amazon.ca/dp/B0GCHJB6VJ"
+    );
+    expect(parsedInterstitial.blockedByBotCheck).toBe(true);
+    expect(parsedInterstitial.failureReason).toBe("bot_check");
+
+    const jsStringProductHtml = `<!doctype html><html><head>
+      <script>var msg = "Sorry! Something went wrong";</script>
+      <meta name="title" content="55&quot; Sideboard Cabinet with Rattan Doors : Amazon.ca: Home"/>
+    </head><body>
+      <span id="productTitle">55&quot; Sideboard Cabinet with Rattan Doors, Living Room Dining Hallway, Natural</span>
+      <input type="hidden" id="twister-plus-price-data-price" value="201.99" />
+    </body></html>`;
+    const parsedJsString = extractAmazonProductFromHtml(
+      jsStringProductHtml,
+      "B0GCHJB6VJ",
+      "https://www.amazon.ca/dp/B0GCHJB6VJ"
+    );
+    expect(parsedJsString.blockedByBotCheck).toBeUndefined();
+    expect(parsedJsString.fullTitle).toBe(
+      '55" Sideboard Cabinet with Rattan Doors, Living Room Dining Hallway, Natural'
+    );
+    expect(parsedJsString.currentPrice).toBe("$201.99");
   });
 });

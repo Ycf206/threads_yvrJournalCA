@@ -457,6 +457,8 @@ export const api = {
       ok: boolean;
       enriched: boolean;
       blocked?: boolean;
+      httpStatus?: number | null;
+      reason?: string | null;
       fullTitle: string;
       currentPrice: string | null;
       originalPrice: string | null;
