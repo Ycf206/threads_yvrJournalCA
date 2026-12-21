@@ -366,6 +366,7 @@ export interface Post {
 export interface PostComposeDraft {
   feed_item_id: string | null;
   feed_title: string | null;
+  feed_url?: string | null;
   channel_id: string | null;
   tone: PostTone;
   detail_level?: PostDetailLevel;

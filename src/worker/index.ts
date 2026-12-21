@@ -1445,7 +1445,8 @@ app.post("/api/feed/:id/generate", async (c) => {
 
     const draft: PostComposeDraft = {
       feed_item_id: item.id,
-      feed_title: item.title,
+      feed_title: vancityLookup?.title || item.title,
+      feed_url: item.url,
       channel_id: channel?.id ?? null,
       tone: generated.tone,
       detail_level: generated.detailLevel,

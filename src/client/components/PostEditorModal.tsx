@@ -702,12 +702,12 @@ export function PostEditorModal({
             {isFeedMode && draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
-                {draft.source_url && (
+                {(draft.feed_url || draft.source_url) && (
                   <a
-                    href={draft.source_url}
+                    href={draft.feed_url || draft.source_url || undefined}
                     target="_blank"
                     rel="noreferrer"
-                    title="開啟來源連結"
+                    title="開啟資料來源頁面"
                     className="shrink-0 text-indigo-600 hover:text-indigo-800"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
