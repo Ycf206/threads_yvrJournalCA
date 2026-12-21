@@ -121,39 +121,6 @@ export const POST_TONE_OPTIONS: readonly PostToneOption[] = [
   },
 ];
 
-export type PostDetailLevel = "concise" | "standard" | "detailed";
-
-export interface PostDetailOption {
-  id: PostDetailLevel;
-  label: string;
-  description: string;
-  promptRule: string;
-}
-
-export const POST_DETAIL_OPTIONS: readonly PostDetailOption[] = [
-  {
-    id: "concise",
-    label: "精簡快報",
-    description: "2–3 行直擊核心重點與最關鍵數字，少鋪陳",
-    promptRule:
-      "篇幅精簡俐落（約 2–3 行、80–180 字內），開門見山直擊核心結論與最關鍵的價格／時間／地點，刪除鋪陳與多餘形容詞。",
-  },
-  {
-    id: "standard",
-    label: "標準",
-    description: "平衡重點摘要與關鍵數據，適合大多數資訊帖文",
-    promptRule:
-      "篇幅適中，清楚交代重點並保留原文核心數據（價格、日期、地點、品牌／單位），結構清晰易讀。",
-  },
-  {
-    id: "detailed",
-    label: "詳盡數據",
-    description: "完整提取原文價格對比、日期時段、地點與方式等具體細節",
-    promptRule:
-      "請充分善用字數上限，盡可能完整保留並條理呈現原文中的所有關鍵數據與實用細節——包括具體金額、原價／平時價格對比、折扣幅度、適用日期與時段、城市／地點、航空公司／品牌名稱、訂購或參加方式與注意事項，切勿用籠統說法略過具體數字。",
-  },
-];
-
 export const GEMINI_QUICK_REFINE_CHIPS: ReadonlyArray<{ label: string; instruction: string }> = [
   {
     label: "補原文數據",
@@ -367,9 +334,9 @@ export interface PostComposeDraft {
   feed_item_id: string | null;
   feed_title: string | null;
   feed_url?: string | null;
+  is_event?: boolean;
   channel_id: string | null;
   tone: PostTone;
-  detail_level?: PostDetailLevel;
   emoji_level?: EmojiLevel;
   content: string;
   media_type: "TEXT" | "IMAGE";

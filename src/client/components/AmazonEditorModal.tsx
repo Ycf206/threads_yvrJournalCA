@@ -11,14 +11,12 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
-  Plus,
   RotateCcw,
   Send,
   ShoppingBag,
   Sparkles,
   Trash2,
   TrendingDown,
-  Upload,
   X,
 } from "lucide-react";
 import {
@@ -80,17 +78,13 @@ export function AmazonEditorModal({
   const [promoDiscount, setPromoDiscount] = useState("");
   const [useCoupon, setUseCoupon] = useState(false);
   const [couponSavings, setCouponSavings] = useState("");
-  const [customInstruction, setCustomInstruction] = useState("");
 
   const [content, setContent] = useState("");
-  const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">("TEXT");
   const [images, setImages] = useState<ComposerImageItem[]>([]);
-  const [imageUrlInput, setImageUrlInput] = useState("");
   const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
   const [uploadingCount, setUploadingCount] = useState(0);
-  const [dragActive, setDragActive] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -103,7 +97,6 @@ export function AmazonEditorModal({
   const [linkPreviewImgFailed, setLinkPreviewImgFailed] = useState(false);
   const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
   const imagesRef = useRef<ComposerImageItem[]>([]);
   const publishedRef = useRef(false);
@@ -155,8 +148,7 @@ export function AmazonEditorModal({
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
 
-  const effectiveMediaType: "TEXT" | "IMAGE" =
-    mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
+  const effectiveMediaType: "TEXT" | "IMAGE" = images.length > 0 ? "IMAGE" : "TEXT";
   const firstUrlInText = useMemo(
     () => extractFirstHttpUrl(finalPreviewText),
     [finalPreviewText]
@@ -286,7 +278,6 @@ export function AmazonEditorModal({
       }
 
       if (added.length > 0) {
-        setMediaType("IMAGE");
         setImages((prev) => [...prev, ...added].slice(0, MAX_THREADS_CAROUSEL_IMAGES));
         setImgDimensions(null);
         const totalKb = added.reduce((s, a) => s + (a.sizeKb ?? 0), 0);
@@ -298,34 +289,8 @@ export function AmazonEditorModal({
         );
       }
     } finally {
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
+      // Done
     }
-  }
-
-  function handleAddImageUrl() {
-    const trimmed = imageUrlInput.trim();
-    if (!trimmed) return;
-    if (!/^https?:\/\//i.test(trimmed)) {
-      notify("error", "請輸入有效的公開圖片網址（https://...）");
-      return;
-    }
-    if (images.length >= MAX_THREADS_CAROUSEL_IMAGES) {
-      notify("error", `單則帖文最多支援 ${MAX_THREADS_CAROUSEL_IMAGES} 張圖片`);
-      return;
-    }
-    if (images.some((img) => img.url === trimmed)) {
-      notify("info", "此圖片網址已在清單中");
-      return;
-    }
-    setMediaType("IMAGE");
-    setImages((prev) => [
-      ...prev,
-      { id: crypto.randomUUID(), url: trimmed, r2Key: null, sizeKb: null },
-    ]);
-    setImageUrlInput("");
-    setImgDimensions(null);
   }
 
   function handleRemoveImage(id: string) {
@@ -386,11 +351,8 @@ export function AmazonEditorModal({
     setPromoDiscount("");
     setUseCoupon(false);
     setCouponSavings("");
-    setCustomInstruction("");
     setContent("");
-    setMediaType("TEXT");
     setImages([]);
-    setImageUrlInput("");
     setFailedImageIds({});
     setImgDimensions(null);
     setDismissedLinkUrls({});
@@ -412,7 +374,6 @@ export function AmazonEditorModal({
         paidLink: cleanPaidLink,
         channelId: selectedChannel?.id ?? null,
         emojiLevel: "light",
-        customInstruction: customInstruction.trim() || undefined,
         dealOptions: hasDealOptions
           ? {
               usePromoCode,
@@ -444,7 +405,7 @@ export function AmazonEditorModal({
 
     setPublishing(true);
     try {
-      const finalMediaType = mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
+      const finalMediaType = images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? images.map((img) => img.url) : [];
 
       const res = await api.publishDirectPost({
@@ -780,62 +741,43 @@ export function AmazonEditorModal({
                 </div>
               </div>
 
-              {/* Generate Bar */}
-              <div className="flex items-center gap-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
-                <input
-                  type="text"
-                  value={customInstruction}
-                  onChange={(e) => setCustomInstruction(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === "Enter" &&
-                      !generating &&
-                      (productTitle.trim() || productInfo.trim())
-                    ) {
-                      e.preventDefault();
-                      void handleGenerate();
-                    }
-                  }}
-                  placeholder="額外指令（選填）"
-                  className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  disabled={generating || (!productTitle.trim() && !productInfo.trim())}
-                  onClick={() => void handleGenerate()}
-                  title={content.trim() ? "重新生成" : "生成帖文"}
-                  aria-label={content.trim() ? "重新生成" : "生成帖文"}
-                  className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
-                >
-                  {generating ? (
-                    <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                  )}
-                </button>
-              </div>
-
-              {/* Post Content */}
+              {/* Post Content + Direct Gemini Generate Icon Button */}
               <div>
-                <div className="mb-1 flex items-center justify-between">
+                <div className="mb-1 flex items-center justify-between gap-2">
                   <label className="text-xs font-medium text-slate-600">帖文正文</label>
-                  <span
-                    className={`text-xs font-mono ${
-                      isOverLimit
-                        ? "font-semibold text-rose-600"
-                        : charCount > 450
-                          ? "text-amber-600"
-                          : "text-slate-400"
-                    }`}
-                  >
-                    {charCount} / 500
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`text-xs font-mono ${
+                        isOverLimit
+                          ? "font-semibold text-rose-600"
+                          : charCount > 450
+                            ? "text-amber-600"
+                            : "text-slate-400"
+                      }`}
+                    >
+                      {charCount} / 500
+                    </span>
+                    <button
+                      type="button"
+                      disabled={generating || (!productTitle.trim() && !productInfo.trim())}
+                      onClick={() => void handleGenerate()}
+                      title={content.trim() ? "重新生成 Amazon 帖文" : "生成 Amazon 帖文"}
+                      aria-label={content.trim() ? "重新生成 Amazon 帖文" : "生成 Amazon 帖文"}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                    >
+                      {generating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
                 </div>
                 <textarea
-                  rows={5}
+                  rows={6}
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
-                  placeholder="由上方 Gemini 生成或自行輸入正文（文末會自動加入 Paid link: 網址）..."
+                  placeholder="點擊右上 ✨ 生成或自行輸入正文（文末會自動加入 Paid link: 網址）..."
                   className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
                     isOverLimit
                       ? "border-rose-400 focus:border-rose-600"
@@ -844,199 +786,74 @@ export function AmazonEditorModal({
                 />
               </div>
 
-              {/* Media Type Switch */}
-              <div>
-                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                  <ImageIcon className="h-3.5 w-3.5" /> 帖文類型
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setMediaType("TEXT")}
-                    className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
-                      mediaType === "TEXT"
-                        ? "border-slate-900 bg-slate-900 text-white"
-                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    純文字
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMediaType("IMAGE")}
-                    className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
-                      mediaType === "IMAGE"
-                        ? "border-slate-900 bg-slate-900 text-white"
-                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    附圖片{images.length > 0 ? ` (${images.length})` : ""}
-                  </button>
-                </div>
-              </div>
-
-              {/* Multi-Image Upload Panel */}
-              {mediaType === "IMAGE" && (
-                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => void handleImageFilesSelected(e.target.files)}
-                  />
-
-                  <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragActive(true);
-                    }}
-                    onDragLeave={() => setDragActive(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setDragActive(false);
-                      void handleImageFilesSelected(e.dataTransfer.files);
-                    }}
-                    className={`flex items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
-                      dragActive ? "border-indigo-500 bg-indigo-50" : "border-slate-300 bg-white"
-                    }`}
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-slate-600">
-                      {uploadingImage ? (
-                        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
-                      ) : (
-                        <Upload className="h-4 w-4 shrink-0 text-slate-500" />
-                      )}
-                      <span className="min-w-0 break-words sm:truncate">
-                        {uploadingImage
-                          ? `壓縮並上傳中（尚餘 ${uploadingCount} 張）...`
-                          : r2UploadsConfigured
-                            ? `選擇、拖放或貼上多張圖片（${images.length}/${MAX_THREADS_CAROUSEL_IMAGES}）`
-                            : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
+              {/* Compact attached-image strip (only shown if user pasted screenshots) */}
+              {images.length > 0 && (
+                <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        已附帶 {images.length} 張圖片
+                        {images.length >= 2 ? "（多圖輪播）" : ""}
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        disabled={
-                          uploadingImage ||
-                          !r2UploadsConfigured ||
-                          images.length >= MAX_THREADS_CAROUSEL_IMAGES
-                        }
-                        onClick={() => fileInputRef.current?.click()}
-                        title="新增圖片"
-                        aria-label="新增圖片"
-                        className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
+                    <button
+                      type="button"
+                      onClick={handleClearAllImages}
+                      title="清除全部圖片"
+                      aria-label="清除全部圖片"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex gap-2 overflow-x-auto pb-0.5">
+                    {images.map((img, idx) => (
+                      <div
+                        key={img.id}
+                        className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
                       >
-                        <Upload className="h-3.5 w-3.5" />
-                      </button>
-                      {images.length > 0 && (
+                        <img
+                          src={img.url}
+                          alt={`圖片 ${idx + 1}`}
+                          className="h-full w-full object-cover"
+                        />
+                        <span className="absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
+                          {idx + 1}
+                        </span>
                         <button
                           type="button"
-                          onClick={handleClearAllImages}
-                          title="清除全部圖片"
-                          aria-label="清除全部圖片"
-                          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                          onClick={() => handleRemoveImage(img.id)}
+                          title="移除此圖片"
+                          aria-label={`移除第 ${idx + 1} 張圖片`}
+                          className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          <X className="h-3 w-3" />
                         </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {images.length > 0 && (
-                    <div className="space-y-1.5">
-                      <div className="flex items-start gap-1 text-[11px] leading-snug font-medium text-emerald-700">
-                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                        <span>
-                          已加入 {images.length} 張圖片
-                          {images.length >= 2 ? "（多圖輪播）" : ""}
-                          {images.some((i) => i.r2Key) ? " · 發佈後自動清除 R2 暫存" : ""}
-                        </span>
-                      </div>
-                      <div className="flex gap-2 overflow-x-auto pb-1">
-                        {images.map((img, idx) => (
-                          <div
-                            key={img.id}
-                            className="group relative h-24 w-24 sm:h-20 sm:w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
-                          >
-                            <img
-                              src={img.url}
-                              alt={`圖片 ${idx + 1}`}
-                              className="h-full w-full object-cover"
-                            />
-                            <span className="absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                              {idx + 1}
-                            </span>
+                        {images.length > 1 && (
+                          <div className="absolute inset-x-1 bottom-1 flex items-center justify-between">
                             <button
                               type="button"
-                              onClick={() => handleRemoveImage(img.id)}
-                              title="移除此圖片"
-                              aria-label={`移除第 ${idx + 1} 張圖片`}
-                              className="absolute right-1 top-1 inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveImage(idx, -1)}
+                              title="向左移動"
+                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
                             >
-                              <X className="h-3 w-3" />
+                              <ChevronLeft className="h-3 w-3" />
                             </button>
-                            {images.length > 1 && (
-                              <div className="absolute inset-x-1 bottom-1 flex items-center justify-between">
-                                <button
-                                  type="button"
-                                  disabled={idx === 0}
-                                  onClick={() => handleMoveImage(idx, -1)}
-                                  title="向左移動"
-                                  className="inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
-                                >
-                                  <ChevronLeft className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={idx === images.length - 1}
-                                  onClick={() => handleMoveImage(idx, 1)}
-                                  title="向右移動"
-                                  className="inline-flex h-6 w-6 sm:h-5 sm:w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
-                                >
-                                  <ChevronRight className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
-                                </button>
-                              </div>
-                            )}
+                            <button
+                              type="button"
+                              disabled={idx === images.length - 1}
+                              onClick={() => handleMoveImage(idx, 1)}
+                              title="向右移動"
+                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
+                            >
+                              <ChevronRight className="h-3 w-3" />
+                            </button>
                           </div>
-                        ))}
+                        )}
                       </div>
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="mb-1 block text-[11px] font-medium text-slate-500">
-                      或加入公開圖片網址 (HTTPS)
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="url"
-                        value={imageUrlInput}
-                        onChange={(e) => setImageUrlInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            handleAddImageUrl();
-                          }
-                        }}
-                        placeholder="https://..."
-                        className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 sm:py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={
-                          !imageUrlInput.trim() || images.length >= MAX_THREADS_CAROUSEL_IMAGES
-                        }
-                        onClick={handleAddImageUrl}
-                        title="加入圖片網址"
-                        aria-label="加入圖片網址"
-                        className="inline-flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
-                      >
-                        <Plus className="h-4 w-4" />
-                      </button>
-                    </div>
+                    ))}
                   </div>
                 </div>
               )}
@@ -1060,9 +877,9 @@ export function AmazonEditorModal({
                   {effectiveMediaType === "IMAGE" && firstUrlInText && (
                     <button
                       type="button"
-                      onClick={() => setMediaType("TEXT")}
-                      title="改用連結卡片"
-                      aria-label="改用連結卡片"
+                      onClick={handleClearAllImages}
+                      title="移除圖片並改用連結卡片"
+                      aria-label="移除圖片並改用連結卡片"
                       className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
                     >
                       <Link2 className="h-3.5 w-3.5" />

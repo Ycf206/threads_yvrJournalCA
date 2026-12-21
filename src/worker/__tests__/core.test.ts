@@ -106,7 +106,6 @@ import {
 import {
   EMOJI_LEVEL_OPTIONS,
   GEMINI_QUICK_REFINE_CHIPS,
-  POST_DETAIL_OPTIONS,
   POST_TONE_OPTIONS,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
@@ -1128,9 +1127,8 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(uncheckedPrompt).not.toContain("額外優惠選項");
   });
 
-  it("restricts tones to casual/serious, supports detail levels, draft-aware refinement, and richer article extraction", () => {
+  it("restricts tones to casual/serious, supports draft-aware refinement, and richer article extraction", () => {
     expect(POST_TONE_OPTIONS.map((t) => t.id)).toEqual(["casual", "serious"]);
-    expect(POST_DETAIL_OPTIONS.map((d) => d.id)).toEqual(["concise", "standard", "detailed"]);
     expect(GEMINI_QUICK_REFINE_CHIPS.length).toBeGreaterThanOrEqual(4);
 
     // Legacy tones in D1 safely normalize to casual
@@ -1140,7 +1138,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
 
     const sysPrompt = buildGeminiSystemInstruction({
       tone: "casual",
-      detailLevel: "detailed",
       emojiLevel: "light",
       maxBodyLength: 420,
       channel: null,
@@ -1149,7 +1146,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       hasCurrentDraft: true,
     });
     expect(sysPrompt).toContain("最高優先規則");
-    expect(sysPrompt).toContain("詳盡數據");
     expect(sysPrompt).toContain("目前編輯中的上一版草稿");
 
     const userPrompt = buildThreadsUserPrompt({

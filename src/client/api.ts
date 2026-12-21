@@ -11,7 +11,6 @@ import type {
   LinkPreviewData,
   Post,
   PostComposeDraft,
-  PostDetailLevel,
   PostTone,
   QuotaEstimate,
   SystemLog,
@@ -184,7 +183,6 @@ export const api = {
     payload: {
       channelId?: string | null;
       tone?: PostTone;
-      detailLevel?: PostDetailLevel;
       emojiLevel?: EmojiLevel;
       includeSourceUrl?: boolean;
       customInstruction?: string;
@@ -211,7 +209,6 @@ export const api = {
     sourceText?: string;
     channelId?: string | null;
     tone?: PostTone;
-    detailLevel?: PostDetailLevel;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -223,7 +220,6 @@ export const api = {
       content: string;
       model: string;
       tone: PostTone;
-      detailLevel?: PostDetailLevel;
       emojiLevel: EmojiLevel;
       pastPostsUsed: number;
       cleanedReferenceImages?: number;

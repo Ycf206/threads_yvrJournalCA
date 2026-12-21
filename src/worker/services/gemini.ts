@@ -1,14 +1,12 @@
 import {
   DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
-  POST_DETAIL_OPTIONS,
   POST_TONE_OPTIONS,
   type AmazonDealOptions,
   type Channel,
   type EmojiLevel,
   type FeedItem,
   type FlippFlyerItem,
-  type PostDetailLevel,
   type PostTone,
   type ThinkingLevel,
 } from "../../shared/types";
@@ -53,7 +51,6 @@ export interface GeneratedPostResult {
   model: string;
   thinkingLevel: ThinkingLevel;
   tone: PostTone;
-  detailLevel: PostDetailLevel;
   emojiLevel: EmojiLevel;
   pastPostsUsed: number;
 }
@@ -312,7 +309,6 @@ export function buildFinalThreadsContent(params: {
 
 export function buildGeminiSystemInstruction(params: {
   tone: PostTone;
-  detailLevel?: PostDetailLevel;
   emojiLevel: EmojiLevel;
   explicitEmojiLevel?: boolean;
   maxBodyLength: number;
@@ -329,9 +325,6 @@ export function buildGeminiSystemInstruction(params: {
   const year = params.currentYear ?? getCurrentVancouverYear();
   const toneMeta =
     POST_TONE_OPTIONS.find((t) => t.id === params.tone) ?? POST_TONE_OPTIONS[0];
-  const detailMeta =
-    POST_DETAIL_OPTIONS.find((d) => d.id === (params.detailLevel ?? "standard")) ??
-    POST_DETAIL_OPTIONS[1];
   const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
 
   if (params.isEvent) {
@@ -387,7 +380,6 @@ export function buildGeminiSystemInstruction(params: {
     } else {
       lines.push(
         `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
-        `【本次內容詳盡度（${detailMeta.label}）】：${detailMeta.promptRule}`,
         `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.light}`
       );
     }
@@ -434,11 +426,11 @@ export function buildGeminiSystemInstruction(params: {
     ""
   );
 
-  // Authentic past-post style imitation (expressly subordinate to explicit detailLevel / customInstruction)
+  // Authentic past-post style imitation (expressly subordinate to explicit customInstruction)
   if (params.pastPosts.length > 0) {
     lines.push(
       "【帳號語感與排版風格參考】",
-      `以下提供本帳號過往實際發佈的 ${params.pastPosts.length} 篇 Threads 帖文。請學習這些範例的用詞口吻、空行節奏、標點習慣與自然收尾方式，讓帖文像同一位作者所寫（勿套用制式範本或硬塞無關的結尾提問）；若本次「內容詳盡度」或「本次最高優先指令」要求補充更多數據或調整格式，請優先滿足本次要求，不受範例短篇幅限制。`,
+      `以下提供本帳號過往實際發佈的 ${params.pastPosts.length} 篇 Threads 帖文。請學習這些範例的用詞口吻、空行節奏、標點習慣與自然收尾方式，讓帖文像同一位作者所寫（勿套用制式範本或硬塞無關的結尾提問）；若「本次最高優先指令」要求補充更多數據或調整格式，請優先滿足本次要求，不受範例短篇幅限制。`,
       ""
     );
     params.pastPosts.forEach((sample, idx) => {
@@ -449,7 +441,6 @@ export function buildGeminiSystemInstruction(params: {
 
   lines.push(
     `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
-    `【本次內容詳盡度（${detailMeta.label}）】：${detailMeta.promptRule}`,
     `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。凡原文日期、活動日期或優惠期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日」或「12 月 19 日至 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期屬於其他年份（如跨年至 ${year + 1} 年）時才標示年份。`,
     params.channel
       ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
@@ -686,7 +677,6 @@ export async function generateThreadsPostWithGemini(
     item: FeedItem;
     channel: Channel | null;
     tone?: PostTone;
-    detailLevel?: PostDetailLevel;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -706,10 +696,6 @@ export async function generateThreadsPostWithGemini(
   const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
   const rawTone = params.tone || settings.gemini_default_tone || "casual";
   const tone: PostTone = rawTone === "serious" ? "serious" : "casual";
-  const detailLevel: PostDetailLevel =
-    params.detailLevel === "concise" || params.detailLevel === "detailed"
-      ? params.detailLevel
-      : "standard";
   const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const linkToUse = params.item.affiliate_url || params.item.url;
@@ -735,7 +721,6 @@ export async function generateThreadsPostWithGemini(
 
   const systemInstruction = buildGeminiSystemInstruction({
     tone,
-    detailLevel,
     emojiLevel,
     explicitEmojiLevel: Boolean(params.emojiLevel),
     maxBodyLength,
@@ -845,7 +830,7 @@ export async function generateThreadsPostWithGemini(
     ? `已使用 ${model} 生成活動帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用活動專屬風格${
         hasEventStyleRef ? "範例" : ""
       }與 ${eventRulesCount} 條規則${refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""}）`
-    : `已使用 ${model} (${tone}/${detailLevel}) 生成帖文（${params.articleEnriched ? "含原文全文 · " : ""}打包參考 ${pastPosts.length} 篇過往帖文${
+    : `已使用 ${model} (${tone}) 生成帖文（${params.articleEnriched ? "含原文全文 · " : ""}打包參考 ${pastPosts.length} 篇過往帖文${
         refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
       }）`;
 
@@ -854,7 +839,6 @@ export async function generateThreadsPostWithGemini(
     isEvent: isEventPost,
     channel: params.channel?.name ?? null,
     tone,
-    detailLevel,
     articleEnriched: Boolean(params.articleEnriched),
     hasCurrentDraft: Boolean(cleanCurrentContent),
     hasCustomInstruction: Boolean(cleanCustomInstruction),
@@ -872,7 +856,6 @@ export async function generateThreadsPostWithGemini(
     model,
     thinkingLevel,
     tone,
-    detailLevel,
     emojiLevel,
     pastPostsUsed: pastPosts.length,
   };
@@ -1142,7 +1125,6 @@ export async function generateAmazonPostWithGemini(
     model,
     thinkingLevel,
     tone: "casual",
-    detailLevel: "standard",
     emojiLevel,
     pastPostsUsed: 0,
   };
@@ -1432,7 +1414,6 @@ export async function generateFlyerPostWithGemini(
     model,
     thinkingLevel,
     tone: "casual",
-    detailLevel: "standard",
     emojiLevel,
     pastPostsUsed: 0,
   };

@@ -15,7 +15,6 @@ import {
   type FrequencyMinutes,
   type Post,
   type PostComposeDraft,
-  type PostDetailLevel,
   type PostTone,
   type SourceConfig,
   type SystemLog,
@@ -1074,7 +1073,6 @@ app.post("/api/feed/:id/generate", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     channelId?: string | null;
     tone?: PostTone;
-    detailLevel?: PostDetailLevel;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -1351,7 +1349,6 @@ app.post("/api/feed/:id/generate", async (c) => {
       item: enrichedItem,
       channel,
       tone: body.tone,
-      detailLevel: body.detailLevel,
       emojiLevel: body.emojiLevel,
       includeSourceUrl,
       customInstruction: body.customInstruction,
@@ -1447,9 +1444,9 @@ app.post("/api/feed/:id/generate", async (c) => {
       feed_item_id: item.id,
       feed_title: vancityLookup?.title || item.title,
       feed_url: item.url,
+      is_event: isEventItem,
       channel_id: channel?.id ?? null,
       tone: generated.tone,
-      detail_level: generated.detailLevel,
       emoji_level: generated.emojiLevel,
       content: generated.content,
       media_type: "TEXT",
@@ -2243,7 +2240,6 @@ app.post("/api/posts/generate-manual", async (c) => {
     sourceText?: string;
     channelId?: string | null;
     tone?: PostTone;
-    detailLevel?: PostDetailLevel;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -2327,7 +2323,6 @@ app.post("/api/posts/generate-manual", async (c) => {
       item: syntheticItem,
       channel,
       tone: body.tone,
-      detailLevel: body.detailLevel,
       emojiLevel: body.emojiLevel,
       includeSourceUrl: body.includeSourceUrl ?? Boolean(rawUrl),
       customInstruction: body.customInstruction,
@@ -2345,7 +2340,6 @@ app.post("/api/posts/generate-manual", async (c) => {
       content: generated.content,
       model: generated.model,
       tone: generated.tone,
-      detailLevel: generated.detailLevel,
       emojiLevel: generated.emojiLevel,
       pastPostsUsed: generated.pastPostsUsed,
       cleanedReferenceImages,

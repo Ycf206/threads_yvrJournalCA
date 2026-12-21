@@ -9,6 +9,7 @@ import {
   Copy,
   Eraser,
   ExternalLink,
+  FileText,
   Globe,
   Image as ImageIcon,
   ImagePlus,
@@ -26,14 +27,12 @@ import {
   DEFAULT_TOPIC_TAG,
   EMOJI_LEVEL_OPTIONS,
   GEMINI_QUICK_REFINE_CHIPS,
-  POST_DETAIL_OPTIONS,
   POST_TONE_OPTIONS,
   PRESET_TOPIC_TAGS,
   type Channel,
   type EmojiLevel,
   type LinkPreviewData,
   type PostComposeDraft,
-  type PostDetailLevel,
   type PostTone,
 } from "../../shared/types";
 import { api } from "../api";
@@ -75,9 +74,6 @@ export function PostEditorModal({
   const [tone, setTone] = useState<PostTone>(
     (draft?.tone ?? defaultTone) === "serious" ? "serious" : "casual"
   );
-  const [detailLevel, setDetailLevel] = useState<PostDetailLevel>(
-    draft?.detail_level ?? "standard"
-  );
   const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
     (draft?.emoji_level ?? defaultEmoji) === "none" ? "none" : "light"
   );
@@ -109,6 +105,7 @@ export function PostEditorModal({
   const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
 
   const isFeedMode = Boolean(draft?.feed_item_id);
+  const isEventMode = Boolean(draft?.is_event);
   const uploadingImage = uploadingCount > 0;
   const uploadingRefImage = uploadingRefCount > 0;
   const MAX_GEMINI_REF_IMAGES = 4;
@@ -537,7 +534,6 @@ export function PostEditorModal({
         sourceText: trimmedManual || undefined,
         channelId: channelId || null,
         tone,
-        detailLevel,
         emojiLevel,
         includeSourceUrl: includeSourceUrl && Boolean(targetUrl),
         customInstruction: trimmedCustom || undefined,
@@ -582,7 +578,6 @@ export function PostEditorModal({
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
         tone,
-        detailLevel,
         emojiLevel,
         includeSourceUrl,
         customInstruction: effectiveInstruction || undefined,
@@ -702,82 +697,220 @@ export function PostEditorModal({
             {isFeedMode && draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
-                {(draft.feed_url || draft.source_url) && (
-                  <a
-                    href={draft.feed_url || draft.source_url || undefined}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="開啟資料來源頁面"
-                    className="shrink-0 text-indigo-600 hover:text-indigo-800"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
-                )}
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {isEventMode && (
+                    <button
+                      type="button"
+                      disabled={regenerating}
+                      onClick={() => void handleRegenerate()}
+                      title="重新生成活動帖文"
+                      aria-label="重新生成活動帖文"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {regenerating ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3 w-3" />
+                      )}
+                    </button>
+                  )}
+                  {(draft.feed_url || draft.source_url) && (
+                    <a
+                      href={draft.feed_url || draft.source_url || undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="開啟資料來源頁面"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-indigo-600 hover:bg-indigo-50 hover:text-indigo-800"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  )}
+                </div>
               </div>
             )}
 
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-2.5">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
-                <select
-                  value={channelId}
-                  onChange={(e) => setChannelId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                >
-                  <option value="">不指定分台</option>
-                  {channels.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {ch.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">語氣</label>
-                <select
-                  value={tone}
-                  onChange={(e) => setTone(e.target.value as PostTone)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                >
-                  {POST_TONE_OPTIONS.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">詳盡度</label>
-                <select
-                  value={detailLevel}
-                  onChange={(e) => setDetailLevel(e.target.value as PostDetailLevel)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                >
-                  {POST_DETAIL_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">Emoji</label>
-                <select
-                  value={emojiLevel}
-                  onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                >
-                  {EMOJI_LEVEL_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+            {isEventMode ? (
+              /* Event Composer Top Row: 分台 + Threads 主題標籤 + 帖文類型（圖示按鈕） */
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)_auto] items-end gap-2 sm:gap-2.5">
+                <div className="min-w-0">
+                  <label className="mb-1 block truncate text-xs font-medium text-slate-600">
+                    分台
+                  </label>
+                  <select
+                    value={channelId}
+                    onChange={(e) => setChannelId(e.target.value)}
+                    className="h-9 sm:h-[34px] w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 text-xs focus:border-slate-900 focus:outline-none"
+                  >
+                    <option value="">不指定分台</option>
+                    {channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-            {/* Unified single Gemini Generate / Regenerate action bar + Gemini reference images */}
-            {(() => {
+                <div className="relative min-w-0">
+                  <label className="mb-1 flex items-center gap-1 truncate text-xs font-medium text-slate-600">
+                    <Tag className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">Threads 主題標籤</span>
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      role="combobox"
+                      aria-expanded={topicMenuOpen}
+                      aria-autocomplete="list"
+                      value={topicTag}
+                      onFocus={() => setTopicMenuOpen(true)}
+                      onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
+                      onChange={(e) => setTopicTag(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setTopicMenuOpen(false);
+                      }}
+                      placeholder={DEFAULT_TOPIC_TAG}
+                      className="h-9 sm:h-[34px] w-full rounded-xl border border-slate-300 bg-white pl-2.5 pr-7 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="展開預設主題標籤"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setTopicMenuOpen((open) => !open);
+                      }}
+                      className="absolute right-1 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                  </div>
+                  {topicMenuOpen && (
+                    <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                      {PRESET_TOPIC_TAGS.map((tag) => {
+                        const active = topicTag.trim() === tag;
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setTopicTag(tag);
+                              setTopicMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                              active
+                                ? "bg-slate-100 font-semibold text-slate-900"
+                                : "text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            <span>{tag}</span>
+                            {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="shrink-0">
+                  <label className="mb-1 flex items-center gap-1 whitespace-nowrap text-xs font-medium text-slate-600">
+                    帖文類型
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setMediaType("TEXT")}
+                      title="純文字"
+                      aria-label="純文字"
+                      aria-pressed={mediaType === "TEXT"}
+                      className={`inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
+                        mediaType === "TEXT"
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      }`}
+                    >
+                      <FileText className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaType("IMAGE")}
+                      title={images.length > 0 ? `附圖片（已加入 ${images.length} 張）` : "附圖片"}
+                      aria-label="附圖片"
+                      aria-pressed={mediaType === "IMAGE"}
+                      className={`relative inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
+                        mediaType === "IMAGE"
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      }`}
+                    >
+                      <ImageIcon className="h-4 w-4" />
+                      {images.length > 0 && (
+                        <span
+                          className={`absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold ${
+                            mediaType === "IMAGE"
+                              ? "bg-indigo-500 text-white"
+                              : "bg-slate-900 text-white"
+                          }`}
+                        >
+                          {images.length}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
+                  <select
+                    value={channelId}
+                    onChange={(e) => setChannelId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  >
+                    <option value="">不指定分台</option>
+                    {channels.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">語氣</label>
+                  <select
+                    value={tone}
+                    onChange={(e) => setTone(e.target.value as PostTone)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  >
+                    {POST_TONE_OPTIONS.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Emoji</label>
+                  <select
+                    value={emojiLevel}
+                    onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                  >
+                    {EMOJI_LEVEL_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            {/* Unified single Gemini Generate / Regenerate action bar + Gemini reference images (hidden in Event mode) */}
+            {!isEventMode && (() => {
               const isManualMode = !isFeedMode;
               const canRunGemini = isFeedMode
                 ? true
@@ -1136,100 +1269,119 @@ export function PostEditorModal({
               </div>
             </div>
 
-            {/* Topic Tag & Media Type */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="relative">
-                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                  <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
-                </label>
-                <div className="relative flex items-center">
-                  <input
-                    type="text"
-                    role="combobox"
-                    aria-expanded={topicMenuOpen}
-                    aria-autocomplete="list"
-                    value={topicTag}
-                    onFocus={() => setTopicMenuOpen(true)}
-                    onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                    onChange={(e) => setTopicTag(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") setTopicMenuOpen(false);
-                    }}
-                    placeholder={DEFAULT_TOPIC_TAG}
-                    className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label="展開預設主題標籤"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setTopicMenuOpen((open) => !open);
-                    }}
-                    className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                  >
-                    <ChevronDown
-                      className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+            {/* Topic Tag & Media Type (rendered below in non-Event mode; Event mode places them beside 分台) */}
+            {!isEventMode && (
+              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
+                <div className="relative min-w-0">
+                  <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                    <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type="text"
+                      role="combobox"
+                      aria-expanded={topicMenuOpen}
+                      aria-autocomplete="list"
+                      value={topicTag}
+                      onFocus={() => setTopicMenuOpen(true)}
+                      onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
+                      onChange={(e) => setTopicTag(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setTopicMenuOpen(false);
+                      }}
+                      placeholder={DEFAULT_TOPIC_TAG}
+                      className="h-9 sm:h-[34px] w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
                     />
-                  </button>
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="展開預設主題標籤"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setTopicMenuOpen((open) => !open);
+                      }}
+                      className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                  </div>
+                  {topicMenuOpen && (
+                    <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                      {PRESET_TOPIC_TAGS.map((tag) => {
+                        const active = topicTag.trim() === tag;
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setTopicTag(tag);
+                              setTopicMenuOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
+                              active
+                                ? "bg-slate-100 font-semibold text-slate-900"
+                                : "text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            <span>{tag}</span>
+                            {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
-                {topicMenuOpen && (
-                  <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                    {PRESET_TOPIC_TAGS.map((tag) => {
-                      const active = topicTag.trim() === tag;
-                      return (
-                        <button
-                          key={tag}
-                          type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setTopicTag(tag);
-                            setTopicMenuOpen(false);
-                          }}
-                          className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
-                            active
-                              ? "bg-slate-100 font-semibold text-slate-900"
-                              : "text-slate-700 hover:bg-slate-50"
+                <div className="shrink-0">
+                  <label className="mb-1 flex items-center gap-1 whitespace-nowrap text-xs font-medium text-slate-600">
+                    帖文類型
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMediaType("TEXT")}
+                      title="純文字"
+                      aria-label="純文字"
+                      aria-pressed={mediaType === "TEXT"}
+                      className={`inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
+                        mediaType === "TEXT"
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      }`}
+                    >
+                      <FileText className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaType("IMAGE")}
+                      title={images.length > 0 ? `附圖片（已加入 ${images.length} 張）` : "附圖片"}
+                      aria-label="附圖片"
+                      aria-pressed={mediaType === "IMAGE"}
+                      className={`relative inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
+                        mediaType === "IMAGE"
+                          ? "border-slate-900 bg-slate-900 text-white"
+                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                      }`}
+                    >
+                      <ImageIcon className="h-4 w-4" />
+                      {images.length > 0 && (
+                        <span
+                          className={`absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold ${
+                            mediaType === "IMAGE"
+                              ? "bg-indigo-500 text-white"
+                              : "bg-slate-900 text-white"
                           }`}
                         >
-                          <span>{tag}</span>
-                          {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                        </button>
-                      );
-                    })}
+                          {images.length}
+                        </span>
+                      )}
+                    </button>
                   </div>
-                )}
-              </div>
-              <div>
-                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                  <ImageIcon className="h-3.5 w-3.5" /> 帖文類型
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setMediaType("TEXT")}
-                    className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
-                      mediaType === "TEXT"
-                        ? "border-slate-900 bg-slate-900 text-white"
-                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    純文字
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMediaType("IMAGE")}
-                    className={`flex-1 rounded-xl border py-2 text-xs font-medium transition ${
-                      mediaType === "IMAGE"
-                        ? "border-slate-900 bg-slate-900 text-white"
-                        : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    附圖片{images.length > 0 ? ` (${images.length})` : ""}
-                  </button>
                 </div>
               </div>
-            </div>
+            )}
 
             {mediaType === "IMAGE" && (
               <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
