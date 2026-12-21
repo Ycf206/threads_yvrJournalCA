@@ -85,6 +85,15 @@ export function AmazonEditorModal({
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
   const [uploadingCount, setUploadingCount] = useState(0);
+  const [enrichingDeal, setEnrichingDeal] = useState(false);
+  const [enrichState, setEnrichState] = useState<"idle" | "loaded" | "fallback">("idle");
+  const [liveDealPrices, setLiveDealPrices] = useState<{
+    currentPrice: string | null;
+    originalPrice: string | null;
+  }>(() => ({
+    currentPrice: deal?.current_price ?? null,
+    originalPrice: deal?.original_price ?? null,
+  }));
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
 
@@ -100,7 +109,61 @@ export function AmazonEditorModal({
   const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
   const imagesRef = useRef<ComposerImageItem[]>([]);
   const publishedRef = useRef(false);
+  const userEditedTitleRef = useRef(false);
+  const userEditedInfoRef = useRef(false);
+  const baselineRef = useRef<{ title: string; info: string }>({
+    title: deal?.title ?? "",
+    info: deal?.price_summary ?? "",
+  });
   imagesRef.current = images;
+
+  // On-demand Amazon.ca product page fetch (full title + live price + feature highlights, no images)
+  useEffect(() => {
+    if (!deal?.id) return;
+    let cancelled = false;
+    setEnrichingDeal(true);
+    setEnrichState("idle");
+
+    void (async () => {
+      try {
+        const res = await api.enrichAmazonDeal(deal.id);
+        if (cancelled) return;
+        if (res.enriched) {
+          baselineRef.current = {
+            title: res.fullTitle || deal.title,
+            info: res.productInfo || deal.price_summary,
+          };
+          if (res.fullTitle && !userEditedTitleRef.current) {
+            setProductTitle(res.fullTitle);
+          }
+          if (res.productInfo && !userEditedInfoRef.current) {
+            setProductInfo(res.productInfo);
+          }
+          if (res.currentPrice || res.originalPrice) {
+            setLiveDealPrices({
+              currentPrice: res.currentPrice ?? deal.current_price,
+              originalPrice: res.originalPrice ?? deal.original_price,
+            });
+          }
+          setEnrichState("loaded");
+        } else {
+          setEnrichState("fallback");
+        }
+      } catch {
+        if (!cancelled) {
+          setEnrichState("fallback");
+        }
+      } finally {
+        if (!cancelled) {
+          setEnrichingDeal(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [deal?.id, deal?.title, deal?.price_summary, deal?.current_price, deal?.original_price]);
 
   const selectedChannel = useMemo(() => findShoppingChannel(channels), [channels]);
 
@@ -344,8 +407,10 @@ export function AmazonEditorModal({
   function handleResetForm() {
     cleanupTempUploadKeys(images.map((img) => img.r2Key));
     setPaidLink("");
-    setProductTitle(deal?.title ?? "");
-    setProductInfo(deal?.price_summary ?? "");
+    userEditedTitleRef.current = false;
+    userEditedInfoRef.current = false;
+    setProductTitle(baselineRef.current.title);
+    setProductInfo(baselineRef.current.info);
     setUsePromoCode(false);
     setPromoCode("");
     setPromoDiscount("");
@@ -505,14 +570,14 @@ export function AmazonEditorModal({
                         {deal.deal_badge}
                       </span>
                     )}
-                    {deal.current_price && (
+                    {liveDealPrices.currentPrice && (
                       <span className="font-mono font-bold text-emerald-700">
-                        {deal.current_price}
+                        {liveDealPrices.currentPrice}
                       </span>
                     )}
-                    {deal.original_price && (
+                    {liveDealPrices.originalPrice && (
                       <span className="font-mono text-slate-400 line-through">
-                        {deal.original_price}
+                        {liveDealPrices.originalPrice}
                       </span>
                     )}
                     {deal.asin && (
@@ -592,19 +657,40 @@ export function AmazonEditorModal({
 
               {/* Product Title */}
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">產品標題</label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-700">產品完整標題</label>
+                  {enrichingDeal ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-indigo-600">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      讀取 Amazon.ca...
+                    </span>
+                  ) : enrichState === "loaded" ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600">
+                      <CheckCircle2 className="h-3 w-3" />
+                      已讀取 Amazon.ca
+                    </span>
+                  ) : enrichState === "fallback" ? (
+                    <span className="text-[11px] text-slate-400">保留原 RSS 資料</span>
+                  ) : null}
+                </div>
                 <div className="relative flex items-center">
                   <input
                     type="text"
                     value={productTitle}
-                    onChange={(e) => setProductTitle(e.target.value)}
-                    placeholder="貼上或輸入 Amazon 商品標題..."
+                    onChange={(e) => {
+                      userEditedTitleRef.current = true;
+                      setProductTitle(e.target.value);
+                    }}
+                    placeholder="貼上或輸入 Amazon 商品完整標題..."
                     className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-9 py-2.5 sm:py-2 text-base sm:text-sm text-slate-800 focus:border-slate-900 focus:outline-none"
                   />
                   {productTitle && (
                     <button
                       type="button"
-                      onClick={() => setProductTitle("")}
+                      onClick={() => {
+                        userEditedTitleRef.current = true;
+                        setProductTitle("");
+                      }}
                       title="清除產品標題"
                       aria-label="清除產品標題"
                       className="absolute right-1.5 inline-flex h-7 w-7 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -622,7 +708,10 @@ export function AmazonEditorModal({
                   {productInfo && (
                     <button
                       type="button"
-                      onClick={() => setProductInfo("")}
+                      onClick={() => {
+                        userEditedInfoRef.current = true;
+                        setProductInfo("");
+                      }}
                       title="清除產品內容"
                       aria-label="清除產品內容"
                       className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -632,9 +721,12 @@ export function AmazonEditorModal({
                   )}
                 </div>
                 <textarea
-                  rows={4}
+                  rows={5}
                   value={productInfo}
-                  onChange={(e) => setProductInfo(e.target.value)}
+                  onChange={(e) => {
+                    userEditedInfoRef.current = true;
+                    setProductInfo(e.target.value);
+                  }}
                   placeholder="貼上現價／原價折扣、特色重點或規格..."
                   className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
                 />
@@ -759,13 +851,21 @@ export function AmazonEditorModal({
                     </span>
                     <button
                       type="button"
-                      disabled={generating || (!productTitle.trim() && !productInfo.trim())}
+                      disabled={
+                        generating || enrichingDeal || (!productTitle.trim() && !productInfo.trim())
+                      }
                       onClick={() => void handleGenerate()}
-                      title={content.trim() ? "重新生成 Amazon 帖文" : "生成 Amazon 帖文"}
+                      title={
+                        enrichingDeal
+                          ? "正在讀取 Amazon.ca 完整商品資料..."
+                          : content.trim()
+                            ? "重新生成 Amazon 帖文"
+                            : "生成 Amazon 帖文"
+                      }
                       aria-label={content.trim() ? "重新生成 Amazon 帖文" : "生成 Amazon 帖文"}
                       className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
                     >
-                      {generating ? (
+                      {generating || enrichingDeal ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <Sparkles className="h-3.5 w-3.5" />

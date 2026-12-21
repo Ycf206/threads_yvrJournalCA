@@ -21,6 +21,8 @@ import {
 } from "../lib/crypto";
 import {
   AMAZON_DEAL_FEEDS,
+  buildEnrichedAmazonProductInfo,
+  extractAmazonProductFromHtml,
   extractAsinFromCamelUrl,
   isAmazonFeedDue,
   parseCamelPubDate,
@@ -1982,5 +1984,92 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       "https://vpl.bibliocommons.com/events/6a613749f4e5db3d00c394f6"
     );
     expect(parsedVancity[0].metadata.vancityApiEnriched).toBe(true);
+  });
+
+  it("extracts full title, live webpage price, and product highlights from Amazon.ca HTML without images and rejects CAPTCHA pages", () => {
+    // 1. Standard desktop buy-box (#productTitle + #corePriceDisplay_desktop_feature_div + #feature-bullets)
+    const desktopHtml = `<!doctype html><html><head>
+      <meta name="title" content="Oura Ring 5 Smart Ring - Black - Size 12 : Amazon.ca: Electronics"/>
+    </head><body>
+      <div id="titleSection"><h1 id="title"><span id="productTitle">  Oura Ring 5 Smart Ring - Black - Size 12 - Fitness &amp; Sleep Tracker  </span></h1></div>
+      <div id="corePriceDisplay_desktop_feature_div">
+        <span class="a-price aok-align-center reinventPricePriceToPayMargin priceToPay">
+          <span class="a-offscreen">$399.00</span>
+          <span aria-hidden="true"><span class="a-price-symbol">$</span><span class="a-price-whole">399<span class="a-price-decimal">.</span></span><span class="a-price-fraction">00</span></span>
+        </span>
+        <span class="basisPrice"><span class="a-price a-text-price" data-a-strike="true"><span class="a-offscreen">$529.99</span></span></span>
+      </div>
+      <div id="feature-bullets">
+        <ul class="a-unordered-list a-vertical a-spacing-mini">
+          <li id="replacementPartsFitmentBullet" class="aok-hidden"><span class="a-list-item">Make sure this fits</span></li>
+          <li><span class="a-list-item">Tracks sleep stages, readiness, heart rate, and 50+ health metrics.</span></li>
+          <li><span class="a-list-item">Up to 8 days of battery life with lightweight titanium design.</span></li>
+          <li><span class="a-list-item">Water resistant up to 100m for swimming and everyday wear.</span></li>
+        </ul>
+      </div>
+    </body></html>`;
+
+    const parsedDesktop = extractAmazonProductFromHtml(
+      desktopHtml,
+      "B0GRKB4QH8",
+      "https://www.amazon.ca/dp/B0GRKB4QH8"
+    );
+    expect(parsedDesktop.blockedByBotCheck).toBeUndefined();
+    expect(parsedDesktop.fullTitle).toBe(
+      "Oura Ring 5 Smart Ring - Black - Size 12 - Fitness & Sleep Tracker"
+    );
+    expect(parsedDesktop.currentPrice).toBe("$399.00");
+    expect(parsedDesktop.originalPrice).toBe("$529.99");
+    expect(parsedDesktop.bullets).toEqual([
+      "Tracks sleep stages, readiness, heart rate, and 50+ health metrics.",
+      "Up to 8 days of battery life with lightweight titanium design.",
+      "Water resistant up to 100m for swimming and everyday wear.",
+    ]);
+
+    const info = buildEnrichedAmazonProductInfo({
+      fallbackPriceSummary: "現價 $399.00（原價 $529.99，減 24.72% / 省 $130.99）",
+      fallbackOriginalPrice: "$529.99",
+      pageCurrentPrice: parsedDesktop.currentPrice,
+      pageOriginalPrice: parsedDesktop.originalPrice,
+      bullets: parsedDesktop.bullets,
+    });
+    expect(info).toContain("現價 $399.00（原價 $529.99，減 25% / 省 $130.99）");
+    expect(info).toContain("商品重點介紹：");
+    expect(info).toContain("- Tracks sleep stages, readiness, heart rate, and 50+ health metrics.");
+
+    // 2. Fallback to meta title + twister-plus price input + #productDescription (e.g. Blu-ray / CD)
+    const mediaHtml = `<!doctype html><html><head>
+      <meta name="title" content="Mellon Collie And The Infinite Sadness (30th Anniversary) [Deluxe Edition] [4 SHM-CD]: Amazon.ca: Music"/>
+    </head><body>
+      <input type="hidden" id="twister-plus-price-data-price" value="72.99" />
+      <div id="productDescription"><p>Deluxe 4-SHM-CD anniversary box set featuring remastered tracks and live recordings.</p></div>
+    </body></html>`;
+    const parsedMedia = extractAmazonProductFromHtml(
+      mediaHtml,
+      "B0FTW3Z2LQ",
+      "https://www.amazon.ca/dp/B0FTW3Z2LQ"
+    );
+    expect(parsedMedia.fullTitle).toBe(
+      "Mellon Collie And The Infinite Sadness (30th Anniversary) [Deluxe Edition] [4 SHM-CD]"
+    );
+    expect(parsedMedia.currentPrice).toBe("$72.99");
+    expect(parsedMedia.bullets).toEqual([
+      "Deluxe 4-SHM-CD anniversary box set featuring remastered tracks and live recordings.",
+    ]);
+
+    // 3. Bot-check / CAPTCHA page is rejected cleanly without returning garbage data
+    const captchaHtml = `<!doctype html><html><head><title>Amazon.ca</title></head><body>
+      <form action="/errors/validateCaptcha"><h4>Type the characters you see in this image:</h4></form>
+      <p>To discuss automated access to Amazon data please contact api-services-support@amazon.com.</p>
+    </body></html>`;
+    const parsedCaptcha = extractAmazonProductFromHtml(
+      captchaHtml,
+      "B09MGKK53Y",
+      "https://www.amazon.ca/dp/B09MGKK53Y"
+    );
+    expect(parsedCaptcha.blockedByBotCheck).toBe(true);
+    expect(parsedCaptcha.fullTitle).toBeNull();
+    expect(parsedCaptcha.currentPrice).toBeNull();
+    expect(parsedCaptcha.bullets).toEqual([]);
   });
 });

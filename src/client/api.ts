@@ -452,6 +452,19 @@ export const api = {
       method: "DELETE",
       keepalive: true,
     }),
+  enrichAmazonDeal: (id: string) =>
+    request<{
+      ok: boolean;
+      enriched: boolean;
+      blocked?: boolean;
+      fullTitle: string;
+      currentPrice: string | null;
+      originalPrice: string | null;
+      bullets: string[];
+      productInfo: string;
+    }>(`/api/amazon/deals/${encodeURIComponent(id)}/enrich`, {
+      method: "POST",
+    }),
   generateAmazonPost: (payload: {
     styleReference: string;
     productTitle?: string;
