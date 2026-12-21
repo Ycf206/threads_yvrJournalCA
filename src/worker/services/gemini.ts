@@ -16,8 +16,127 @@ import { getAllSettings, type SettingsMap } from "../lib/settings";
 import type { WorkerEnv } from "../types";
 import { getVancouverDateString } from "./crawler";
 
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+const LEADING_CHANNEL_PREFIX_RE = /^【[^】]{1,16}】\s*/;
+const AMAZON_PAID_LINK_TAIL_RE = /\n*\s*Paid\s+link:\s*https?:\/\/\S+\s*$/i;
+const PLAIN_TEXT_OUTPUT_FOOTER =
+  "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。";
+
+const EMOJI_INSTRUCTIONS: Record<EmojiLevel, string> = {
+  none: "嚴禁使用任何 emoji 或表情符號，僅使用純文字與標點符號（即使過往範例含有 emoji 亦須完全省略）。",
+  light: "僅少量點綴，全篇最多使用 1–2 個精準的 emoji。",
+  moderate: "適度使用 emoji，優先遵循參考風格的擺放習慣與視覺節奏。",
+  high: "豐富活潑地使用 emoji 標記重點段落與提升視覺節奏。",
+};
+
+export interface GeminiReferenceImage {
+  mimeType: "image/jpeg" | "image/png";
+  base64Data: string;
+}
+
+export interface GeneratedPostResult {
+  content: string;
+  topicTag: string;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+  tone: PostTone;
+  emojiLevel: EmojiLevel;
+  pastPostsUsed: number;
+}
+
+export interface PastPostSampleRow {
+  id: string;
+  content: string;
+  channel_id?: string | null;
+}
+
+type GeminiContentPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+interface GeminiApiResponse {
+  candidates?: Array<{
+    content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+  }>;
+}
+
+type GeminiApiCallResult =
+  | { ok: true; text: string }
+  | { ok: false; status: number; errorText: string };
+
+interface GeminiRuntime {
+  apiKey: string;
+  settings: SettingsMap;
+  model: string;
+  thinkingLevel: ThinkingLevel;
+}
+
 function getCurrentVancouverYear(): number {
   return Number(getVancouverDateString().slice(0, 4)) || new Date().getUTCFullYear();
+}
+
+function stripLeadingChannelPrefix(text: string): string {
+  return text.replace(LEADING_CHANNEL_PREFIX_RE, "").trim();
+}
+
+function cleanRulesList(rules?: string[]): string[] {
+  return (rules ?? []).map((r) => r.trim()).filter(Boolean);
+}
+
+function appendRuleListSection(lines: string[], heading: string, rules?: string[]): void {
+  const cleaned = cleanRulesList(rules);
+  if (cleaned.length === 0) return;
+  lines.push(heading);
+  cleaned.forEach((rule, idx) => {
+    lines.push(`${idx + 1}. ${rule}`);
+  });
+}
+
+function buildCurrentYearDateRule(year: number): string {
+  return `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。凡原文日期、活動日期或優惠期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日」或「12 月 19 日至 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期屬於其他年份（如跨年至 ${year + 1} 年）時才標示年份。`;
+}
+
+function buildChannelPrefixRule(channel: Channel | null): string {
+  return channel
+    ? `【目標分台】：${channel.name}（系統會自動於最終帖文起首加上【${channel.name}】，請勿自行重複加入【${channel.name}】前綴）。`
+    : "請勿於開頭自行加入【XX台】前綴。";
+}
+
+function buildLengthBudgetRule(
+  maxBodyLength: number,
+  suffixHint: string,
+  softRatio = 0.85
+): string {
+  const softTarget = Math.max(70, Math.floor(maxBodyLength * softRatio));
+  return `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${maxBodyLength} 字元（${suffixHint}）。請務必完整收尾每一句話與每一項條列，寧可精簡措辭或精選重點，嚴禁寫到一半斷尾或使用省略號（...／…）。`;
+}
+
+function appendStyleReferenceBlock(
+  lines: string[],
+  options: {
+    reference: string;
+    heading: string;
+    intro: string;
+    dividerLabel: string;
+    fallbackStyle: string;
+  }
+): void {
+  const ref = options.reference.trim();
+  if (ref) {
+    const bar = "=".repeat(Math.max(16, options.dividerLabel.length * 2 + 8));
+    lines.push(
+      options.heading,
+      options.intro,
+      "",
+      `=== ${options.dividerLabel} ===`,
+      ref,
+      bar,
+      ""
+    );
+  } else {
+    lines.push(options.fallbackStyle, "");
+  }
 }
 
 /**
@@ -38,21 +157,6 @@ export function formatPeriodOmittingCurrentYear(
       return y === currentYear ? `${m} 月 ${d} 日` : `${y} 年 ${m} 月 ${d} 日`;
     })
     .replace(/\s*至\s*/g, "至 ");
-}
-
-export interface GeminiReferenceImage {
-  mimeType: "image/jpeg" | "image/png";
-  base64Data: string;
-}
-
-export interface GeneratedPostResult {
-  content: string;
-  topicTag: string;
-  model: string;
-  thinkingLevel: ThinkingLevel;
-  tone: PostTone;
-  emojiLevel: EmojiLevel;
-  pastPostsUsed: number;
 }
 
 export function resolveValidThinkingLevel(
@@ -146,134 +250,39 @@ export function trimContentToCompleteBoundary(text: string, maxChars: number): s
 }
 
 /**
- * When Gemini's initial draft still exceeds `hardMax`, runs one fast low-thinking condensation
- * call so the post finishes naturally within the character cap without awkward "..." cutoffs.
+ * Safely extracts plain Threads post text even if a Gemini model unexpectedly wraps
+ * the reply in Markdown code fences or malformed JSON (e.g. unescaped literal newlines).
  */
-async function ensureContentFitsLimit(params: {
-  env: WorkerEnv;
-  model: string;
-  content: string;
-  hardMax: number;
-  preserveStripRegex?: RegExp;
-  bulletsOnly?: boolean;
-}): Promise<{ content: string; condensed: boolean }> {
-  const { env, model, hardMax, bulletsOnly } = params;
-  const initial = params.content.trim();
-  if (initial.length <= hardMax) {
-    return { content: initial, condensed: false };
-  }
+export function extractGeminiPostText(rawText: string): string {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json|text|markdown)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
 
-  const apiKey = env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return {
-      content: trimContentToCompleteBoundary(initial, hardMax),
-      condensed: false,
-    };
-  }
-
-  const targetChars = Math.max(70, Math.floor(hardMax * 0.9));
-  const fastThinking = resolveValidThinkingLevel(model, "minimal");
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-
-  try {
-    const resp = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [
-            {
-              text: (bulletsOnly
-                ? [
-                    "你是專業繁體中文社群編輯，負責精簡過長的優惠商品條列清單。",
-                    `請將下方清單縮短至不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）：`,
-                    "1. 保持「每行 1 項商品」的條列格式（保留行首 emoji、精簡品名與確切價格／折扣 %）。",
-                    "2. 盡量保留全部商品，僅縮短過長品名措辭；確保每一行皆完整收尾，嚴禁斷尾或使用省略號（... 或 …）。",
-                    "3. 嚴禁加上標題、開場白、結語、【XX台】前綴或網址，直接輸出商品條列純文字即可。",
-                  ]
-                : [
-                    "你是專業繁體中文社群編輯，負責精簡過長的 Threads 帖文草稿。",
-                    `請將下方草稿改寫為不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）的完整帖文：`,
-                    "1. 保留核心事實、商店、活動日期、時間、地點與具體價格數據，精簡冗字或合併次要敘述。",
-                    "2. 若條列項目過多，請縮短每行措辭（保留品名與價格），確保每一句與每一項條列皆完整收尾。",
-                    "3. 嚴禁在句子中途截斷，亦嚴禁使用省略號（... 或 …）。",
-                    "4. 切勿加上【XX台】前綴或網址，直接輸出純文字正文即可。",
-                  ]
-              ).join("\n"),
-            },
-          ],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `目前草稿（${initial.length} 字元，超過上限 ${hardMax} 字元）：\n\n${initial}`,
-              },
-            ],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.25,
-          maxOutputTokens: 1024,
-          thinkingConfig: {
-            thinkingLevel: fastThinking.toUpperCase(),
-          },
-        },
-      }),
-      signal: AbortSignal.timeout(15_000),
-    });
-
-    if (resp.ok) {
-      const data = (await resp.json()) as {
-        candidates?: Array<{
-          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-        }>;
-      };
-      const rawCondensed =
-        data.candidates?.[0]?.content?.parts
-          ?.filter((p) => !p.thought && p.text)
-          .map((p) => p.text ?? "")
-          .join("")
-          .trim() ?? "";
-
-      if (rawCondensed) {
-        let cleaned = extractGeminiPostText(rawCondensed)
-          .replace(/^【[^】]{1,16}】\s*/, "")
+  if (cleaned.startsWith("{") && /"content"\s*:/i.test(cleaned)) {
+    try {
+      const parsed = JSON.parse(cleaned) as { content?: unknown };
+      if (typeof parsed.content === "string" && parsed.content.trim()) {
+        return parsed.content.trim();
+      }
+    } catch {
+      // Fallback for JSON containing unescaped literal newlines/quotes inside "content"
+      const match = cleaned.match(/"content"\s*:\s*"([\s\S]*)"\s*\}?\s*$/i);
+      if (match?.[1]) {
+        return match[1]
+          .replace(/\\n/g, "\n")
+          .replace(/\\r/g, "")
+          .replace(/\\t/g, "\t")
+          .replace(/\\"/g, '"')
+          .replace(/\\\\/g, "\\")
           .trim();
-        if (params.preserveStripRegex) {
-          cleaned = cleaned.replace(params.preserveStripRegex, "").trim();
-        }
-        if (cleaned.length > 0 && cleaned.length <= hardMax) {
-          return { content: cleaned, condensed: true };
-        }
-        if (cleaned.length > 0 && cleaned.length < initial.length) {
-          return {
-            content: trimContentToCompleteBoundary(cleaned, hardMax),
-            condensed: true,
-          };
-        }
       }
     }
-  } catch {
-    // Fall through to clean boundary trim without failing the user request
   }
 
-  return {
-    content: trimContentToCompleteBoundary(initial, hardMax),
-    condensed: false,
-  };
+  return cleaned;
 }
-
-const EMOJI_INSTRUCTIONS: Record<EmojiLevel, string> = {
-  none: "嚴禁使用任何 emoji 或表情符號，僅使用純文字與標點符號（即使過往範例含有 emoji 亦須完全省略）。",
-  light: "僅少量點綴，全篇最多使用 1–2 個精準的 emoji。",
-  moderate: "適度使用 emoji，優先遵循參考風格的擺放習慣與視覺節奏。",
-  high: "豐富活潑地使用 emoji 標記重點段落與提升視覺節奏。",
-};
 
 /**
  * Formats final Threads post text with automatic 【XX台】 prefix and optional trailing source URL.
@@ -293,7 +302,7 @@ export function buildFinalThreadsContent(params: {
   if (chName) {
     const prefix = `【${chName}】`;
     if (!result.startsWith(prefix)) {
-      result = result.replace(/^【[^】]{1,16}】\s*/, "");
+      result = stripLeadingChannelPrefix(result);
       result = result ? `${prefix}${result}` : prefix;
     }
   }
@@ -306,6 +315,221 @@ export function buildFinalThreadsContent(params: {
 
   return result;
 }
+
+// ========================
+// Unified Gemini API Client & Runtime Pipeline
+// ========================
+
+async function resolveGeminiRuntime(
+  db: D1Database,
+  env: WorkerEnv,
+  preloadedSettings?: SettingsMap
+): Promise<GeminiRuntime> {
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error("尚未設定 GEMINI_API_KEY，請於 Cloudflare Workers Secrets 或 .dev.vars 中加入。");
+  }
+  const settings = preloadedSettings ?? (await getAllSettings(db, env));
+  const model = settings.gemini_model || DEFAULT_GEMINI_MODEL;
+  const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
+  return { apiKey, settings, model, thinkingLevel };
+}
+
+function extractNonThoughtParts(data: GeminiApiResponse): string {
+  return (
+    data.candidates?.[0]?.content?.parts
+      ?.filter((p) => !p.thought && p.text)
+      .map((p) => p.text ?? "")
+      .join("")
+      .trim() ?? ""
+  );
+}
+
+async function callGeminiGenerateContent(
+  apiKey: string,
+  options: {
+    model: string;
+    thinkingLevel: ThinkingLevel;
+    systemInstruction?: string;
+    userParts: GeminiContentPart[];
+    temperature?: number;
+    maxOutputTokens: number;
+    timeoutMs?: number;
+    maxErrorChars?: number;
+  }
+): Promise<GeminiApiCallResult> {
+  const endpoint = `${GEMINI_API_BASE}/${encodeURIComponent(options.model)}:generateContent`;
+  const effectiveThinking = resolveValidThinkingLevel(options.model, options.thinkingLevel);
+
+  const payload: Record<string, unknown> = {
+    contents: [{ role: "user", parts: options.userParts }],
+    generationConfig: {
+      ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+      maxOutputTokens: options.maxOutputTokens,
+      thinkingConfig: {
+        thinkingLevel: effectiveThinking.toUpperCase(),
+      },
+    },
+  };
+  if (options.systemInstruction) {
+    payload.systemInstruction = {
+      parts: [{ text: options.systemInstruction }],
+    };
+  }
+
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(options.timeoutMs ?? 30_000),
+  });
+
+  if (!resp.ok) {
+    const errText = (await resp.text()).slice(0, options.maxErrorChars ?? 400);
+    return { ok: false, status: resp.status, errorText: errText };
+  }
+
+  const data = (await resp.json()) as GeminiApiResponse;
+  return { ok: true, text: extractNonThoughtParts(data) };
+}
+
+async function invokeGeminiOrThrow(
+  db: D1Database,
+  runtime: GeminiRuntime,
+  options: {
+    systemInstruction: string;
+    userParts: GeminiContentPart[];
+    temperature: number;
+    maxOutputTokens: number;
+    timeoutMs?: number;
+    logCategory: "gemini" | "amazon";
+    errorLabel: string;
+    errorMeta?: Record<string, unknown>;
+  }
+): Promise<string> {
+  const result = await callGeminiGenerateContent(runtime.apiKey, {
+    model: runtime.model,
+    thinkingLevel: runtime.thinkingLevel,
+    systemInstruction: options.systemInstruction,
+    userParts: options.userParts,
+    temperature: options.temperature,
+    maxOutputTokens: options.maxOutputTokens,
+    timeoutMs: options.timeoutMs,
+  });
+
+  if (!result.ok) {
+    await writeLog(
+      db,
+      "error",
+      options.logCategory,
+      `${options.errorLabel} (HTTP ${result.status})`,
+      {
+        model: runtime.model,
+        ...options.errorMeta,
+        error: result.errorText,
+      }
+    );
+    throw new Error(`Gemini API 錯誤 (HTTP ${result.status}): ${result.errorText}`);
+  }
+
+  if (!result.text) {
+    throw new Error("Gemini API 回傳空白內容，請重試。");
+  }
+
+  return result.text;
+}
+
+/**
+ * When Gemini's initial draft still exceeds `hardMax`, runs one fast low-thinking condensation
+ * call so the post finishes naturally within the character cap without awkward "..." cutoffs.
+ */
+async function ensureContentFitsLimit(params: {
+  apiKey: string;
+  model: string;
+  content: string;
+  hardMax: number;
+  preserveStripRegex?: RegExp;
+  bulletsOnly?: boolean;
+}): Promise<{ content: string; condensed: boolean }> {
+  const { apiKey, model, hardMax, bulletsOnly } = params;
+  const initial = params.content.trim();
+  if (initial.length <= hardMax) {
+    return { content: initial, condensed: false };
+  }
+
+  if (!apiKey) {
+    return {
+      content: trimContentToCompleteBoundary(initial, hardMax),
+      condensed: false,
+    };
+  }
+
+  const targetChars = Math.max(70, Math.floor(hardMax * 0.9));
+  const systemInstruction = (
+    bulletsOnly
+      ? [
+          "你是專業繁體中文社群編輯，負責精簡過長的優惠商品條列清單。",
+          `請將下方清單縮短至不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）：`,
+          "1. 保持「每行 1 項商品」的條列格式（保留行首 emoji、精簡品名與確切價格／折扣 %）。",
+          "2. 盡量保留全部商品，僅縮短過長品名措辭；確保每一行皆完整收尾，嚴禁斷尾或使用省略號（... 或 …）。",
+          "3. 嚴禁加上標題、開場白、結語、【XX台】前綴或網址，直接輸出商品條列純文字即可。",
+        ]
+      : [
+          "你是專業繁體中文社群編輯，負責精簡過長的 Threads 帖文草稿。",
+          `請將下方草稿改寫為不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）的完整帖文：`,
+          "1. 保留核心事實、商店、活動日期、時間、地點與具體價格數據，精簡冗字或合併次要敘述。",
+          "2. 若條列項目過多，請縮短每行措辭（保留品名與價格），確保每一句與每一項條列皆完整收尾。",
+          "3. 嚴禁在句子中途截斷，亦嚴禁使用省略號（... 或 …）。",
+          "4. 切勿加上【XX台】前綴或網址，直接輸出純文字正文即可。",
+        ]
+  ).join("\n");
+
+  try {
+    const res = await callGeminiGenerateContent(apiKey, {
+      model,
+      thinkingLevel: "minimal",
+      systemInstruction,
+      userParts: [
+        {
+          text: `目前草稿（${initial.length} 字元，超過上限 ${hardMax} 字元）：\n\n${initial}`,
+        },
+      ],
+      temperature: 0.25,
+      maxOutputTokens: 1024,
+      timeoutMs: 15_000,
+    });
+
+    if (res.ok && res.text) {
+      let cleaned = stripLeadingChannelPrefix(extractGeminiPostText(res.text));
+      if (params.preserveStripRegex) {
+        cleaned = cleaned.replace(params.preserveStripRegex, "").trim();
+      }
+      if (cleaned.length > 0 && cleaned.length <= hardMax) {
+        return { content: cleaned, condensed: true };
+      }
+      if (cleaned.length > 0 && cleaned.length < initial.length) {
+        return {
+          content: trimContentToCompleteBoundary(cleaned, hardMax),
+          condensed: true,
+        };
+      }
+    }
+  } catch {
+    // Fall through to clean boundary trim without failing the user request
+  }
+
+  return {
+    content: trimContentToCompleteBoundary(initial, hardMax),
+    condensed: false,
+  };
+}
+
+// ========================
+// Tab 1 (資訊) & Tab 1.5 (活動) — Strictly Isolated Prompts & Generator
+// ========================
 
 export function buildGeminiSystemInstruction(params: {
   tone: PostTone;
@@ -325,12 +549,10 @@ export function buildGeminiSystemInstruction(params: {
   const year = params.currentYear ?? getCurrentVancouverYear();
   const toneMeta =
     POST_TONE_OPTIONS.find((t) => t.id === params.tone) ?? POST_TONE_OPTIONS[0];
-  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
 
+  // Event Tab: strictly isolated to Event Style Reference + Event Writing Rules (never Feed rules or past posts)
   if (params.isEvent) {
     const eventRef = (params.eventStyleReference ?? "").trim();
-    const eventRules = (params.eventWritingRules ?? []).map((r) => r.trim()).filter(Boolean);
-
     const lines: string[] = [
       "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫大溫哥華本地活動資訊帖文。",
     ];
@@ -345,22 +567,15 @@ export function buildGeminiSystemInstruction(params: {
       );
     }
 
-    if (eventRef) {
-      lines.push(
-        "【首要任務 — 嚴格依照下方「活動帖文風格參考」統一排版撰寫】",
+    appendStyleReferenceBlock(lines, {
+      reference: eventRef,
+      heading: "【首要任務 — 嚴格依照下方「活動帖文風格參考」統一排版撰寫】",
+      intro:
         "請仔細模仿以下提供的活動帖文風格參考（包含排版結構、換行分段、開頭格式、符號／Emoji 運用、語氣與收尾方式），確保所有活動帖文保持一致統一的風格，切勿套用其他不相關範本或過往其他類型帖文：",
-        "",
-        "=== 活動帖文風格參考 ===",
-        eventRef,
-        "========================",
-        ""
-      );
-    } else {
-      lines.push(
+      dividerLabel: "活動帖文風格參考",
+      fallbackStyle:
         "【寫作風格】：請以流暢自然的繁體中文書面語撰寫，清楚呈現溫哥華本地活動亮點與實用參加資訊，真誠自然不浮誇。",
-        ""
-      );
-    }
+    });
 
     lines.push(
       "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如日期時段、場地地址、票價、品牌／主辦單位與參加方式）；嚴禁憑空捏造原文未提及的數字或細節。",
@@ -385,28 +600,26 @@ export function buildGeminiSystemInstruction(params: {
     }
 
     lines.push(
-      `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。凡原文日期、活動日期或優惠期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日」或「12 月 19 日至 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期屬於其他年份（如跨年至 ${year + 1} 年）時才標示年份。`,
-      params.channel
-        ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
-        : "請勿於開頭自行加入【XX台】前綴。",
-      `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元）。請務必完整收尾每一句話與每一項條列，寧可精簡措辭或精選重點，嚴禁寫到一半斷尾或使用省略號（...／…）。`,
+      buildCurrentYearDateRule(year),
+      buildChannelPrefixRule(params.channel),
+      buildLengthBudgetRule(
+        params.maxBodyLength,
+        "系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元"
+      ),
       "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。"
     );
 
-    if (eventRules.length > 0) {
-      lines.push("【活動帖文生成風格清單（最高優先，請逐條嚴格遵守）】：");
-      eventRules.forEach((rule, idx) => {
-        lines.push(`${idx + 1}. ${rule}`);
-      });
-    }
-
-    lines.push(
-      "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+    appendRuleListSection(
+      lines,
+      "【活動帖文生成風格清單（最高優先，請逐條嚴格遵守）】：",
+      params.eventWritingRules
     );
 
+    lines.push(PLAIN_TEXT_OUTPUT_FOOTER);
     return lines.join("\n");
   }
 
+  // Feed Tab (including Manual New Post): exclusively uses Feed writing rules + optional past Threads posts
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者。",
   ];
@@ -426,7 +639,7 @@ export function buildGeminiSystemInstruction(params: {
     ""
   );
 
-  // Authentic past-post style imitation (expressly subordinate to explicit customInstruction)
+  // Authentic past-post style imitation (exclusively for Feed tab, subordinate to explicit customInstruction)
   if (params.pastPosts.length > 0) {
     lines.push(
       "【帳號語感與排版風格參考】",
@@ -441,27 +654,23 @@ export function buildGeminiSystemInstruction(params: {
 
   lines.push(
     `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
-    `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。凡原文日期、活動日期或優惠期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日」或「12 月 19 日至 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期屬於其他年份（如跨年至 ${year + 1} 年）時才標示年份。`,
-    params.channel
-      ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
-      : "請勿於開頭自行加入【XX台】前綴。",
+    buildCurrentYearDateRule(year),
+    buildChannelPrefixRule(params.channel),
     `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.moderate}`,
-    `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元）。請務必完整收尾每一句話與每一項條列，寧可精簡措辭或精選重點，嚴禁寫到一半斷尾或使用省略號（...／…）。`,
+    buildLengthBudgetRule(
+      params.maxBodyLength,
+      "系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元"
+    ),
     "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。"
   );
 
-  const rules = (params.writingRules ?? []).map((r) => r.trim()).filter(Boolean);
-  if (rules.length > 0) {
-    lines.push("【帳號長期寫作規則（請逐條遵守）】：");
-    rules.forEach((rule, idx) => {
-      lines.push(`${idx + 1}. ${rule}`);
-    });
-  }
-
-  lines.push(
-    "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+  appendRuleListSection(
+    lines,
+    "【資訊帖文生成風格清單（請逐條嚴格遵守）】：",
+    params.writingRules
   );
 
+  lines.push(PLAIN_TEXT_OUTPUT_FOOTER);
   return lines.join("\n");
 }
 
@@ -525,48 +734,7 @@ export function buildThreadsUserPrompt(params: {
 }
 
 /**
- * Safely extracts plain Threads post text even if a Gemini model unexpectedly wraps
- * the reply in Markdown code fences or malformed JSON (e.g. unescaped literal newlines).
- */
-export function extractGeminiPostText(rawText: string): string {
-  const cleaned = rawText
-    .trim()
-    .replace(/^```(?:json|text|markdown)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-
-  if (cleaned.startsWith("{") && /"content"\s*:/i.test(cleaned)) {
-    try {
-      const parsed = JSON.parse(cleaned) as { content?: unknown };
-      if (typeof parsed.content === "string" && parsed.content.trim()) {
-        return parsed.content.trim();
-      }
-    } catch {
-      // Fallback for JSON containing unescaped literal newlines/quotes inside "content"
-      const match = cleaned.match(/"content"\s*:\s*"([\s\S]*)"\s*\}?\s*$/i);
-      if (match?.[1]) {
-        return match[1]
-          .replace(/\\n/g, "\n")
-          .replace(/\\r/g, "")
-          .replace(/\\t/g, "\t")
-          .replace(/\\"/g, '"')
-          .replace(/\\\\/g, "\\")
-          .trim();
-      }
-    }
-  }
-
-  return cleaned;
-}
-
-export interface PastPostSampleRow {
-  id: string;
-  content: string;
-  channel_id?: string | null;
-}
-
-/**
- * Cleans and selects authentic past Threads posts for Gemini style imitation:
+ * Cleans and selects authentic past Threads posts for Feed Gemini style imitation:
  * - Strips 【XX台】 prefixes, trailing Paid link / URLs, and skips media-only or short (< 15 char) bodies
  * - Deduplicates identical cleaned bodies
  * - Deprioritizes Amazon `Paid link:` posts when generating non-shopping content
@@ -581,9 +749,7 @@ export function selectPastThreadsSamples(
 
   const normalizeSample = (raw: string): { clean: string; isPaidLink: boolean } => {
     const isPaidLink = /\bPaid\s+link\s*:/i.test(raw);
-    const clean = raw
-      .trim()
-      .replace(/^【[^】]{1,16}】\s*/, "")
+    const clean = stripLeadingChannelPrefix(raw)
       .replace(/\s*(?:Paid\s+link\s*:\s*)?https?:\/\/\S+\s*$/gi, "")
       .trim()
       .slice(0, 500);
@@ -637,8 +803,7 @@ async function loadPastThreadsSamples(
       /shopping|deal|購物|優惠/i.test(`${channel.slug ?? ""} ${channel.name ?? ""}`)
   );
 
-  // Run channel-specific + recent fallback lookups in a SINGLE D1 batch round-trip
-  // backed by idx_posts_status_channel_published and idx_posts_status_published.
+  // Single D1 batch round-trip backed by idx_posts_status_channel_published and idx_posts_status_published
   const recentStmt = db
     .prepare(
       `SELECT id, channel_id, content FROM posts
@@ -687,20 +852,15 @@ export async function generateThreadsPostWithGemini(
     preloadedSettings?: SettingsMap;
   }
 ): Promise<GeneratedPostResult> {
-  if (!env.GEMINI_API_KEY) {
-    throw new Error("尚未設定 GEMINI_API_KEY，請於 Cloudflare Workers Secrets 或 .dev.vars 中加入。");
-  }
+  const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
+  const { settings, model, thinkingLevel } = runtime;
 
-  const settings = params.preloadedSettings ?? (await getAllSettings(db, env));
-  const model = settings.gemini_model || "gemini-4-hydrogen";
-  const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
   const rawTone = params.tone || settings.gemini_default_tone || "casual";
   const tone: PostTone = rawTone === "serious" ? "serious" : "casual";
   const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const linkToUse = params.item.affiliate_url || params.item.url;
   const includeUrl = params.includeSourceUrl ?? Boolean(params.item.affiliate_url);
-
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
   const urlReserve = includeUrl && linkToUse ? linkToUse.length + 2 : 0;
   const { hardMax: maxBodyLength } = computeSafeBodyTargets(
@@ -713,7 +873,9 @@ export async function generateThreadsPostWithGemini(
   const cleanCurrentContent = params.currentContent?.trim() ?? "";
   const isEventPost = Boolean(params.isEvent || params.item.is_event === 1);
 
-  // Event posts follow ONLY the dedicated Event Style Reference & Event Writing Rules (never past Threads posts)
+  // Strict per-tab style isolation:
+  // - Events tab uses ONLY event_style_reference + event_writing_rules
+  // - Feed tab uses ONLY gemini_writing_rules + optional past Threads posts
   const pastPosts =
     !isEventPost && settings.gemini_use_past_posts
       ? await loadPastThreadsSamples(db, params.channel, settings.gemini_past_posts_limit)
@@ -735,102 +897,49 @@ export async function generateThreadsPostWithGemini(
   });
 
   const refImages = (params.referenceImages ?? []).slice(0, 4);
-  const userPromptText = buildThreadsUserPrompt({
-    item: params.item,
-    referenceImageCount: refImages.length,
-    currentContent: cleanCurrentContent || undefined,
-    customInstruction: cleanCustomInstruction || undefined,
-    articleEnriched: params.articleEnriched,
-    isEvent: isEventPost,
-  });
-
-  const userParts: Array<
-    { text: string } | { inlineData: { mimeType: string; data: string } }
-  > = [{ text: userPromptText }];
-  for (const img of refImages) {
-    userParts.push({
-      inlineData: {
-        mimeType: img.mimeType,
-        data: img.base64Data,
-      },
-    });
-  }
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": env.GEMINI_API_KEY,
+  const userParts: GeminiContentPart[] = [
+    {
+      text: buildThreadsUserPrompt({
+        item: params.item,
+        referenceImageCount: refImages.length,
+        currentContent: cleanCurrentContent || undefined,
+        customInstruction: cleanCustomInstruction || undefined,
+        articleEnriched: params.articleEnriched,
+        isEvent: isEventPost,
+      }),
     },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemInstruction }],
-      },
-      contents: [
-        {
-          role: "user",
-          parts: userParts,
-        },
-      ],
-      generationConfig: {
-        temperature: cleanCustomInstruction ? 0.75 : tone === "serious" ? 0.5 : 0.7,
-        maxOutputTokens: 2048,
-        thinkingConfig: {
-          thinkingLevel: thinkingLevel.toUpperCase(),
-        },
-      },
-    }),
-    signal: AbortSignal.timeout(30_000),
+    ...refImages.map((img) => ({
+      inlineData: { mimeType: img.mimeType, data: img.base64Data },
+    })),
+  ];
+
+  const rawText = await invokeGeminiOrThrow(db, runtime, {
+    systemInstruction,
+    userParts,
+    temperature: cleanCustomInstruction ? 0.75 : tone === "serious" ? 0.5 : 0.7,
+    maxOutputTokens: 2048,
+    timeoutMs: 30_000,
+    logCategory: "gemini",
+    errorLabel: "Gemini API 生成失敗",
+    errorMeta: { itemId: params.item.id, isEvent: isEventPost },
   });
 
-  if (!response.ok) {
-    const errText = (await response.text()).slice(0, 400);
-    await writeLog(db, "error", "gemini", `Gemini API 生成失敗 (HTTP ${response.status})`, {
-      model,
-      itemId: params.item.id,
-      error: errText,
-    });
-    throw new Error(`Gemini API 錯誤 (HTTP ${response.status}): ${errText}`);
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-    }>;
-  };
-
-  const rawText =
-    data.candidates?.[0]?.content?.parts
-      ?.filter((p) => !p.thought && p.text)
-      .map((p) => p.text ?? "")
-      .join("")
-      .trim() ?? "";
-
-  if (!rawText) {
-    throw new Error("Gemini API 回傳空白內容，請重試。");
-  }
-
-  let content = extractGeminiPostText(rawText)
-    .replace(/^【[^】]{1,16}】\s*/, "")
-    .trim();
-
-  const fitted = await ensureContentFitsLimit({
-    env,
+  const initialContent = stripLeadingChannelPrefix(extractGeminiPostText(rawText));
+  const { content } = await ensureContentFitsLimit({
+    apiKey: runtime.apiKey,
     model,
-    content,
+    content: initialContent,
     hardMax: maxBodyLength,
   });
-  content = fitted.content;
 
   const hasEventStyleRef = Boolean(settings.event_style_reference.trim());
   const eventRulesCount = settings.event_writing_rules.length;
+  const feedRulesCount = settings.gemini_writing_rules.length;
   const logSummary = isEventPost
     ? `已使用 ${model} 生成活動帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用活動專屬風格${
         hasEventStyleRef ? "範例" : ""
       }與 ${eventRulesCount} 條規則${refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""}）`
-    : `已使用 ${model} (${tone}) 生成帖文（${params.articleEnriched ? "含原文全文 · " : ""}打包參考 ${pastPosts.length} 篇過往帖文${
+    : `已使用 ${model} (${tone}) 生成資訊帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用 ${feedRulesCount} 條資訊風格規則 · 參考 ${pastPosts.length} 篇過往帖文${
         refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
       }）`;
 
@@ -845,7 +954,7 @@ export async function generateThreadsPostWithGemini(
     pastPostsUsed: pastPosts.length,
     referenceImagesCount: refImages.length,
     samplePreviews: pastPosts.slice(0, 3).map((s) => s.slice(0, 40)),
-    writingRulesCount: isEventPost ? eventRulesCount : settings.gemini_writing_rules.length,
+    writingRulesCount: isEventPost ? eventRulesCount : feedRulesCount,
     hasEventStyleReference: isEventPost ? hasEventStyleRef : undefined,
     charLength: content.length,
   });
@@ -861,9 +970,13 @@ export async function generateThreadsPostWithGemini(
   };
 }
 
+// ========================
+// Tab 3 (Amazon) — Strictly Isolated to Amazon Style Reference + Amazon Rules
+// ========================
+
 /**
- * Builds system prompt exclusively for the Amazon tab using ONLY the user-supplied style reference
- * (explicitly NOT referencing past Threads posts).
+ * Builds system prompt exclusively for the Amazon tab using ONLY Amazon style reference
+ * and Amazon writing rules (never Feed writing rules or past Threads posts).
  */
 export function buildAmazonGeminiSystemInstruction(params: {
   styleReference: string;
@@ -871,64 +984,40 @@ export function buildAmazonGeminiSystemInstruction(params: {
   channel: Channel | null;
   emojiLevel?: EmojiLevel;
   amazonWritingRules?: string[];
-  writingRules?: string[];
 }): string {
   const lines: string[] = [
-    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫加拿大 Amazon.ca 精選好物與優惠分享帖文。",
+    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫加拿大 Amazon.ca 精選好物與優惠分享帖文，請以流暢自然的繁體中文書面語撰寫。",
   ];
 
-  const ref = params.styleReference.trim();
-  if (ref) {
-    lines.push(
-      "【首要任務 — 嚴格依照下方「帖文風格參考」撰寫】",
+  appendStyleReferenceBlock(lines, {
+    reference: params.styleReference,
+    heading: "【首要任務 — 嚴格依照下方「帖文風格參考」撰寫】",
+    intro:
       "請仔細模仿以下提供的風格參考（包含排版結構、換行分段、開頭格式、符號運用、語氣與收尾方式），切勿套用其他不相關的範本：",
-      "",
-      "=== 帖文風格參考 ===",
-      ref,
-      "====================",
-      ""
-    );
-  } else {
-    lines.push(
-      "【寫作風格】：請以流暢自然的繁體中文書面語撰寫，重點突出商品核心賣點、價格或優惠亮點與適用場景，真誠自然不浮誇。"
-    );
-  }
+    dividerLabel: "帖文風格參考",
+    fallbackStyle:
+      "【寫作風格】：請重點突出商品核心賣點、價格或優惠亮點與適用場景，真誠自然不浮誇。",
+  });
 
   const effectiveEmoji: EmojiLevel = params.emojiLevel ?? "moderate";
-  const softTarget = Math.max(70, Math.floor(params.maxBodyLength * 0.85));
   lines.push(
-    params.channel
-      ? `【目標分台】：${params.channel.name}（系統會自動於最終帖文起首加上【${params.channel.name}】，請勿自行重複加入【${params.channel.name}】前綴）。`
-      : "請勿於開頭自行加入【XX台】前綴。",
+    buildChannelPrefixRule(params.channel),
     `【表情符號】：${EMOJI_INSTRUCTIONS[effectiveEmoji] ?? EMOJI_INSTRUCTIONS.moderate}`,
-    `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元（系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元）。請務必完整寫完每一句話，嚴禁中途斷尾或使用省略號（...／…）。`,
+    buildLengthBudgetRule(
+      params.maxBodyLength,
+      "系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元"
+    ),
     "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方另有提供【額外優惠選項】（例如結帳優惠碼或頁面優惠券），務必一併清楚寫出優惠碼、額外折扣或優惠券節省金額與使用方式，切勿遺漏（若下方風格清單對標題或價格格式另有要求，請優先依風格清單執行）。",
     "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
   );
 
-  const amazonRules = (params.amazonWritingRules ?? []).map((r) => r.trim()).filter(Boolean);
-  if (amazonRules.length > 0) {
-    lines.push("【Amazon 帖文生成風格清單（最高優先，請逐條嚴格遵守）】：");
-    amazonRules.forEach((rule, idx) => {
-      lines.push(`${idx + 1}. ${rule}`);
-    });
-  }
-
-  const amazonRuleSet = new Set(amazonRules);
-  const rules = (params.writingRules ?? [])
-    .map((r) => r.trim())
-    .filter((r) => Boolean(r) && !amazonRuleSet.has(r));
-  if (rules.length > 0) {
-    lines.push("【帳號通用寫作規則（請一併遵守）】：");
-    rules.forEach((rule, idx) => {
-      lines.push(`${idx + 1}. ${rule}`);
-    });
-  }
-
-  lines.push(
-    "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
+  appendRuleListSection(
+    lines,
+    "【Amazon 帖文生成風格清單（最高優先，請逐條嚴格遵守）】：",
+    params.amazonWritingRules
   );
 
+  lines.push(PLAIN_TEXT_OUTPUT_FOOTER);
   return lines.join("\n");
 }
 
@@ -999,15 +1088,11 @@ export async function generateAmazonPostWithGemini(
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
     amazonWritingRules?: string[];
+    preloadedSettings?: SettingsMap;
   }
 ): Promise<GeneratedPostResult> {
-  if (!env.GEMINI_API_KEY) {
-    throw new Error("尚未設定 GEMINI_API_KEY，請於 Cloudflare Workers Secrets 或 .dev.vars 中加入。");
-  }
-
-  const settings = await getAllSettings(db, env);
-  const model = settings.gemini_model || "gemini-4-hydrogen";
-  const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
+  const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
+  const { settings, model, thinkingLevel } = runtime;
   const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const cleanPaidLink = params.paidLink.trim();
@@ -1019,6 +1104,7 @@ export async function generateAmazonPostWithGemini(
     linkReserve
   );
 
+  // Strictly isolated to Amazon style reference + Amazon writing rules only
   const effectiveAmazonRules = params.amazonWritingRules ?? settings.amazon_writing_rules;
   const systemInstruction = buildAmazonGeminiSystemInstruction({
     styleReference: params.styleReference,
@@ -1026,7 +1112,6 @@ export async function generateAmazonPostWithGemini(
     channel: params.channel,
     emojiLevel,
     amazonWritingRules: effectiveAmazonRules,
-    writingRules: settings.gemini_writing_rules,
   });
 
   const userPromptText = buildAmazonUserPrompt({
@@ -1037,74 +1122,27 @@ export async function generateAmazonPostWithGemini(
     dealOptions: params.dealOptions,
   });
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": env.GEMINI_API_KEY,
-    },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemInstruction }],
-      },
-      contents: [
-        {
-          role: "user",
-          parts: [{ text: userPromptText }],
-        },
-      ],
-      generationConfig: {
-        temperature: 0.7,
-        maxOutputTokens: 2048,
-        thinkingConfig: {
-          thinkingLevel: thinkingLevel.toUpperCase(),
-        },
-      },
-    }),
-    signal: AbortSignal.timeout(25_000),
+  const rawText = await invokeGeminiOrThrow(db, runtime, {
+    systemInstruction,
+    userParts: [{ text: userPromptText }],
+    temperature: 0.7,
+    maxOutputTokens: 2048,
+    timeoutMs: 25_000,
+    logCategory: "amazon",
+    errorLabel: "Amazon 帖文 Gemini 生成失敗",
   });
 
-  if (!response.ok) {
-    const errText = (await response.text()).slice(0, 400);
-    await writeLog(db, "error", "amazon", `Amazon 帖文 Gemini 生成失敗 (HTTP ${response.status})`, {
-      model,
-      error: errText,
-    });
-    throw new Error(`Gemini API 錯誤 (HTTP ${response.status}): ${errText}`);
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-    }>;
-  };
-
-  const rawText =
-    data.candidates?.[0]?.content?.parts
-      ?.filter((p) => !p.thought && p.text)
-      .map((p) => p.text ?? "")
-      .join("")
-      .trim() ?? "";
-
-  if (!rawText) {
-    throw new Error("Gemini API 回傳空白內容，請重試。");
-  }
-
-  let content = extractGeminiPostText(rawText)
-    .replace(/^【[^】]{1,16}】\s*/, "")
-    .replace(/\n*\s*Paid\s+link:\s*https?:\/\/\S+\s*$/i, "")
+  const initialContent = stripLeadingChannelPrefix(extractGeminiPostText(rawText))
+    .replace(AMAZON_PAID_LINK_TAIL_RE, "")
     .trim();
 
-  const fitted = await ensureContentFitsLimit({
-    env,
+  const { content } = await ensureContentFitsLimit({
+    apiKey: runtime.apiKey,
     model,
-    content,
+    content: initialContent,
     hardMax: maxBodyLength,
-    preserveStripRegex: /\n*\s*Paid\s+link:\s*https?:\/\/\S+\s*$/i,
+    preserveStripRegex: AMAZON_PAID_LINK_TAIL_RE,
   });
-  content = fitted.content;
 
   await writeLog(
     db,
@@ -1130,10 +1168,10 @@ export async function generateAmazonPostWithGemini(
   };
 }
 
-/**
- * Dedicated Flyer system prompt (fixed casual tone, strict selected-items adherence,
- * conservative length target to prevent any mid-sentence truncation).
- */
+// ========================
+// Tab 4 (Flyer) — Fixed Deterministic Format (No Feed Rules)
+// ========================
+
 export const FLYER_PER_POUND_NOTE = "（部份產品以每磅計算）";
 
 /**
@@ -1157,9 +1195,7 @@ export function buildFlyerHeaderLine(params: {
  * Strips any accidental 【XX台】 prefix or duplicate header line from Gemini's flyer bullet output.
  */
 export function sanitizeFlyerBullets(raw: string, merchant: string): string {
-  const cleaned = extractGeminiPostText(raw)
-    .replace(/^【[^】]{1,16}】\s*/, "")
-    .trim();
+  const cleaned = stripLeadingChannelPrefix(extractGeminiPostText(raw));
   const lines = cleaned
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -1184,8 +1220,6 @@ export function buildFlyerGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
   emojiLevel: EmojiLevel;
-  pastPosts?: string[];
-  writingRules?: string[];
   selectedCount: number;
   currentYear?: number;
 }): string {
@@ -1196,7 +1230,7 @@ export function buildFlyerGeminiSystemInstruction(params: {
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門整理大溫哥華各大商店最新一期的優惠傳單（Flyer）清單。",
     "【禁止問候語與開場白（嚴格遵守）】：絕對不可加上任何問候語、開場白、標題行或結語（例如「溫哥華的朋友們好」、「大家好」、「Michaels 優惠清單」、「快去選購」等），系統已自動固定加入開頭標題與結尾傳單網址。",
-    `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。若內容提及今年（${year} 年）日期，一律不要加上年份，只寫月與日；僅在跨年至其他年份（如 ${year + 1} 年）時才標示年份。`,
+    buildCurrentYearDateRule(year),
   ];
 
   if (params.selectedCount > 0) {
@@ -1215,14 +1249,6 @@ export function buildFlyerGeminiSystemInstruction(params: {
       `【字數與完整收尾（嚴格遵守）】：請控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元，嚴禁斷尾或使用省略號（...／…）。`,
       "【連結與標籤】：請勿加入【購物台】前綴、網址連結或 #hashtag。"
     );
-  }
-
-  const rules = (params.writingRules ?? []).map((r) => r.trim()).filter(Boolean);
-  if (rules.length > 0) {
-    lines.push("【帳號長期寫作規則（與上述固定格式不衝突處請遵守）】：");
-    rules.forEach((rule, idx) => {
-      lines.push(`${idx + 1}. ${rule}`);
-    });
   }
 
   lines.push(
@@ -1276,13 +1302,8 @@ export async function generateFlyerPostWithGemini(
     preloadedSettings?: SettingsMap;
   }
 ): Promise<GeneratedPostResult> {
-  if (!env.GEMINI_API_KEY) {
-    throw new Error("尚未設定 GEMINI_API_KEY，請於 Cloudflare Workers Secrets 或 .dev.vars 中加入。");
-  }
-
-  const settings = params.preloadedSettings ?? (await getAllSettings(db, env));
-  const model = settings.gemini_model || "gemini-4-hydrogen";
-  const thinkingLevel = resolveValidThinkingLevel(model, settings.gemini_thinking_level || "low");
+  const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
+  const { settings, model, thinkingLevel } = runtime;
   const emojiLevel: EmojiLevel =
     settings.gemini_default_emoji === "none" ? "none" : "light";
 
@@ -1307,11 +1328,11 @@ export async function generateFlyerPostWithGemini(
   });
   const bulletHardMax = Math.max(60, maxBodyLength - headerLine.length - 2);
 
+  // Strictly Flyer format only (no Feed writing rules or past Threads posts)
   const systemInstruction = buildFlyerGeminiSystemInstruction({
     maxBodyLength: bulletHardMax,
     channel: params.channel,
     emojiLevel,
-    writingRules: settings.gemini_writing_rules,
     selectedCount: params.selectedItems.length,
   });
 
@@ -1322,68 +1343,30 @@ export async function generateFlyerPostWithGemini(
     selectedItems: params.selectedItems,
   });
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": env.GEMINI_API_KEY,
-    },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents: [{ role: "user", parts: [{ text: userPromptText }] }],
-      generationConfig: {
-        temperature: 0.45,
-        maxOutputTokens: 1536,
-        thinkingConfig: {
-          thinkingLevel: thinkingLevel.toUpperCase(),
-        },
-      },
-    }),
-    signal: AbortSignal.timeout(30_000),
+  const rawText = await invokeGeminiOrThrow(db, runtime, {
+    systemInstruction,
+    userParts: [{ text: userPromptText }],
+    temperature: 0.45,
+    maxOutputTokens: 1536,
+    timeoutMs: 30_000,
+    logCategory: "gemini",
+    errorLabel: "Flyer 帖文 Gemini 生成失敗",
+    errorMeta: { flyerId: params.flyerId },
   });
 
-  if (!response.ok) {
-    const errText = (await response.text()).slice(0, 400);
-    await writeLog(db, "error", "gemini", `Flyer 帖文 Gemini 生成失敗 (HTTP ${response.status})`, {
-      model,
-      flyerId: params.flyerId,
-      error: errText,
-    });
-    throw new Error(`Gemini API 錯誤 (HTTP ${response.status}): ${errText}`);
-  }
-
-  const data = (await response.json()) as {
-    candidates?: Array<{
-      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-    }>;
-  };
-  const rawText =
-    data.candidates?.[0]?.content?.parts
-      ?.filter((p) => !p.thought && p.text)
-      .map((p) => p.text ?? "")
-      .join("")
-      .trim() ?? "";
-
-  if (!rawText) {
-    throw new Error("Gemini API 回傳空白內容，請重試。");
-  }
-
-  let bodySection =
+  const initialBody =
     params.selectedItems.length > 0
       ? sanitizeFlyerBullets(rawText, params.merchant)
-      : extractGeminiPostText(rawText)
-          .replace(/^【[^】]{1,16}】\s*/, "")
-          .trim();
+      : stripLeadingChannelPrefix(extractGeminiPostText(rawText));
 
   const fitted = await ensureContentFitsLimit({
-    env,
+    apiKey: runtime.apiKey,
     model,
-    content: bodySection,
+    content: initialBody,
     hardMax: bulletHardMax,
     bulletsOnly: params.selectedItems.length > 0,
   });
-  bodySection =
+  const bodySection =
     params.selectedItems.length > 0
       ? sanitizeFlyerBullets(fitted.content, params.merchant)
       : fitted.content.trim();
@@ -1419,6 +1402,10 @@ export async function generateFlyerPostWithGemini(
   };
 }
 
+// ========================
+// Connection Health Check
+// ========================
+
 export async function testGeminiConnection(
   env: WorkerEnv,
   model: string,
@@ -1431,46 +1418,28 @@ export async function testGeminiConnection(
   error?: string;
 }> {
   const effectiveLevel = resolveValidThinkingLevel(model, thinkingLevel);
-  if (!env.GEMINI_API_KEY) {
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
     return { ok: false, model, thinkingLevel: effectiveLevel, error: "未設定 GEMINI_API_KEY" };
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const resp = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": env.GEMINI_API_KEY,
-    },
-    body: JSON.stringify({
-      contents: [{ role: "user", parts: [{ text: "回覆 OK 即可" }] }],
-      generationConfig: {
-        maxOutputTokens: 256,
-        thinkingConfig: {
-          thinkingLevel: effectiveLevel.toUpperCase(),
-        },
-      },
-    }),
-    signal: AbortSignal.timeout(15_000),
+  const res = await callGeminiGenerateContent(apiKey, {
+    model,
+    thinkingLevel: effectiveLevel,
+    userParts: [{ text: "回覆 OK 即可" }],
+    maxOutputTokens: 256,
+    timeoutMs: 15_000,
+    maxErrorChars: 320,
   });
 
-  if (!resp.ok) {
-    const err = (await resp.text()).slice(0, 320);
+  if (!res.ok) {
     return {
       ok: false,
       model,
       thinkingLevel: effectiveLevel,
-      error: `HTTP ${resp.status}: ${err}`,
+      error: `HTTP ${res.status}: ${res.errorText}`,
     };
   }
-  const data = (await resp.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
-  };
-  const reply =
-    data.candidates?.[0]?.content?.parts
-      ?.filter((p) => !p.thought && p.text)
-      .map((p) => p.text)
-      .join("")
-      .trim() || "OK";
-  return { ok: true, model, thinkingLevel: effectiveLevel, reply };
+
+  return { ok: true, model, thinkingLevel: effectiveLevel, reply: res.text || "OK" };
 }

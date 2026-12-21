@@ -2485,13 +2485,26 @@ app.post("/api/amazon/generate", async (c) => {
         }
       : undefined;
 
-  // Persist user's style reference automatically so it is remembered next visit
-  await upsertSetting(c.env.DB, "amazon_style_reference", styleReference);
-
+  // Persist style reference + load settings + optional channel in a single D1 batch round-trip
+  const nowIso = new Date().toISOString();
+  const batchStmts: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `INSERT INTO system_settings (key, value, updated_at)
+       VALUES ('amazon_style_reference', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+    ).bind(styleReference, nowIso),
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
+  ];
+  if (body.channelId) {
+    batchStmts.push(c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(body.channelId));
+  }
+  const dbBatch = await c.env.DB.batch(batchStmts);
+  const preloadedSettings = parseSettingsRows(
+    (dbBatch[1].results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
   const channel = body.channelId
-    ? await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
-        .bind(body.channelId)
-        .first<Channel>()
+    ? ((dbBatch[2]?.results[0] as unknown as Channel | undefined) ?? null)
     : null;
 
   try {
@@ -2504,6 +2517,7 @@ app.post("/api/amazon/generate", async (c) => {
       emojiLevel: body.emojiLevel,
       customInstruction: body.customInstruction,
       dealOptions,
+      preloadedSettings,
     });
     return c.json({
       ok: true,

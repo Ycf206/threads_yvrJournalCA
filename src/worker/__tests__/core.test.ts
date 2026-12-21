@@ -507,7 +507,7 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(Object.keys(pruned)).toEqual(["2026-12-07:2026-12-13", "2026-12-01:2026-12-13"]);
   });
 
-  it("builds Gemini system prompt prioritizing past-post formatting with writing rules list", () => {
+  it("builds Gemini system prompt prioritizing past-post formatting with Feed writing rules list", () => {
     const prompt = buildGeminiSystemInstruction({
       tone: "serious",
       emojiLevel: "light",
@@ -518,6 +518,7 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     });
     expect(prompt).toContain("事實與數據準確性");
     expect(prompt).toContain("帳號語感與排版風格參考");
+    expect(prompt).toContain("【資訊帖文生成風格清單");
     expect(prompt).toContain("繁體中文書面語");
     expect(prompt).toContain("金額統一以加幣標示");
     expect(prompt).toContain("嚴肅專業");
@@ -541,20 +542,23 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     );
   });
 
-  it("builds Amazon Gemini prompt strictly from user style reference with Emoji control and without past Threads posts", () => {
+  it("builds Amazon Gemini prompt strictly from Amazon style reference & rules without Feed rules or past Threads posts", () => {
     const prompt = buildAmazonGeminiSystemInstruction({
       styleReference: "🔥 今日必搶好物！先寫折後價，再列 3 個重點特色。",
       maxBodyLength: 380,
       channel: { id: "ch_shopping", name: "購物台" } as Channel,
       emojiLevel: "none",
-      writingRules: ["使用繁體中文書面語"],
+      amazonWritingRules: ["標題保留英文品牌名稱"],
     });
     expect(prompt).toContain("帖文風格參考");
     expect(prompt).toContain("今日必搶好物");
     expect(prompt).toContain("Paid link:");
     expect(prompt).toContain("購物台");
     expect(prompt).toContain("嚴禁使用任何 emoji");
-    expect(prompt).toContain("使用繁體中文書面語");
+    expect(prompt).toContain("繁體中文書面語");
+    expect(prompt).toContain("標題保留英文品牌名稱");
+    expect(prompt).not.toContain("帳號通用寫作規則");
+    expect(prompt).not.toContain("資訊帖文生成風格清單");
     expect(prompt).not.toContain("過往帖文範例");
     expect(prompt).not.toContain('{"content"');
   });
@@ -1611,13 +1615,26 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       channel: { id: "ch_shop", name: "購物台" } as Channel,
       emojiLevel: "light",
       amazonWritingRules: defaults.amazon_writing_rules,
-      writingRules: ["使用繁體中文書面語"],
     });
     expect(prompt).toContain("簡潔條列商品特色與原價／折後價對比");
     expect(prompt).toContain("【Amazon 帖文生成風格清單");
     expect(prompt).toContain("帖文【購物台】右方的標題除了品牌名稱保留英文，標題的產品要翻譯成中文");
     expect(prompt).toContain("如果價格小數點前多於4位數，不需要每3個數位加上\",\"");
     expect(prompt).toContain("標題不用加上折後的價格");
+    expect(prompt).not.toContain("【帳號通用寫作規則");
+    expect(prompt).not.toContain("【資訊帖文生成風格清單");
+
+    // Flyer prompt is also strictly isolated from Feed writing rules
+    const flyerPrompt = buildFlyerGeminiSystemInstruction({
+      maxBodyLength: 360,
+      channel: { id: "ch_shop", name: "購物台" } as Channel,
+      emojiLevel: "light",
+      selectedCount: 3,
+      currentYear: 2026,
+    });
+    expect(flyerPrompt).not.toContain("帳號長期寫作規則");
+    expect(flyerPrompt).not.toContain("資訊帖文生成風格清單");
+    expect(flyerPrompt).not.toContain("過往帖文範例");
   });
 
   it("deduplicates and merges cross-source events safely without false positives, and respects tombstones", () => {

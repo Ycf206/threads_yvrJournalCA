@@ -15,7 +15,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -23,7 +22,6 @@ import {
 } from "lucide-react";
 import {
   GEMINI_MODELS,
-  PAST_POSTS_LIMIT_OPTIONS,
   THINKING_LEVEL_LABELS,
   type Channel,
   type SystemStatus,
@@ -46,21 +44,13 @@ interface SettingsTabProps {
 }
 
 export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTabProps) {
-  // Gemini style & writing rules list
-  const [usePastPosts, setUsePastPosts] = useState(status.geminiUsePastPosts);
-  const [pastPostsLimit, setPastPostsLimit] = useState(status.geminiPastPostsLimit);
-  const [defaultMaxLengthInput, setDefaultMaxLengthInput] = useState(
-    String(status.geminiDefaultMaxLength)
-  );
-  const [writingRules, setWritingRules] = useState<string[]>(status.geminiWritingRules);
-  const [newRuleText, setNewRuleText] = useState("");
-  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
-  const [editingRuleText, setEditingRuleText] = useState("");
-
   // API, Model & Database Settings
   const [geminiModel, setGeminiModel] = useState(status.geminiModel);
   const [geminiThinkingLevel, setGeminiThinkingLevel] = useState<ThinkingLevel>(
     status.geminiThinkingLevel || "low"
+  );
+  const [defaultMaxLengthInput, setDefaultMaxLengthInput] = useState(
+    String(status.geminiDefaultMaxLength)
   );
   const [autoRefreshToken, setAutoRefreshToken] = useState(status.autoRefreshThreadsToken);
   const [maxSourcesPerCronInput, setMaxSourcesPerCronInput] = useState(
@@ -89,18 +79,14 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
   const [busyChannelId, setBusyChannelId] = useState<string | null>(null);
 
   const channelsListRef = useRef<HTMLDivElement | null>(null);
-  const writingRulesListRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setGeminiModel(status.geminiModel);
     setGeminiThinkingLevel(status.geminiThinkingLevel || "low");
+    setDefaultMaxLengthInput(String(status.geminiDefaultMaxLength));
     setAutoRefreshToken(status.autoRefreshThreadsToken);
     setMaxSourcesPerCronInput(String(status.maxSourcesPerCron));
     setLogRetentionDays(normalizeLogRetention(status.logRetentionDays));
-    setUsePastPosts(status.geminiUsePastPosts);
-    setPastPostsLimit(status.geminiPastPostsLimit);
-    setDefaultMaxLengthInput(String(status.geminiDefaultMaxLength));
-    setWritingRules(status.geminiWritingRules);
   }, [status]);
 
   function commitMaxLength() {
@@ -156,36 +142,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
       setGeminiThinkingLevel(nextLevel);
     }
     void autoSavePatch({ geminiModel: nextModelId, geminiThinkingLevel: nextLevel });
-  }
-
-  // Writing rules list CRUD (auto-saves immediately)
-  function handleAddWritingRule(e: React.FormEvent) {
-    e.preventDefault();
-    const text = newRuleText.trim();
-    if (!text) return;
-    const next = [...writingRules, text];
-    setWritingRules(next);
-    setNewRuleText("");
-    requestAnimationFrame(() => {
-      const el = writingRulesListRef.current;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    });
-    void autoSavePatch({ geminiWritingRules: next });
-  }
-
-  function handleSaveEditedRule(idx: number) {
-    const text = editingRuleText.trim();
-    if (!text) return;
-    const next = writingRules.map((r, i) => (i === idx ? text : r));
-    setWritingRules(next);
-    setEditingRuleIdx(null);
-    void autoSavePatch({ geminiWritingRules: next });
-  }
-
-  function handleDeleteWritingRule(idx: number) {
-    const next = writingRules.filter((_, i) => i !== idx);
-    setWritingRules(next);
-    void autoSavePatch({ geminiWritingRules: next });
   }
 
   async function handlePruneFeedNow() {
@@ -321,8 +277,8 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
         </div>
       )}
 
-      {/* Top 2-Column Compact Grid: Channels + Gemini Writing Style */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Main 2-Column Grid: Left = Channels, Right = Gemini API + Threads API + Database & Schedule */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
         {/* Left: Channels List */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 lg:col-span-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -339,14 +295,14 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
                 value={newChannelName}
                 onChange={(e) => setNewChannelName(e.target.value)}
                 placeholder="新增分台..."
-                className="min-w-0 flex-1 sm:w-36 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                className="min-w-0 flex-1 sm:w-36 rounded-lg border border-slate-300 px-2.5 py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={addingChannel || !newChannelName.trim()}
                 title="新增分台"
                 aria-label="新增分台"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 {addingChannel ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -359,7 +315,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
 
           <div
             ref={channelsListRef}
-            className="max-h-72 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200"
+            className="max-h-72 lg:max-h-[28rem] divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200"
           >
             {channels.map((ch) => {
               const isEditing = editingChannelId === ch.id;
@@ -384,14 +340,14 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
                             setEditingChannelId(null);
                           }
                         }}
-                        className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-xs focus:outline-none"
+                        className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
                       />
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleRenameChannel(ch.id)}
                         title="儲存"
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
+                        className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
                       >
                         <Check className="h-3.5 w-3.5" />
                       </button>
@@ -399,7 +355,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
                         type="button"
                         onClick={() => setEditingChannelId(null)}
                         title="取消"
-                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
+                        className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -417,7 +373,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
                           }}
                           title="編輯名稱"
                           aria-label="編輯名稱"
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                          className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                         >
                           <Edit3 className="h-3.5 w-3.5" />
                         </button>
@@ -427,7 +383,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
                           onClick={() => void handleDeleteChannel(ch)}
                           title="刪除分台"
                           aria-label="刪除分台"
-                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -440,428 +396,265 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
           </div>
         </section>
 
-        {/* Right: Gemini Style (Auto-Save, Past Posts >= 10, Structured Writing Rules List) */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 lg:col-span-7">
-          <div className="flex items-center gap-2">
-            <div className="rounded-lg bg-violet-50 p-1.5 text-violet-700">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <h2 className="text-sm font-semibold text-slate-900">Gemini 帖文風格</h2>
-          </div>
-
-          <div className="flex flex-col sm:flex-row items-stretch gap-2 text-xs">
-            <div className="flex flex-1 flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-              <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={usePastPosts}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setUsePastPosts(next);
-                    void autoSavePatch({ geminiUsePastPosts: next });
-                  }}
-                  className="rounded border-slate-300"
-                />
-                自動打包 Threads 過往帖文給 Gemini 參考風格
-              </label>
-              <div className="flex items-center gap-1.5">
-                <span className="text-slate-500">參考篇數</span>
-                <select
-                  aria-label="參考篇數"
-                  disabled={!usePastPosts}
-                  value={pastPostsLimit}
-                  onChange={(e) => {
-                    const next = Number(e.target.value);
-                    setPastPostsLimit(next);
-                    void autoSavePatch({ geminiPastPostsLimit: next });
-                  }}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:opacity-50"
-                >
-                  {PAST_POSTS_LIMIT_OPTIONS.map((n) => (
-                    <option key={n} value={n}>
-                      {n} 篇
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="flex shrink-0 items-center justify-between sm:justify-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-              <span className="font-medium text-slate-600 whitespace-nowrap">字數上限</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                aria-label="字數上限"
-                value={defaultMaxLengthInput}
-                onChange={(e) => setDefaultMaxLengthInput(e.target.value.replace(/\D/g, ""))}
-                onBlur={commitMaxLength}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.currentTarget.blur();
-                  }
-                }}
-                placeholder="450"
-                className="w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-center font-mono text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
-              />
-            </div>
-          </div>
-
-          {/* Long-term Writing Rules List (Add / Edit / Delete, auto-saved) */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="text-[11px] font-medium text-slate-600">
-                長期寫作指令清單 ({writingRules.length})
-              </label>
-            </div>
-
-            <form onSubmit={handleAddWritingRule} className="flex gap-1.5">
-              <input
-                type="text"
-                value={newRuleText}
-                onChange={(e) => setNewRuleText(e.target.value)}
-                placeholder="新增寫作規則（例：金額統一標示 CAD、避免誇張標題）..."
-                className="min-w-0 flex-1 rounded-xl border border-slate-300 px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!newRuleText.trim()}
-                title="新增規則"
-                aria-label="新增規則"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </form>
-
-            <div
-              ref={writingRulesListRef}
-              className="max-h-56 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200"
-            >
-              {writingRules.length === 0 ? (
-                <div className="py-4 text-center text-[11px] text-slate-400">
-                  尚未加入額外寫作規則
+        {/* Right: Gemini API, Threads API, and Database & Schedule (in former Gemini Style position) */}
+        <div className="space-y-4 lg:col-span-7">
+          {/* Card 1: Gemini API */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
+                  <KeyRound className="h-4 w-4" />
                 </div>
-              ) : (
-                writingRules.map((rule, idx) => {
-                  const isEditing = editingRuleIdx === idx;
-                  return (
-                    <div
-                      key={idx}
-                      className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
-                    >
-                      {isEditing ? (
-                        <div className="flex flex-1 items-center gap-1.5">
-                          <input
-                            type="text"
-                            autoFocus
-                            value={editingRuleText}
-                            onChange={(e) => setEditingRuleText(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                handleSaveEditedRule(idx);
-                              } else if (e.key === "Escape") {
-                                setEditingRuleIdx(null);
-                              }
-                            }}
-                            className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-xs focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => handleSaveEditedRule(idx)}
-                            title="確定"
-                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
-                          >
-                            <Check className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingRuleIdx(null)}
-                            title="取消"
-                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      ) : (
-                        <>
-                          <span className="flex-1 leading-relaxed text-slate-800 break-words">
-                            {rule}
-                          </span>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingRuleIdx(idx);
-                                setEditingRuleText(rule);
-                              }}
-                              title="編輯規則"
-                              aria-label="編輯規則"
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteWritingRule(idx)}
-                              title="刪除規則"
-                              aria-label="刪除規則"
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* Bottom Cards: Gemini API, Threads API, Database & Schedule */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {/* Card 1: Gemini API */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
-                <KeyRound className="h-4 w-4" />
+                <h2 className="text-sm font-semibold text-slate-900">Gemini API</h2>
+                <SecretBadge ok={status.secrets.geminiConfigured} />
               </div>
-              <h2 className="text-sm font-semibold text-slate-900">Gemini API</h2>
-              <SecretBadge ok={status.secrets.geminiConfigured} />
-            </div>
-            <button
-              type="button"
-              disabled={testingSvc !== null}
-              onClick={() => void handleTestService("gemini")}
-              title="測試 Gemini 連線"
-              aria-label="測試 Gemini 連線"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
-            >
-              {testingSvc === "gemini" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Zap className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">模型</label>
-              <select
-                value={geminiModel}
-                onChange={(e) => handleSelectGeminiModel(e.target.value)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              >
-                {GEMINI_MODELS.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">思考深度</label>
-              <select
-                value={geminiThinkingLevel}
-                onChange={(e) => {
-                  const next = e.target.value as ThinkingLevel;
-                  setGeminiThinkingLevel(next);
-                  void autoSavePatch({ geminiThinkingLevel: next });
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              >
-                {currentModelMeta.supportedThinkingLevels.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {THINKING_LEVEL_LABELS[lvl]}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </section>
-
-        {/* Card 2: Meta Threads API */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="rounded-lg bg-slate-900 px-2 py-1 text-xs font-black text-white">
-                @
-              </div>
-              <h2 className="text-sm font-semibold text-slate-900">Threads API</h2>
-              <SecretBadge
-                ok={
-                  status.secrets.threadsTokenConfigured &&
-                  status.secrets.threadsAppSecretConfigured
-                }
-              />
-            </div>
-            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 disabled={testingSvc !== null}
-                onClick={() => void handleTestService("threads")}
-                title="測試 Threads 連線"
-                aria-label="測試 Threads 連線"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                onClick={() => void handleTestService("gemini")}
+                title="測試 Gemini 連線"
+                aria-label="測試 Gemini 連線"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
               >
-                {testingSvc === "threads" ? (
+                {testingSvc === "gemini" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Zap className="h-3.5 w-3.5" />
                 )}
               </button>
-              <button
-                type="button"
-                disabled={refreshingToken}
-                onClick={() => void handleRefreshThreadsToken()}
-                title="立即續期 60 天憑證"
-                aria-label="立即續期 60 天憑證"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshingToken ? "animate-spin" : ""}`} />
-              </button>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoRefreshToken}
-                onChange={(e) => {
-                  const next = e.target.checked;
-                  setAutoRefreshToken(next);
-                  void autoSavePatch({ autoRefreshThreadsToken: next });
-                }}
-                className="rounded border-slate-300"
-              />
-              自動續期 60 天憑證
-            </label>
-            {status.threadsToken.expiresAt && (
-              <span className="font-medium text-emerald-700">
-                尚餘 {status.threadsToken.daysRemaining ?? "?"} 天
-              </span>
-            )}
-          </div>
-
-          <div className="flex gap-1.5">
-            <input
-              type="password"
-              value={shortTokenInput}
-              onChange={(e) => setShortTokenInput(e.target.value)}
-              placeholder="貼上短期 Token 換取 60 天..."
-              className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={exchangingToken || !shortTokenInput.trim()}
-              onClick={() => void handleExchangeShortToken()}
-              title="換取 60 天長效憑證"
-              aria-label="換取 60 天長效憑證"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
-            >
-              {exchangingToken ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ArrowRightLeft className="h-3.5 w-3.5" />
-              )}
-            </button>
-          </div>
-
-          {exchangedLongToken && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10px]">
-              <code className="flex-1 truncate font-mono text-emerald-900">
-                {exchangedLongToken}
-              </code>
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard.writeText(exchangedLongToken);
-                  notify("info", "已複製長效 Token");
-                }}
-                title="複製"
-                className="text-emerald-700 hover:text-emerald-900"
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </section>
-
-        {/* Card 3: Independent Database & Schedule Card */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 md:col-span-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <div className="rounded-lg bg-sky-50 p-1.5 text-sky-700">
-                <Database className="h-4 w-4" />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">模型</label>
+                <select
+                  value={geminiModel}
+                  onChange={(e) => handleSelectGeminiModel(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                >
+                  {GEMINI_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <h2 className="text-sm font-semibold text-slate-900">資料庫與排程</h2>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">思考深度</label>
+                <select
+                  value={geminiThinkingLevel}
+                  onChange={(e) => {
+                    const next = e.target.value as ThinkingLevel;
+                    setGeminiThinkingLevel(next);
+                    void autoSavePatch({ geminiThinkingLevel: next });
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
+                >
+                  {currentModelMeta.supportedThinkingLevels.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {THINKING_LEVEL_LABELS[lvl]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">字數上限</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="字數上限"
+                  value={defaultMaxLengthInput}
+                  onChange={(e) => setDefaultMaxLengthInput(e.target.value.replace(/\D/g, ""))}
+                  onBlur={commitMaxLength}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="450"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
             </div>
-            <button
-              type="button"
-              disabled={pruningFeed}
-              onClick={() => void handlePruneFeedNow()}
-              title="立即清理過期資訊"
-              aria-label="立即清理過期資訊"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-            >
-              <Eraser className={`h-3.5 w-3.5 ${pruningFeed ? "animate-pulse" : ""}`} />
-            </button>
-          </div>
+          </section>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                系統日誌保留天數
-              </label>
-              <select
-                value={logRetentionDays}
-                onChange={(e) => {
-                  const next = Number(e.target.value);
-                  setLogRetentionDays(next);
-                  void autoSavePatch({ logRetentionDays: next });
-                }}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-              >
-                {LOG_RETENTION_OPTIONS.map((d) => (
-                  <option key={d} value={d}>
-                    {d} 天
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-600">
-                單次排程抓取上限
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                aria-label="單次排程抓取上限"
-                value={maxSourcesPerCronInput}
-                onChange={(e) => setMaxSourcesPerCronInput(e.target.value.replace(/\D/g, ""))}
-                onBlur={commitMaxSourcesPerCron}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.currentTarget.blur();
+          {/* Card 2: Meta Threads API */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="rounded-lg bg-slate-900 px-2 py-1 text-xs font-black text-white">
+                  @
+                </div>
+                <h2 className="text-sm font-semibold text-slate-900">Threads API</h2>
+                <SecretBadge
+                  ok={
+                    status.secrets.threadsTokenConfigured &&
+                    status.secrets.threadsAppSecretConfigured
                   }
-                }}
-                placeholder="6"
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-slate-900 focus:outline-none"
-              />
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={testingSvc !== null}
+                  onClick={() => void handleTestService("threads")}
+                  title="測試 Threads 連線"
+                  aria-label="測試 Threads 連線"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  {testingSvc === "threads" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Zap className="h-3.5 w-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={refreshingToken}
+                  onClick={() => void handleRefreshThreadsToken()}
+                  title="立即續期 60 天憑證"
+                  aria-label="立即續期 60 天憑證"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingToken ? "animate-spin" : ""}`} />
+                </button>
+              </div>
             </div>
-          </div>
-        </section>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoRefreshToken}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setAutoRefreshToken(next);
+                    void autoSavePatch({ autoRefreshThreadsToken: next });
+                  }}
+                  className="rounded border-slate-300"
+                />
+                自動續期 60 天憑證
+              </label>
+              {status.threadsToken.expiresAt && (
+                <span className="font-medium text-emerald-700">
+                  尚餘 {status.threadsToken.daysRemaining ?? "?"} 天
+                </span>
+              )}
+            </div>
+
+            <div className="flex gap-1.5">
+              <input
+                type="password"
+                value={shortTokenInput}
+                onChange={(e) => setShortTokenInput(e.target.value)}
+                placeholder="貼上短期 Token 換取 60 天..."
+                className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={exchangingToken || !shortTokenInput.trim()}
+                onClick={() => void handleExchangeShortToken()}
+                title="換取 60 天長效憑證"
+                aria-label="換取 60 天長效憑證"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {exchangingToken ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {exchangedLongToken && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[10px]">
+                <code className="flex-1 truncate font-mono text-emerald-900">
+                  {exchangedLongToken}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(exchangedLongToken);
+                    notify("info", "已複製長效 Token");
+                  }}
+                  title="複製"
+                  className="text-emerald-700 hover:text-emerald-900"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Card 3: Database & Schedule */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="rounded-lg bg-sky-50 p-1.5 text-sky-700">
+                  <Database className="h-4 w-4" />
+                </div>
+                <h2 className="text-sm font-semibold text-slate-900">資料庫與排程</h2>
+              </div>
+              <button
+                type="button"
+                disabled={pruningFeed}
+                onClick={() => void handlePruneFeedNow()}
+                title="立即清理過期資訊"
+                aria-label="立即清理過期資訊"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <Eraser className={`h-3.5 w-3.5 ${pruningFeed ? "animate-pulse" : ""}`} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  系統日誌保留天數
+                </label>
+                <select
+                  value={logRetentionDays}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    setLogRetentionDays(next);
+                    void autoSavePatch({ logRetentionDays: next });
+                  }}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                >
+                  {LOG_RETENTION_OPTIONS.map((d) => (
+                    <option key={d} value={d}>
+                      {d} 天
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                  單次排程抓取上限
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="單次排程抓取上限"
+                  value={maxSourcesPerCronInput}
+                  onChange={(e) => setMaxSourcesPerCronInput(e.target.value.replace(/\D/g, ""))}
+                  onBlur={commitMaxSourcesPerCron}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="6"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
 
-      {/* Cloudflare 免費額度檢查 (Moved from Sources tab, simplified & updated limits) */}
+      {/* Cloudflare 免費額度檢查 */}
       <QuotaCheckCard quota={status.quota} />
     </div>
   );

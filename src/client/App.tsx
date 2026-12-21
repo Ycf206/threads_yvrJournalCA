@@ -264,6 +264,22 @@ export function App() {
     setRefreshSignal((s) => s + 1);
   }, [loadBootstrap]);
 
+  const handleFeedStyleSaved = useCallback(
+    (next: { usePastPosts: boolean; pastPostsLimit: number; writingRules: string[] }) => {
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              geminiUsePastPosts: next.usePastPosts,
+              geminiPastPostsLimit: next.pastPostsLimit,
+              geminiWritingRules: next.writingRules,
+            }
+          : prev
+      );
+    },
+    []
+  );
+
   const handleAmazonStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
     setStatus((prev) =>
       prev
@@ -450,9 +466,13 @@ export function App() {
                   channels={channels}
                   sources={sources}
                   defaultTone={status.geminiDefaultTone}
+                  initialUsePastPosts={status.geminiUsePastPosts}
+                  initialPastPostsLimit={status.geminiPastPostsLimit}
+                  initialWritingRules={status.geminiWritingRules}
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
+                  onStyleSettingsSaved={handleFeedStyleSaved}
                   onDataMutated={handleDataMutated}
                   notify={notify}
                 />
