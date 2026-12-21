@@ -5,7 +5,6 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
-  type AmazonDeal,
   type AmazonDealOptions,
   type AnalyticsSummary,
   type Channel,
@@ -52,8 +51,6 @@ import {
 } from "./services/crawler";
 import {
   AMAZON_DEAL_FEEDS,
-  buildEnrichedAmazonProductInfo,
-  fetchAmazonCaProductDetails,
   isAmazonFeedDue,
   listTodayAmazonDeals,
   syncAmazonDeals,
@@ -2415,100 +2412,6 @@ app.post("/api/amazon/deals/sync", async (c) => {
     await writeLog(c.env.DB, "error", "amazon", `手動同步 Amazon Deals RSS 失敗：${msg}`);
     return c.json({ ok: false, error: msg }, 400);
   }
-});
-
-app.post("/api/amazon/deals/:id/enrich", async (c) => {
-  const id = c.req.param("id");
-  const deal = await c.env.DB.prepare(
-    `SELECT * FROM amazon_deals WHERE id = ? AND is_deleted = 0`
-  )
-    .bind(id)
-    .first<AmazonDeal>();
-
-  if (!deal) {
-    return c.json({ error: "找不到該 Amazon 優惠項目" }, 404);
-  }
-
-  const asin =
-    deal.asin?.trim().toUpperCase() ||
-    deal.amazon_url?.match(/\/dp\/([A-Z0-9]{10})/i)?.[1]?.toUpperCase() ||
-    deal.camel_url.match(/\/product\/([A-Z0-9]{10})/i)?.[1]?.toUpperCase() ||
-    null;
-
-  if (!asin) {
-    return c.json({
-      ok: true,
-      enriched: false,
-      fullTitle: deal.title,
-      currentPrice: deal.current_price,
-      originalPrice: deal.original_price,
-      bullets: [] as string[],
-      productInfo: deal.price_summary,
-    });
-  }
-
-  const details = await fetchAmazonCaProductDetails(asin, 7_000);
-  const enriched = Boolean(
-    !details.blockedByBotCheck &&
-      (details.fullTitle || details.currentPrice || details.bullets.length > 0)
-  );
-  const fullTitle = details.fullTitle || deal.title;
-  const productInfo = enriched
-    ? buildEnrichedAmazonProductInfo({
-        fallbackPriceSummary: deal.price_summary,
-        fallbackOriginalPrice: deal.original_price,
-        pageCurrentPrice: details.currentPrice,
-        pageOriginalPrice: details.originalPrice,
-        bullets: details.bullets,
-      })
-    : deal.price_summary;
-
-  // Upgrade cached truncated title in D1 when Amazon.ca returns a full untruncated title
-  if (
-    details.fullTitle &&
-    !details.fullTitle.includes("...") &&
-    details.fullTitle !== deal.title
-  ) {
-    await c.env.DB.prepare(
-      `UPDATE amazon_deals
-       SET title = ?
-       WHERE id = ? OR (fetched_date = ? AND UPPER(asin) = ? AND title LIKE '%...%')`
-    )
-      .bind(details.fullTitle, deal.id, deal.fetched_date, asin)
-      .run()
-      .catch(() => undefined);
-  }
-
-  if (!enriched) {
-    await writeLog(
-      c.env.DB,
-      "warn",
-      "amazon",
-      `無法自動讀取 Amazon.ca 商品頁（${asin} · ${details.failureReason ?? "unknown"}${
-        details.httpStatus ? ` · HTTP ${details.httpStatus}` : ""
-      }）`,
-      {
-        asin,
-        dealId: deal.id,
-        httpStatus: details.httpStatus ?? null,
-        blocked: Boolean(details.blockedByBotCheck),
-        reason: details.failureReason ?? "unknown",
-      }
-    );
-  }
-
-  return c.json({
-    ok: true,
-    enriched,
-    blocked: Boolean(details.blockedByBotCheck),
-    httpStatus: details.httpStatus ?? null,
-    reason: details.failureReason ?? null,
-    fullTitle,
-    currentPrice: details.currentPrice || deal.current_price,
-    originalPrice: details.originalPrice || deal.original_price,
-    bullets: details.bullets,
-    productInfo,
-  });
 });
 
 app.delete("/api/amazon/deals/:id", async (c) => {
