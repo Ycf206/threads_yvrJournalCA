@@ -229,13 +229,19 @@ function buildEventDetailData(item: FeedItem): ParsedEventDetailData {
   }
   const locationText = locationFromSummary || metaLoc || null;
 
+  const isVancityEvent =
+    item.source_id === "src_vancity_events" ||
+    /^https?:\/\/(?:www\.)?vancity\.me\/events\//i.test(item.url);
+
   return {
     dateText,
     timeText,
     locationText,
     extraText: extraLines.join("\n"),
     officialWebsite,
-    detailsEnriched: Boolean(meta.detailsEnriched),
+    detailsEnriched: isVancityEvent
+      ? Boolean(meta.vancityApiEnriched)
+      : Boolean(meta.detailsEnriched),
   };
 }
 
@@ -679,11 +685,24 @@ export const EventsTab = memo(function EventsTab({
   const primarySectionTitle =
     listScope === "day"
       ? selectedDate === todayDate
-        ? "今日活動"
+        ? "今日"
         : selectedDate === tomorrowDate
-          ? "明日活動"
-          : `${formatSelectedDateHeading(selectedDate)} 活動`
-      : "今日及未來活動";
+          ? "明日"
+          : formatSelectedDateHeading(selectedDate)
+      : "今日及未來";
+
+  function handleStepDay(delta: number) {
+    const nextDate = shiftDateStr(selectedDate, delta);
+    if (nextDate < todayDate) return;
+    userSelectedDateRef.current = true;
+    setSelectedDate(nextDate);
+    const nextMonth = nextDate.slice(0, 7);
+    if (nextMonth !== currentMonth) {
+      setCurrentMonth(nextMonth);
+    }
+    setHighlightedEventId(null);
+    setListScope("day");
+  }
 
   function handleChangeMonth(delta: number) {
     userSelectedDateRef.current = true;
@@ -831,6 +850,7 @@ export const EventsTab = memo(function EventsTab({
             ev.id === item.id
               ? {
                   ...ev,
+                  title: res.item.title || ev.title,
                   summary: res.item.summary,
                   metadata_json: res.item.metadata_json,
                   image_url: res.item.image_url || ev.image_url,
@@ -876,6 +896,24 @@ export const EventsTab = memo(function EventsTab({
         tone: defaultTone === "serious" ? "serious" : "casual",
         includeSourceUrl: true,
       });
+      if (res.draft.source_url && res.draft.source_url !== item.url) {
+        const discoveredUrl = res.draft.source_url;
+        setEvents((prev) =>
+          prev.map((ev) => {
+            if (ev.id !== item.id) return ev;
+            try {
+              const meta = JSON.parse(ev.metadata_json || "{}") as Record<string, unknown>;
+              if (meta.officialWebsite === discoveredUrl) return ev;
+              return {
+                ...ev,
+                metadata_json: JSON.stringify({ ...meta, officialWebsite: discoveredUrl }),
+              };
+            } catch {
+              return ev;
+            }
+          })
+        );
+      }
       const metaBits: string[] = [];
       if (res.articleEnriched) metaBits.push("已讀取原文");
       metaBits.push("已套用活動風格設定");
@@ -1411,14 +1449,36 @@ export const EventsTab = memo(function EventsTab({
         <section className="min-w-0 flex flex-col overflow-x-clip lg:overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs lg:col-span-5 xl:col-span-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7.5rem)]">
           <div className="shrink-0 border-b border-slate-200 bg-slate-50/70 px-3.5 py-2.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-900">
-                <CalendarDays className="h-4 w-4 text-indigo-600 shrink-0" />
-                <span className="truncate">
+              <div className="flex min-w-0 items-center gap-1 text-xs sm:text-sm font-semibold text-slate-900">
+                <button
+                  type="button"
+                  disabled={listScope === "day" && selectedDate <= todayDate}
+                  onClick={() =>
+                    listScope === "day" ? handleStepDay(-1) : handleChangeMonth(-1)
+                  }
+                  title={listScope === "day" ? "上一日" : "上個月"}
+                  aria-label={listScope === "day" ? "上一日" : "上個月"}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <span className="truncate px-0.5">
                   {listScope === "day"
-                    ? `${formatSelectedDateHeading(selectedDate)} 活動`
-                    : `${formatMonthHeading(currentMonth)} 全部活動`}
+                    ? formatSelectedDateHeading(selectedDate)
+                    : formatMonthHeading(currentMonth)}
                 </span>
-                <span className="shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                <button
+                  type="button"
+                  onClick={() =>
+                    listScope === "day" ? handleStepDay(1) : handleChangeMonth(1)
+                  }
+                  title={listScope === "day" ? "下一日" : "下個月"}
+                  aria-label={listScope === "day" ? "下一日" : "下個月"}
+                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+                <span className="ml-0.5 shrink-0 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
                   {displayedEvents.length}
                 </span>
               </div>
@@ -1532,7 +1592,7 @@ export const EventsTab = memo(function EventsTab({
                     >
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-950">
                         <Clock className="h-3.5 w-3.5 text-emerald-600" />
-                        進行中活動
+                        進行中
                         <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
                           {ongoingEvents.length}
                         </span>
@@ -1566,11 +1626,11 @@ export const EventsTab = memo(function EventsTab({
                   <div className="px-4 py-8 text-center text-xs text-slate-400">
                     {listScope === "day"
                       ? selectedDate === todayDate
-                        ? "今日暫無新開始的活動，可展開上方「進行中活動」查看"
+                        ? "今日暫無新開始項目，可展開上方「進行中」查看"
                         : selectedDate === tomorrowDate
-                          ? "明日暫無新開始的活動，可展開上方「進行中活動」查看"
-                          : `${formatSelectedDateHeading(selectedDate)} 暫無當日新開始的活動，可展開上方「進行中活動」查看`
-                      : "本月暫無今日及未來新開始的活動，可展開上方「進行中活動」查看"}
+                          ? "明日暫無新開始項目，可展開上方「進行中」查看"
+                          : `${formatSelectedDateHeading(selectedDate)} 暫無當日新開始項目，可展開上方「進行中」查看`
+                      : "本月暫無今日及未來新開始項目，可展開上方「進行中」查看"}
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-100">

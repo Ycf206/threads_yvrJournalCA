@@ -20,6 +20,7 @@ export interface ExtractedPageContent {
   eventEndDate?: string | null;
   eventTimeText?: string | null;
   eventLocation?: string | null;
+  eventOfficialUrl?: string | null;
 }
 
 const VANCOUVER_HM_FMT = new Intl.DateTimeFormat("en-CA", {
@@ -266,6 +267,9 @@ function extractJsonLdSummary(html: string): {
   startDate?: string;
   endDate?: string;
   price?: string;
+  eventOfferUrl?: string;
+  eventUrl?: string;
+  eventSameAs?: string;
 } {
   const out: {
     headline?: string;
@@ -276,6 +280,9 @@ function extractJsonLdSummary(html: string): {
     startDate?: string;
     endDate?: string;
     price?: string;
+    eventOfferUrl?: string;
+    eventUrl?: string;
+    eventSameAs?: string;
   } = {};
   const scriptRe = /<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
@@ -290,11 +297,17 @@ function extractJsonLdSummary(html: string): {
     if (Array.isArray(obj["@graph"])) {
       visit(obj["@graph"], depth + 1);
     }
+    const nodeType = Array.isArray(obj["@type"])
+      ? obj["@type"].map(String).join(" ")
+      : String(obj["@type"] ?? "");
+    const isEventNode = /\bEvent\b|Festival|Exhibition|TheaterEvent|MusicEvent|SportsEvent|SocialEvent|FoodEvent|SaleEvent|ChildrensEvent|ComedyEvent|EducationEvent/i.test(
+      nodeType
+    );
+
     if (!out.headline && typeof obj.headline === "string" && obj.headline.trim()) {
       out.headline = cleanTextFragment(obj.headline).slice(0, 240);
     } else if (!out.headline && typeof obj.name === "string" && obj.name.trim()) {
-      const t = String(obj["@type"] ?? "");
-      if (/Article|NewsArticle|BlogPosting|Event|Product|Recipe/i.test(t)) {
+      if (/Article|NewsArticle|BlogPosting|Event|Product|Recipe/i.test(nodeType)) {
         out.headline = cleanTextFragment(obj.name).slice(0, 240);
       }
     }
@@ -312,6 +325,20 @@ function extractJsonLdSummary(html: string): {
     }
     if (!out.endDate && typeof obj.endDate === "string" && obj.endDate.trim()) {
       out.endDate = obj.endDate.trim();
+    }
+    if (isEventNode) {
+      if (!out.eventUrl && typeof obj.url === "string" && /^https?:\/\//i.test(obj.url.trim())) {
+        out.eventUrl = obj.url.trim();
+      }
+      if (!out.eventSameAs) {
+        const sameAsList = Array.isArray(obj.sameAs) ? obj.sameAs : [obj.sameAs];
+        for (const s of sameAsList) {
+          if (typeof s === "string" && /^https?:\/\//i.test(s.trim())) {
+            out.eventSameAs = s.trim();
+            break;
+          }
+        }
+      }
     }
     if (!out.location && obj.location && typeof obj.location === "object") {
       const rawLoc = Array.isArray(obj.location) ? obj.location[0] : obj.location;
@@ -337,13 +364,22 @@ function extractJsonLdSummary(html: string): {
         if (combinedLoc) out.location = combinedLoc.slice(0, 180);
       }
     }
-    if (!out.price && obj.offers && typeof obj.offers === "object") {
+    if (obj.offers && typeof obj.offers === "object") {
       const offers = Array.isArray(obj.offers)
         ? (obj.offers[0] as Record<string, unknown> | undefined)
         : (obj.offers as Record<string, unknown>);
-      if (offers && (typeof offers.price === "string" || typeof offers.price === "number")) {
-        const curr = typeof offers.priceCurrency === "string" ? offers.priceCurrency : "";
-        out.price = `${curr ? `${curr} ` : ""}${offers.price}`.trim();
+      if (offers) {
+        if (!out.price && (typeof offers.price === "string" || typeof offers.price === "number")) {
+          const curr = typeof offers.priceCurrency === "string" ? offers.priceCurrency : "";
+          out.price = `${curr ? `${curr} ` : ""}${offers.price}`.trim();
+        }
+        if (
+          !out.eventOfferUrl &&
+          typeof offers.url === "string" &&
+          /^https?:\/\//i.test(offers.url.trim())
+        ) {
+          out.eventOfferUrl = offers.url.trim();
+        }
       }
     }
   };
@@ -357,6 +393,188 @@ function extractJsonLdSummary(html: string): {
     }
   }
   return out;
+}
+
+const NON_OFFICIAL_EVENT_HOSTS = new Set([
+  "activevancouver.ca",
+  "vancity.me",
+  "604now.com",
+  "destinationvancouver.com",
+  "calendar.google.com",
+  "maps.google.com",
+  "maps.app.goo.gl",
+  "maps.apple.com",
+  "waze.com",
+  "outlook.live.com",
+  "outlook.office.com",
+  "calendar.yahoo.com",
+  "addtoany.com",
+  "sharethis.com",
+  "wa.me",
+  "api.whatsapp.com",
+  "wordpress.org",
+  "yoast.com",
+  "fontawesome.com",
+  "fonts.googleapis.com",
+  "gravatar.com",
+  "cloudflare.com",
+  "w3.org",
+  "schema.org",
+  "policies.google.com",
+  "play.google.com",
+  "apps.apple.com",
+]);
+
+function normalizeExternalEventOfficialUrl(rawUrl: string | null | undefined, pageUrl: string): string | null {
+  const resolved = resolveMaybeRelative(rawUrl, pageUrl);
+  if (!resolved || !isSafePublicPreviewUrl(resolved)) return null;
+  try {
+    const target = new URL(resolved);
+    const source = new URL(pageUrl);
+    const targetHost = target.hostname.toLowerCase().replace(/^www\./, "");
+    const sourceHost = source.hostname.toLowerCase().replace(/^www\./, "");
+    if (!targetHost || targetHost === sourceHost || targetHost.endsWith(`.${sourceHost}`)) {
+      return null;
+    }
+    if (NON_OFFICIAL_EVENT_HOSTS.has(targetHost)) return null;
+    if (
+      (targetHost === "google.com" || targetHost === "google.ca") &&
+      /^\/(?:maps|calendar|search)/i.test(target.pathname)
+    ) {
+      return null;
+    }
+    if (
+      /^(?:facebook\.com|fb\.com|twitter\.com|x\.com|linkedin\.com|pinterest\.com|reddit\.com|t\.me)$/.test(
+        targetHost
+      ) &&
+      /\/(?:sharer|share|intent|dialog|pin|submit)/i.test(target.pathname)
+    ) {
+      return null;
+    }
+    if (/\.ics(?:$|\?)/i.test(target.pathname)) return null;
+    return target.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts the real official event / ticket URL from an event aggregator HTML page
+ * (e.g. Active Vancouver's "Tickets" button, Vancity.me CTA links, 604 Now website links,
+ * or JSON-LD Event offers.url / url) while ignoring calendar, Google Maps, and share links.
+ */
+export function extractEventOfficialUrlFromHtml(
+  html: string,
+  finalUrl: string,
+  jsonLd?: ReturnType<typeof extractJsonLdSummary>
+): string | null {
+  const candidates: Array<{ url: string; score: number }> = [];
+  const addCandidate = (raw: string | null | undefined, score: number) => {
+    const clean = normalizeExternalEventOfficialUrl(raw, finalUrl);
+    if (!clean) return;
+    const existing = candidates.find((c) => c.url === clean);
+    if (existing) {
+      if (score > existing.score) existing.score = score;
+    } else {
+      candidates.push({ url: clean, score });
+    }
+  };
+
+  if (jsonLd) {
+    addCandidate(jsonLd.eventOfferUrl, 90);
+    addCandidate(jsonLd.eventUrl, 80);
+    addCandidate(jsonLd.eventSameAs, 55);
+  }
+
+  // Scan the page body excluding site-wide header/footer/nav chrome so sidebar CTA buttons are preserved
+  const bodyHtml = html.match(/<body\b[\s\S]*?<\/body>/i)?.[0] ?? html;
+  const contentWithoutChrome = bodyHtml
+    .replace(/<script\b[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[\s\S]*?<\/style>/gi, " ")
+    .replace(/<header\b[\s\S]*?<\/header>/gi, " ")
+    .replace(/<footer\b[\s\S]*?<\/footer>/gi, " ")
+    .replace(/<nav\b[\s\S]*?<\/nav>/gi, " ");
+
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let aMatch: RegExpExecArray | null;
+  while ((aMatch = anchorRe.exec(contentWithoutChrome)) !== null) {
+    const attrs = aMatch[1] ?? "";
+    const innerHtml = aMatch[2] ?? "";
+
+    const hrefMatch = attrs.match(/\bhref=(?:"([^"]+)"|'([^']+)')/i);
+    const dataUrlMatch = attrs.match(/\bdata-button-url=(?:"([^"]+)"|'([^']+)')/i);
+    const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? dataUrlMatch?.[1] ?? dataUrlMatch?.[2] ?? "";
+    if (!rawHref || /^(?:mailto:|tel:|javascript:|#)/i.test(rawHref.trim())) continue;
+
+    const cleanUrl = normalizeExternalEventOfficialUrl(rawHref, finalUrl);
+    if (!cleanUrl) continue;
+
+    const classAttr = (attrs.match(/\bclass=(?:"([^"]+)"|'([^']+)')/i)?.[1] ??
+      attrs.match(/\bclass=(?:"([^"]+)"|'([^']+)')/i)?.[2] ??
+      "").toLowerCase();
+    const convType = (attrs.match(/\bdata-conversion-type=(?:"([^"]+)"|'([^']+)')/i)?.[1] ??
+      attrs.match(/\bdata-conversion-type=(?:"([^"]+)"|'([^']+)')/i)?.[2] ??
+      "").toLowerCase();
+    const ariaLabel = cleanTextFragment(
+      attrs.match(/\baria-label=(?:"([^"]+)"|'([^']+)')/i)?.[1] ??
+        attrs.match(/\baria-label=(?:"([^"]+)"|'([^']+)')/i)?.[2] ??
+        ""
+    );
+    const linkText = cleanTextFragment(innerHtml);
+    const combinedLabel = `${linkText} ${ariaLabel}`.trim();
+
+    // Skip calendar, map, email-share, and generic site submission links
+    if (
+      /\b(?:calendar|share|address-link|map|social|newsletter|privacy|cookie)\b/i.test(classAttr) ||
+      /\b(?:google calendar|add to calendar|ical|google maps|open in google maps|share via|add your event|submit an event)\b/i.test(
+        combinedLabel
+      )
+    ) {
+      continue;
+    }
+
+    let score = 0;
+
+    if (/(?:event-tickets|ticket|event-website|official-website|register|booking)/i.test(convType)) {
+      score += 120;
+    }
+
+    if (
+      /\b(?:website-button|ticket-button|tickets-button|event-website|official-website|tribe-events-event-url|register-button|booking-button|buy-tickets|get-tickets|event-link)\b/i.test(
+        classAttr
+      )
+    ) {
+      score += 100;
+    }
+
+    if (
+      /^(?:get\s+)?tickets?$/i.test(linkText) ||
+      /^(?:buy\s+tickets?|book\s+(?:now|tickets?)|register(?:\s+now)?|rsvp|official\s+(?:website|site|page|link)|event\s+(?:website|site|page|link)|visit\s+(?:website|official\s+site)|view\s+(?:website|event|tickets?)|website|more\s+info(?:rmation)?|learn\s+more|購票|官方網站|活動官網|立即報名|報名)$/i.test(
+        linkText
+      )
+    ) {
+      score += 90;
+    } else if (
+      combinedLabel.length > 0 &&
+      combinedLabel.length <= 45 &&
+      /\b(?:tickets?|buy tickets|get tickets|register|rsvp|official website|event website|book now|visit website)\b/i.test(
+        combinedLabel
+      )
+    ) {
+      score += 65;
+    } else if (/^(?:https?:\/\/|www\.)/i.test(linkText) && linkText.length <= 120) {
+      // Explicit URL printed as anchor text (e.g. WordPress Tribe Events website row)
+      score += 60;
+    }
+
+    if (score >= 55) {
+      addCandidate(cleanUrl, score);
+    }
+  }
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0].url;
 }
 
 const ANTI_BOT_TITLE_RE =
@@ -493,6 +711,8 @@ export function extractPageContentFromHtml(html: string, finalUrl: string): Extr
     jsonLd.datePublished ||
     null;
 
+  const eventOfficialUrl = extractEventOfficialUrlFromHtml(html, finalUrl, jsonLd);
+
   return {
     url: finalUrl,
     domain: preview.domain,
@@ -506,6 +726,7 @@ export function extractPageContentFromHtml(html: string, finalUrl: string): Extr
     eventEndDate,
     eventTimeText,
     eventLocation,
+    eventOfficialUrl,
   };
 }
 

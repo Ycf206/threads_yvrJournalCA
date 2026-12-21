@@ -41,6 +41,7 @@ import {
   computeAlignedNextFetchIso,
   crawlSingleSource,
   fetchDestinationVancouverOfficialWebsite,
+  fetchVancityEventByUrl,
   getVancouverDateString,
   getVancouverDayStartUtcIso,
   getVancouverRetentionCutoffIso,
@@ -1143,7 +1144,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       if (
         typeof parsedMeta.officialWebsite === "string" &&
         /^https?:\/\//i.test(parsedMeta.officialWebsite) &&
-        !/^https?:\/\/(?:www\.)?(?:destinationvancouver|604now)\.com\/?$/i.test(
+        !/^https?:\/\/(?:www\.)?(?:destinationvancouver\.com|604now\.com|activevancouver\.ca|vancity\.me)\/?$/i.test(
           parsedMeta.officialWebsite.trim()
         )
       ) {
@@ -1156,28 +1157,44 @@ app.post("/api/feed/:id/generate", async (c) => {
       parsedMeta = {};
     }
 
+    const isEventItem = Boolean(
+      item.is_event === 1 || (EVENT_SOURCE_IDS as readonly string[]).includes(item.source_id)
+    );
+    const isVancityEventUrl = /^https?:\/\/(?:www\.)?vancity\.me\/events\//i.test(item.url);
+
     const needsDvLookup =
       !officialWebsite &&
       /^https?:\/\/(?:www\.)?destinationvancouver\.com\/events\/listings\//i.test(item.url);
 
+    const needsVancityLookup =
+      isVancityEventUrl &&
+      (!officialWebsite || !cachedArticleText || parsedMeta.vancityApiEnriched !== true);
+
+    // For event items without a known official link yet, also fetch the event page once so we can
+    // extract the real official/ticket link (e.g. Active Vancouver's Tickets button) for source_url.
+    // Note: Vancity.me is a client-side React SPA, so use Vancity's public events API instead of HTML fetch.
+    const needsOfficialUrlFetch =
+      isEventItem &&
+      !isVancityEventUrl &&
+      !officialWebsite &&
+      parsedMeta.officialWebsiteChecked !== true &&
+      shouldAutoFetchFullArticle(item.url);
+
     // Auto-fetch full original webpage text once (cached into metadata_json) so Gemini has real
     // prices, dates, airlines, venues, and details instead of a 1-sentence RSS teaser.
     const needsArticleFetch =
-      !cachedArticleText &&
-      item.summary.trim().length < 1800 &&
+      !isVancityEventUrl &&
+      ((!cachedArticleText && item.summary.trim().length < 1800) || needsOfficialUrlFetch) &&
       shouldAutoFetchFullArticle(item.url);
 
-    const isEventItem = Boolean(
-      item.is_event === 1 || (EVENT_SOURCE_IDS as readonly string[]).includes(item.source_id)
-    );
-
-    const [fetchedPage, dvLookup, crossSourceSiblings] = await Promise.all([
+    const [fetchedPage, dvLookup, vancityLookup, crossSourceSiblings] = await Promise.all([
       needsArticleFetch
         ? fetchPageContentForGemini(item.url, 6_500).catch(() => null)
         : Promise.resolve(null),
       needsDvLookup
         ? fetchDestinationVancouverOfficialWebsite(item.url)
         : Promise.resolve({ officialWebsite: null, bookingLink: null }),
+      needsVancityLookup ? fetchVancityEventByUrl(item.url) : Promise.resolve(null),
       isEventItem
         ? findCrossSourceEventSiblingsInDb(c.env.DB, item).catch(() => [])
         : Promise.resolve([]),
@@ -1185,7 +1202,10 @@ app.post("/api/feed/:id/generate", async (c) => {
 
     let articleText = cachedArticleText;
     let newlyFetchedArticle = false;
-    if (!articleText && fetchedPage?.bodyText && fetchedPage.bodyText.trim().length >= 100) {
+    if (!articleText && vancityLookup?.articleText && vancityLookup.articleText.trim().length >= 80) {
+      articleText = vancityLookup.articleText.trim().slice(0, 4500);
+      newlyFetchedArticle = true;
+    } else if (!articleText && fetchedPage?.bodyText && fetchedPage.bodyText.trim().length >= 100) {
       articleText = fetchedPage.bodyText.trim().slice(0, 4500);
       newlyFetchedArticle = true;
     }
@@ -1225,12 +1245,22 @@ app.post("/api/feed/:id/generate", async (c) => {
           if (loc) headerLinesList.push(`地點：${loc}`);
         }
 
-        // Supplement missing time or location from newly fetched page JSON-LD / structured text
-        if (fetchedPage?.eventTimeText && !/^時間：/m.test(joinedHeaders()) && !joinedHeaders().includes(fetchedPage.eventTimeText)) {
-          headerLinesList.push(`時間：${fetchedPage.eventTimeText}`);
+        // Supplement missing time or location from Vancity.me public API or newly fetched page HTML
+        const pageTimeText = vancityLookup?.timeText || fetchedPage?.eventTimeText || null;
+        const vancityLocationLine = vancityLookup
+          ? vancityLookup.venue
+            ? vancityLookup.address &&
+              !vancityLookup.venue.toLowerCase().includes(vancityLookup.address.toLowerCase())
+              ? `${vancityLookup.venue}（${vancityLookup.address}）`
+              : vancityLookup.venue
+            : vancityLookup.address || vancityLookup.city || null
+          : null;
+        const pageLocationText = vancityLocationLine || fetchedPage?.eventLocation || null;
+        if (pageTimeText && !/^時間：/m.test(joinedHeaders()) && !joinedHeaders().includes(pageTimeText)) {
+          headerLinesList.push(`時間：${pageTimeText}`);
         }
-        if (fetchedPage?.eventLocation && !/^地點：/m.test(joinedHeaders())) {
-          headerLinesList.push(`地點：${fetchedPage.eventLocation}`);
+        if (pageLocationText && !/^地點：/m.test(joinedHeaders())) {
+          headerLinesList.push(`地點：${pageLocationText}`);
         }
 
         // Supplement missing time, location, or official website from merged cross-source siblings
@@ -1296,9 +1326,25 @@ app.post("/api/feed/:id/generate", async (c) => {
       return articleText;
     })();
 
+    const discoveredOfficialWebsite =
+      dvLookup.officialWebsite ||
+      vancityLookup?.officialWebsite ||
+      (isEventItem ? fetchedPage?.eventOfficialUrl || null : null);
+    if (!officialWebsite && discoveredOfficialWebsite) {
+      officialWebsite = discoveredOfficialWebsite;
+    }
+
     const enrichedItem: FeedItem =
-      articleEnriched || mergedSummary !== item.summary
-        ? { ...item, summary: mergedSummary }
+      articleEnriched ||
+      mergedSummary !== item.summary ||
+      (officialWebsite && officialWebsite !== item.url) ||
+      Boolean(vancityLookup?.title && vancityLookup.title !== item.title)
+        ? {
+            ...item,
+            title: vancityLookup?.title || item.title,
+            summary: mergedSummary,
+            ...(officialWebsite ? { url: officialWebsite } : {}),
+          }
         : item;
 
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
@@ -1318,25 +1364,51 @@ app.post("/api/feed/:id/generate", async (c) => {
 
     // Run temporary R2 reference cleanup + feed item metadata/channel updates in parallel
     const postUpdateStmts: D1PreparedStatement[] = [];
-    const fetchedEventTime = isEventItem ? fetchedPage?.eventTimeText || null : null;
-    const fetchedEventLoc = isEventItem ? fetchedPage?.eventLocation || null : null;
-    if (dvLookup.officialWebsite || newlyFetchedArticle || fetchedEventTime || fetchedEventLoc) {
-      if (dvLookup.officialWebsite) {
-        officialWebsite = dvLookup.officialWebsite;
-      }
+    const fetchedEventTime = isEventItem
+      ? vancityLookup?.timeText || fetchedPage?.eventTimeText || null
+      : null;
+    const fetchedEventLoc = isEventItem
+      ? (vancityLookup?.venue
+          ? vancityLookup.address &&
+            !vancityLookup.venue.toLowerCase().includes(vancityLookup.address.toLowerCase())
+            ? `${vancityLookup.venue}（${vancityLookup.address}）`
+            : vancityLookup.venue
+          : vancityLookup?.address || vancityLookup?.city) ||
+        fetchedPage?.eventLocation ||
+        null
+      : null;
+    const checkedOfficialWebsite = Boolean(
+      isEventItem && (fetchedPage || dvLookup.officialWebsite || vancityLookup)
+    );
+    if (
+      discoveredOfficialWebsite ||
+      newlyFetchedArticle ||
+      fetchedEventTime ||
+      fetchedEventLoc ||
+      vancityLookup ||
+      (checkedOfficialWebsite && parsedMeta.officialWebsiteChecked !== true)
+    ) {
       const existingTime = typeof parsedMeta.timeText === "string" ? parsedMeta.timeText.trim() : "";
       const existingVenue = typeof parsedMeta.venue === "string" ? parsedMeta.venue.trim() : "";
       const updatedMeta = {
         ...parsedMeta,
-        ...(dvLookup.officialWebsite ? { officialWebsite: dvLookup.officialWebsite } : {}),
+        ...(officialWebsite ? { officialWebsite } : {}),
         ...(dvLookup.bookingLink ? { bookingLink: dvLookup.bookingLink } : {}),
         ...(newlyFetchedArticle ? { articleText } : {}),
-        ...(isEventItem && fetchedPage ? { detailsEnriched: true } : {}),
+        ...(isEventItem && (fetchedPage || vancityLookup) ? { detailsEnriched: true } : {}),
+        ...(vancityLookup ? { vancityApiEnriched: true } : {}),
+        ...(checkedOfficialWebsite ? { officialWebsiteChecked: true } : {}),
         ...(fetchedEventTime && !existingTime ? { timeText: fetchedEventTime } : {}),
-        ...(fetchedEventLoc && !existingVenue ? { venue: fetchedEventLoc } : {}),
+        ...(vancityLookup?.venue
+          ? { venue: vancityLookup.venue }
+          : fetchedEventLoc && !existingVenue
+            ? { venue: fetchedEventLoc }
+            : {}),
+        ...(vancityLookup?.address ? { address: vancityLookup.address } : {}),
+        ...(vancityLookup?.city ? { city: vancityLookup.city } : {}),
       };
-      let updatedSummary = item.summary;
-      if (isEventItem && (fetchedEventTime || fetchedEventLoc)) {
+      let updatedSummary = vancityLookup?.summary || item.summary;
+      if (!vancityLookup?.summary && isEventItem && (fetchedEventTime || fetchedEventLoc)) {
         const extraHeaders: string[] = [];
         if (fetchedEventTime && !/^時間：/m.test(updatedSummary)) {
           extraHeaders.push(`時間：${fetchedEventTime}`);
@@ -1353,8 +1425,8 @@ app.post("/api/feed/:id/generate", async (c) => {
       }
       postUpdateStmts.push(
         c.env.DB.prepare(
-          `UPDATE feed_items SET metadata_json = ?, summary = ? WHERE id = ?`
-        ).bind(JSON.stringify(updatedMeta), updatedSummary, item.id)
+          `UPDATE feed_items SET title = ?, metadata_json = ?, summary = ? WHERE id = ?`
+        ).bind(vancityLookup?.title || item.title, JSON.stringify(updatedMeta), updatedSummary, item.id)
       );
     }
     if (channel?.id && channel.id !== item.channel_id) {
@@ -1594,6 +1666,7 @@ app.post("/api/events/:id/enrich", async (c) => {
     parsedMeta = {};
   }
 
+  const isVancityEventUrl = /^https?:\/\/(?:www\.)?vancity\.me\/events\//i.test(item.url);
   const hasTime =
     (typeof parsedMeta.timeText === "string" && Boolean(parsedMeta.timeText.trim())) ||
     /^時間：/m.test(item.summary) ||
@@ -1602,6 +1675,47 @@ app.post("/api/events/:id/enrich", async (c) => {
     /^地點：/m.test(item.summary) ||
     (typeof parsedMeta.venue === "string" && Boolean(parsedMeta.venue.trim())) ||
     (typeof parsedMeta.address === "string" && Boolean(parsedMeta.address.trim()));
+  const hasOfficial =
+    typeof parsedMeta.officialWebsite === "string" && /^https?:\/\//i.test(parsedMeta.officialWebsite);
+
+  if (isVancityEventUrl) {
+    if ((hasTime && hasLocation && hasOfficial) || parsedMeta.vancityApiEnriched === true) {
+      return c.json({ ok: true, enriched: false, item });
+    }
+    const vancityData = await fetchVancityEventByUrl(item.url);
+    const nextMeta: Record<string, unknown> = {
+      ...parsedMeta,
+      detailsEnriched: true,
+      vancityApiEnriched: true,
+      officialWebsiteChecked: true,
+      ...(vancityData?.timeText ? { timeText: vancityData.timeText } : {}),
+      ...(vancityData?.venue ? { venue: vancityData.venue } : {}),
+      ...(vancityData?.address ? { address: vancityData.address } : {}),
+      ...(vancityData?.city ? { city: vancityData.city } : {}),
+      ...(vancityData?.officialWebsite ? { officialWebsite: vancityData.officialWebsite } : {}),
+      ...(vancityData?.articleText ? { articleText: vancityData.articleText } : {}),
+    };
+    const nextTitle = vancityData?.title || item.title;
+    const nextSummary = vancityData?.summary || item.summary;
+    const nextMetaJson = JSON.stringify(nextMeta);
+
+    await c.env.DB.prepare(
+      `UPDATE feed_items SET title = ?, summary = ?, metadata_json = ? WHERE id = ?`
+    )
+      .bind(nextTitle, nextSummary, nextMetaJson, item.id)
+      .run();
+
+    return c.json({
+      ok: true,
+      enriched: Boolean(vancityData),
+      item: {
+        ...item,
+        title: nextTitle,
+        summary: nextSummary,
+        metadata_json: nextMetaJson,
+      },
+    });
+  }
 
   if ((hasTime && hasLocation) || parsedMeta.detailsEnriched === true) {
     return c.json({ ok: true, enriched: false, item });
@@ -1626,6 +1740,10 @@ app.post("/api/events/:id/enrich", async (c) => {
   const discoveredLocation = !hasLocation ? fetchedPage?.eventLocation || null : null;
   const discoveredDesc = fetchedPage?.description?.trim() || null;
   const discoveredImage = !item.image_url && fetchedPage?.imageUrl ? fetchedPage.imageUrl : null;
+  const existingOfficial =
+    typeof parsedMeta.officialWebsite === "string" ? parsedMeta.officialWebsite.trim() : "";
+  const discoveredOfficialUrl =
+    !existingOfficial ? dvLookup.officialWebsite || fetchedPage?.eventOfficialUrl || null : null;
   const discoveredArticle =
     !(typeof parsedMeta.articleText === "string" && parsedMeta.articleText.trim().length >= 120) &&
     fetchedPage?.bodyText &&
@@ -1636,10 +1754,11 @@ app.post("/api/events/:id/enrich", async (c) => {
   const updatedMeta: Record<string, unknown> = {
     ...parsedMeta,
     detailsEnriched: true,
+    officialWebsiteChecked: true,
     ...(discoveredTime ? { timeText: discoveredTime } : {}),
     ...(discoveredLocation ? { venue: discoveredLocation } : {}),
     ...(discoveredArticle ? { articleText: discoveredArticle } : {}),
-    ...(dvLookup.officialWebsite ? { officialWebsite: dvLookup.officialWebsite } : {}),
+    ...(discoveredOfficialUrl ? { officialWebsite: discoveredOfficialUrl } : {}),
     ...(dvLookup.bookingLink ? { bookingLink: dvLookup.bookingLink } : {}),
   };
 
@@ -1692,7 +1811,9 @@ app.post("/api/events/:id/enrich", async (c) => {
 
   return c.json({
     ok: true,
-    enriched: Boolean(discoveredTime || discoveredLocation || discoveredDesc || discoveredImage),
+    enriched: Boolean(
+      discoveredTime || discoveredLocation || discoveredDesc || discoveredImage || discoveredOfficialUrl
+    ),
     item: {
       ...item,
       summary: nextSummary,

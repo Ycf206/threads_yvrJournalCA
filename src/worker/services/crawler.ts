@@ -547,6 +547,232 @@ export function parseTranslinkBannerJson(
 }
 
 const VANCITY_SITEMAP_URL = "https://vancity.me/sitemap.xml";
+const VANCITY_SUPABASE_REST_URL = "https://ltlorulpsirtwbinkfiw.supabase.co/rest/v1/events";
+// Public anon publishable key shipped in vancity.me's client bundle for public read-only events table
+const VANCITY_SUPABASE_ANON_KEY =
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imx0bG9ydWxwc2lydHdiaW5rZml3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3Njk3ODY1NzcsImV4cCI6MjA4NTM2MjU3N30.7roDGxWKUueZNsrVyIW-p0p4YujdjG5ln0_Wp7RFmEE";
+const VANCITY_SELECT_FIELDS =
+  "id,slug,event_name,date,start_time,end_time,type_of_event,venue_name,venue_address,neighborhood_or_city,price_min_cad,price_max_cad,ticket_link,source_link_1,source_link_2,about";
+
+function formatVancityPriceLabel(minRaw: unknown, maxRaw: unknown): string | null {
+  const minVal = typeof minRaw === "number" ? minRaw : Number(minRaw);
+  const maxVal = typeof maxRaw === "number" ? maxRaw : Number(maxRaw);
+  const hasMin = Number.isFinite(minVal) && minRaw !== null && minRaw !== "";
+  const hasMax = Number.isFinite(maxVal) && maxRaw !== null && maxRaw !== "";
+  if (!hasMin && !hasMax) return null;
+  if (hasMin && minVal === 0 && (!hasMax || maxVal === 0)) return "免費";
+  if (hasMin && hasMax && maxVal > minVal) {
+    return minVal === 0 ? `免費 – $${maxVal}` : `$${minVal} – $${maxVal}`;
+  }
+  const single = hasMin ? minVal : maxVal;
+  return single === 0 ? "免費" : `$${single}`;
+}
+
+function normalizeVancityTime(raw: unknown): string | null {
+  const s = String(raw ?? "").trim();
+  if (!s) return null;
+  const match = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?/);
+  if (!match) return null;
+  const hm = `${match[1].padStart(2, "0")}:${match[2]}`;
+  return hm === "00:00" || hm === "23:59" ? null : hm;
+}
+
+export function buildVancityEventsApiUrl(maxItems = 40, now: Date = new Date()): string {
+  const limit = Math.max(1, Math.min(60, Math.floor(maxItems)));
+  const todayStr = getVancouverDateString(now);
+  const [ty, tm, td] = todayStr.split("-").map(Number);
+  const horizonDateStr = new Date(Date.UTC(ty, tm - 1, td + 90, 12, 0, 0))
+    .toISOString()
+    .slice(0, 10);
+  const qs = new URLSearchParams({
+    select: VANCITY_SELECT_FIELDS,
+    order: "date.asc,start_time.asc",
+    limit: String(limit),
+  });
+  return `${VANCITY_SUPABASE_REST_URL}?${qs.toString()}&date=gte.${todayStr}&date=lte.${horizonDateStr}`;
+}
+
+function mapVancityEventRowToCandidate(
+  row: Record<string, unknown>,
+  nowIso: string
+): CrawledItemCandidate | null {
+  const slug = String(row.slug ?? "").trim();
+  const dateStr = String(row.date ?? "").trim().slice(0, 10);
+  const title = stripHtmlTags(String(row.event_name ?? "")).trim();
+  if (!slug || !title || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
+
+  const url = `https://vancity.me/events/${encodeURIComponent(slug)}`;
+  const startHm = normalizeVancityTime(row.start_time);
+  const endHm = normalizeVancityTime(row.end_time);
+  const timeText = combineTimeRange(startHm, endHm);
+
+  const venue = stripHtmlTags(String(row.venue_name ?? "")).trim();
+  const address = stripHtmlTags(String(row.venue_address ?? "")).trim();
+  const neighborhood = stripHtmlTags(String(row.neighborhood_or_city ?? "")).trim();
+  const locationSub = address || neighborhood;
+  const locationLine = venue
+    ? locationSub && !venue.toLowerCase().includes(locationSub.toLowerCase())
+      ? `${venue}（${locationSub}）`
+      : venue
+    : locationSub;
+
+  const priceLabel = formatVancityPriceLabel(row.price_min_cad, row.price_max_cad);
+  const category = stripHtmlTags(String(row.type_of_event ?? "")).trim();
+  const about = stripHtmlTags(String(row.about ?? "")).trim();
+
+  const officialWebsite =
+    normalizeExternalWebsiteUrl(String(row.ticket_link ?? "")) ??
+    normalizeExternalWebsiteUrl(String(row.source_link_1 ?? "")) ??
+    normalizeExternalWebsiteUrl(String(row.source_link_2 ?? "")) ??
+    null;
+
+  const summaryParts: string[] = [`活動日期：${dateStr}`];
+  if (timeText) summaryParts.push(`時間：${timeText}`);
+  if (locationLine) summaryParts.push(`地點：${locationLine}`);
+  if (priceLabel) summaryParts.push(`票價：${priceLabel}`);
+  if (category) summaryParts.push(`類別：${category}`);
+  if (about) summaryParts.push(about);
+
+  const slugWithoutDate = slug.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+
+  return {
+    externalId: extractStableExternalId(url, `vancity:${slugWithoutDate}:${dateStr}`),
+    title: title.slice(0, 260),
+    summary: summaryParts.join("\n").slice(0, 600),
+    url,
+    affiliateUrl: null,
+    imageUrl: null,
+    author: "Vancity.me Events",
+    priceText: dateStr,
+    publishedAt: nowIso,
+    isEvent: true,
+    eventStartDate: dateStr,
+    eventEndDate: dateStr,
+    metadata: {
+      parser: "vancity_events",
+      isUpcomingEvent: true,
+      vancityApiEnriched: true,
+      detailsEnriched: true,
+      officialWebsiteChecked: true,
+      startDate: dateStr,
+      endDate: dateStr,
+      timeText,
+      venue: venue || null,
+      address: address || null,
+      city: neighborhood || null,
+      priceLabel,
+      categoryTag: category || null,
+      officialWebsite,
+      ...(about.length >= 100 ? { articleText: about.slice(0, 4500) } : {}),
+    },
+  };
+}
+
+/**
+ * Parses public JSON rows returned by Vancity.me's read-only Supabase `events` table,
+ * preserving full date, time, venue/address, description, and official/ticket links.
+ */
+export function parseVancityEventsJson(
+  jsonText: string,
+  maxItems = 40,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+
+  const todayStr = getVancouverDateString(now);
+  const nowIso = now.toISOString();
+  const seenSlugs = new Set<string>();
+  const candidates: CrawledItemCandidate[] = [];
+
+  for (const entry of parsed) {
+    if (candidates.length >= maxItems) break;
+    if (!entry || typeof entry !== "object") continue;
+    const row = entry as Record<string, unknown>;
+    const slug = String(row.slug ?? "").trim();
+    if (!slug || seenSlugs.has(slug)) continue;
+    const dateStr = String(row.date ?? "").trim().slice(0, 10);
+    if (dateStr && dateStr < todayStr) continue;
+
+    const mapped = mapVancityEventRowToCandidate(row, nowIso);
+    if (!mapped) continue;
+    seenSlugs.add(slug);
+    candidates.push(mapped);
+  }
+
+  return candidates;
+}
+
+/**
+ * On-demand single-event lookup from Vancity.me's public events table so already-stored
+ * Vancity.me sitemap events immediately resolve their time, venue/address, description,
+ * and official ticket/event link when the user opens Details or clicks Generate.
+ */
+export async function fetchVancityEventByUrl(eventUrl: string): Promise<{
+  title: string | null;
+  summary: string | null;
+  timeText: string | null;
+  venue: string | null;
+  address: string | null;
+  city: string | null;
+  officialWebsite: string | null;
+  articleText: string | null;
+} | null> {
+  const match = eventUrl.match(/^https?:\/\/(?:www\.)?vancity\.me\/events\/([^/?#]+)/i);
+  if (!match?.[1]) return null;
+
+  let slug = match[1];
+  try {
+    slug = decodeURIComponent(slug);
+  } catch {
+    // keep raw slug
+  }
+  if (!slug) return null;
+
+  const apiUrl = `${VANCITY_SUPABASE_REST_URL}?select=${encodeURIComponent(VANCITY_SELECT_FIELDS)}&slug=eq.${encodeURIComponent(slug)}&limit=1`;
+  try {
+    const resp = await fetch(apiUrl, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "application/json",
+        apikey: VANCITY_SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${VANCITY_SUPABASE_ANON_KEY}`,
+      },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!resp.ok) return null;
+    const rows = (await resp.json()) as unknown;
+    if (!Array.isArray(rows) || rows.length === 0 || !rows[0] || typeof rows[0] !== "object") {
+      return null;
+    }
+    const mapped = mapVancityEventRowToCandidate(
+      rows[0] as Record<string, unknown>,
+      new Date().toISOString()
+    );
+    if (!mapped) return null;
+    return {
+      title: mapped.title,
+      summary: mapped.summary,
+      timeText: typeof mapped.metadata.timeText === "string" ? mapped.metadata.timeText : null,
+      venue: typeof mapped.metadata.venue === "string" ? mapped.metadata.venue : null,
+      address: typeof mapped.metadata.address === "string" ? mapped.metadata.address : null,
+      city: typeof mapped.metadata.city === "string" ? mapped.metadata.city : null,
+      officialWebsite:
+        typeof mapped.metadata.officialWebsite === "string"
+          ? mapped.metadata.officialWebsite
+          : null,
+      articleText:
+        typeof mapped.metadata.articleText === "string" ? mapped.metadata.articleText : null,
+    };
+  } catch {
+    return null;
+  }
+}
 
 const VANCITY_UPPER_WORDS = new Set([
   "vso",
@@ -1304,37 +1530,59 @@ async function fetchUrlCandidates(
       : parser === "six04now_events"
         ? build604NowEventsApiUrl(maxItems)
         : parser === "vancity_events"
-          ? VANCITY_SITEMAP_URL
+          ? buildVancityEventsApiUrl(maxItems)
           : url;
   const isJsonParser =
     parser === "translink_alerts" ||
     parser === "translink_banner" ||
     parser === "destination_vancouver" ||
-    parser === "six04now_events";
+    parser === "six04now_events" ||
+    parser === "vancity_events";
   const isLargeResponseParser =
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
     parser === "vancity_events" ||
     parser === "active_vancouver_events";
 
+  const requestHeaders: Record<string, string> = {
+    "User-Agent": USER_AGENT,
+    Accept: isJsonParser
+      ? "application/json, text/plain, */*"
+      : type === "rss"
+        ? "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
+        : "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
+    "Cache-Control": "no-cache",
+    Pragma: "no-cache",
+  };
+  if (parser === "vancity_events") {
+    requestHeaders.apikey = VANCITY_SUPABASE_ANON_KEY;
+    requestHeaders.Authorization = `Bearer ${VANCITY_SUPABASE_ANON_KEY}`;
+  }
+
   const response = await fetch(fetchTargetUrl, {
-    headers: {
-      "User-Agent": USER_AGENT,
-      Accept: isJsonParser
-        ? "application/json, text/plain, */*"
-        : type === "rss" || parser === "vancity_events"
-          ? "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8"
-          : "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
-      "Accept-Language": "en-CA,en;q=0.9,zh-TW;q=0.8",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-    },
+    headers: requestHeaders,
     redirect: "follow",
     cf: { cacheTtl: 0, cacheEverything: false },
     signal: AbortSignal.timeout(12_000),
   } as RequestInit);
 
   if (!response.ok) {
+    if (parser === "vancity_events") {
+      // Graceful fallback to public sitemap.xml if Supabase REST endpoint is temporarily unavailable
+      const sitemapResp = await fetch(VANCITY_SITEMAP_URL, {
+        headers: {
+          "User-Agent": USER_AGENT,
+          Accept: "application/xml, text/xml;q=0.9, */*;q=0.8",
+        },
+        redirect: "follow",
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (sitemapResp.ok) {
+        const sitemapXml = await readBoundedText(sitemapResp, LARGE_HTML_MAX_RESPONSE_BYTES);
+        return parseVancityEventsSitemapXml(sitemapXml, maxItems);
+      }
+    }
     if (response.status === 403) {
       throw new Error(
         `HTTP 403 Forbidden（目標網站啟用防爬蟲防火牆 WAF 阻擋自動化抓取）`
@@ -1359,6 +1607,8 @@ async function fetchUrlCandidates(
     return parse604NowEventsJson(bodyText, maxItems);
   }
   if (parser === "vancity_events") {
+    const apiItems = parseVancityEventsJson(bodyText, maxItems);
+    if (apiItems.length > 0) return apiItems;
     return parseVancityEventsSitemapXml(bodyText, maxItems);
   }
   if (parser === "active_vancouver_events") {
@@ -1647,11 +1897,15 @@ export async function crawlSingleSource(
     if (
       config.parser === "destination_vancouver" ||
       config.parser === "six04now_events" ||
-      config.parser === "active_vancouver_events"
+      config.parser === "active_vancouver_events" ||
+      config.parser === "vancity_events"
     ) {
       const toEnrich = prepared.filter((p) => {
         if (!existingHashes.has(p.dedupeHash) && !existingTitleFps.has(p.titleFingerprint)) {
           return false;
+        }
+        if (config.parser === "vancity_events" && p.candidate.metadata.vancityApiEnriched === true) {
+          return true;
         }
         const hasWebsite =
           typeof p.candidate.metadata.officialWebsite === "string" &&
@@ -1662,50 +1916,72 @@ export async function crawlSingleSource(
         return hasWebsite || hasTime;
       });
       if (toEnrich.length > 0) {
-        const enrichStmt = db.prepare(
-          `UPDATE feed_items
-           SET summary = CASE
-                 WHEN ? = 1 AND summary NOT LIKE '%時間：%' THEN ?
-                 ELSE summary
-               END,
-               metadata_json = CASE
-                 WHEN json_extract(metadata_json, '$.articleText') IS NOT NULL
-                 THEN json_set(?, '$.articleText', json_extract(metadata_json, '$.articleText'))
-                 ELSE ?
-               END
-           WHERE source_id = ?
-             AND (dedupe_hash = ? OR title_fingerprint = ?)
-             AND (
-               (? = 1 AND COALESCE(json_extract(metadata_json, '$.officialWebsite'), '') IN ('', 'https://www.destinationvancouver.com/', 'https://604now.com/'))
-               OR (? = 1 AND (COALESCE(json_extract(metadata_json, '$.timeText'), '') = '' OR summary NOT LIKE '%時間：%'))
-             )`
-        );
-        await db.batch(
-          toEnrich.map((entry) => {
-            const hasWebsite =
-              typeof entry.candidate.metadata.officialWebsite === "string" &&
-              entry.candidate.metadata.officialWebsite.length > 0
-                ? 1
-                : 0;
-            const hasTime =
-              typeof entry.candidate.metadata.timeText === "string" &&
-              entry.candidate.metadata.timeText.trim().length > 0
-                ? 1
-                : 0;
-            const metaJson = JSON.stringify(entry.candidate.metadata);
-            return enrichStmt.bind(
-              hasTime,
-              entry.candidate.summary,
-              metaJson,
-              metaJson,
-              source.id,
-              entry.dedupeHash,
-              entry.titleFingerprint,
-              hasWebsite,
-              hasTime
-            );
-          })
-        );
+        if (config.parser === "vancity_events") {
+          const vancityBackfillStmt = db.prepare(
+            `UPDATE feed_items
+             SET title = ?, summary = ?, metadata_json = ?
+             WHERE source_id = ?
+               AND (dedupe_hash = ? OR title_fingerprint = ?)
+               AND COALESCE(json_extract(metadata_json, '$.vancityApiEnriched'), 0) != 1`
+          );
+          await db.batch(
+            toEnrich.map((entry) =>
+              vancityBackfillStmt.bind(
+                entry.candidate.title,
+                entry.candidate.summary,
+                JSON.stringify(entry.candidate.metadata),
+                source.id,
+                entry.dedupeHash,
+                entry.titleFingerprint
+              )
+            )
+          );
+        } else {
+          const enrichStmt = db.prepare(
+            `UPDATE feed_items
+             SET summary = CASE
+                   WHEN ? = 1 AND summary NOT LIKE '%時間：%' THEN ?
+                   ELSE summary
+                 END,
+                 metadata_json = CASE
+                   WHEN json_extract(metadata_json, '$.articleText') IS NOT NULL
+                   THEN json_set(?, '$.articleText', json_extract(metadata_json, '$.articleText'))
+                   ELSE ?
+                 END
+             WHERE source_id = ?
+               AND (dedupe_hash = ? OR title_fingerprint = ?)
+               AND (
+                 (? = 1 AND COALESCE(json_extract(metadata_json, '$.officialWebsite'), '') IN ('', 'https://www.destinationvancouver.com/', 'https://604now.com/'))
+                 OR (? = 1 AND (COALESCE(json_extract(metadata_json, '$.timeText'), '') = '' OR summary NOT LIKE '%時間：%'))
+               )`
+          );
+          await db.batch(
+            toEnrich.map((entry) => {
+              const hasWebsite =
+                typeof entry.candidate.metadata.officialWebsite === "string" &&
+                entry.candidate.metadata.officialWebsite.length > 0
+                  ? 1
+                  : 0;
+              const hasTime =
+                typeof entry.candidate.metadata.timeText === "string" &&
+                entry.candidate.metadata.timeText.trim().length > 0
+                  ? 1
+                  : 0;
+              const metaJson = JSON.stringify(entry.candidate.metadata);
+              return enrichStmt.bind(
+                hasTime,
+                entry.candidate.summary,
+                metaJson,
+                metaJson,
+                source.id,
+                entry.dedupeHash,
+                entry.titleFingerprint,
+                hasWebsite,
+                hasTime
+              );
+            })
+          );
+        }
       }
     }
 

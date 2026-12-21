@@ -29,6 +29,7 @@ import {
 import {
   build604NowEventsApiUrl,
   buildDestinationVancouverSanityUrl,
+  buildVancityEventsApiUrl,
   computeAlignedNextFetchIso,
   decodeHtmlEntities,
   getVancouverDayStartUtcIso,
@@ -41,6 +42,7 @@ import {
   parseRssOrAtomXml,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
+  parseVancityEventsJson,
   parseVancityEventsSitemapXml,
   resolveUrl,
 } from "../services/crawler";
@@ -1849,5 +1851,123 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     </head><body><main><p>Free outdoor screening in Stanley Park.</p></main></body></html>`;
     const utcExtracted = extractPageContentFromHtml(utcEventHtml, "https://vancity.me/events/summer-movie-2026-07-15");
     expect(utcExtracted.eventTimeText).toBe("19:30 – 22:00");
+  });
+
+  it("extracts official event/ticket URLs from Active Vancouver, Vancity.me, and JSON-LD while ignoring calendar/map links", () => {
+    // 1. Active Vancouver exact markup: Tickets button beats Google Calendar, Google Maps, and same-site links
+    const activeVancouverPageHtml = `<!doctype html><html><head><title>Festive Village at Burnaby Village Museum</title></head><body>
+      <header><a href="https://instagram.com/activevancouver">Instagram</a></header>
+      <article class="event-article">
+        <div class="address">
+          <a href="https://www.google.com/maps/search/?api=1&amp;query=Burnaby+Village+Museum" class="address-link">Open in Google Maps</a>
+        </div>
+        <div class="button-group">
+          <a href="https://www.burnabyvillagemuseum.ca/EN/main/what-s-on/festive-village.html"
+             class="website-button"
+             target="_blank"
+             rel="noopener noreferrer"
+             data-conversion-type="event-tickets"
+             data-button-url="https://www.burnabyvillagemuseum.ca/EN/main/what-s-on/festive-village.html">
+            <i class="fas fa-ticket-alt"></i> Tickets
+          </a>
+          <a href="https://calendar.google.com/calendar/render?action=TEMPLATE&amp;text=Festive"
+             class="registration-button calendar-button">
+            Add to your Google Calendar
+          </a>
+        </div>
+        <div class="entry-content"><p>Step into a magical holiday wonderland at Burnaby Village Museum.</p></div>
+      </article>
+    </body></html>`;
+    const avExtracted = extractPageContentFromHtml(
+      activeVancouverPageHtml,
+      "https://activevancouver.ca/events/festive-village-at-burnaby-village-museum/"
+    );
+    expect(avExtracted.eventOfficialUrl).toBe(
+      "https://www.burnabyvillagemuseum.ca/EN/main/what-s-on/festive-village.html"
+    );
+
+    // 2. JSON-LD Event offers.url / url on Vancity.me page
+    const vancityPageHtml = `<!doctype html><html><head>
+      <title>New Year Gala</title>
+      <script type="application/ld+json">${JSON.stringify({
+        "@type": "Event",
+        name: "New Year Gala",
+        url: "https://vancity.me/events/new-year-gala-2026-12-31",
+        offers: {
+          "@type": "Offer",
+          price: "45",
+          priceCurrency: "CAD",
+          url: "https://www.eventbrite.ca/e/vancouver-new-year-gala-tickets-123456",
+        },
+      })}</script>
+    </head><body><main><p>Celebrate New Year's Eve in downtown Vancouver with live music.</p></main></body></html>`;
+    const vancityExtracted = extractPageContentFromHtml(
+      vancityPageHtml,
+      "https://vancity.me/events/new-year-gala-2026-12-31"
+    );
+    expect(vancityExtracted.eventOfficialUrl).toBe(
+      "https://www.eventbrite.ca/e/vancouver-new-year-gala-tickets-123456"
+    );
+
+    // 3. Page with only Google Calendar & Maps links must return null (fall back cleanly to source URL)
+    const noOfficialHtml = `<!doctype html><html><body><main>
+      <a href="https://calendar.google.com/calendar/render?action=TEMPLATE">Add to Calendar</a>
+      <a href="https://www.google.com/maps/search/?api=1&amp;query=Vancouver">Google Maps</a>
+      <p>Community meetup at Robson Square this weekend for everyone.</p>
+    </main></body></html>`;
+    const noneExtracted = extractPageContentFromHtml(
+      noOfficialHtml,
+      "https://activevancouver.ca/events/community-meetup/"
+    );
+    expect(noneExtracted.eventOfficialUrl).toBeNull();
+
+    // 4. Vancity.me public events API parser extracts real title, time, venue/address, price, about, and official link
+    const now = new Date("2026-12-20T20:00:00Z");
+    const vancityApiUrl = buildVancityEventsApiUrl(40, now);
+    expect(vancityApiUrl).toContain("supabase.co/rest/v1/events");
+    expect(vancityApiUrl).toContain("date=gte.2026-12-20");
+
+    const vancityApiJson = JSON.stringify([
+      {
+        id: "past-1",
+        slug: "old-event-2026-12-10",
+        event_name: "Past Event",
+        date: "2026-12-10",
+        start_time: "18:00",
+        venue_name: "Old Venue",
+      },
+      {
+        id: "ebdcc8d4-743f-43b2-9e40-ff666c6eeed6",
+        slug: "family-movie-wicked-2026-12-22",
+        event_name: "Family Movie: Wicked",
+        date: "2026-12-22",
+        start_time: "14:00",
+        end_time: null,
+        type_of_event: "Film Screening",
+        venue_name: "Vancouver Public Library - Renfrew Branch",
+        venue_address: "2969 East 22nd Avenue, Vancouver, BC V5M 2Y3",
+        neighborhood_or_city: "Renfrew",
+        price_min_cad: 0,
+        price_max_cad: 0,
+        ticket_link: "https://vpl.bibliocommons.com/events/6a613749f4e5db3d00c394f6",
+        source_link_1: "https://vpl.bibliocommons.com/events/6a613749f4e5db3d00c394f6",
+        about: "Elphaba and Glinda's unlikely friendship at Shiz University reshapes their futures in Oz.",
+      },
+    ]);
+    const parsedVancity = parseVancityEventsJson(vancityApiJson, 40, now);
+    expect(parsedVancity).toHaveLength(1);
+    expect(parsedVancity[0].title).toBe("Family Movie: Wicked");
+    expect(parsedVancity[0].url).toBe("https://vancity.me/events/family-movie-wicked-2026-12-22");
+    expect(parsedVancity[0].eventStartDate).toBe("2026-12-22");
+    expect(parsedVancity[0].summary).toContain("活動日期：2026-12-22");
+    expect(parsedVancity[0].summary).toContain("時間：14:00");
+    expect(parsedVancity[0].summary).toContain(
+      "地點：Vancouver Public Library - Renfrew Branch（2969 East 22nd Avenue, Vancouver, BC V5M 2Y3）"
+    );
+    expect(parsedVancity[0].summary).toContain("票價：免費");
+    expect(parsedVancity[0].metadata.officialWebsite).toBe(
+      "https://vpl.bibliocommons.com/events/6a613749f4e5db3d00c394f6"
+    );
+    expect(parsedVancity[0].metadata.vancityApiEnriched).toBe(true);
   });
 });
