@@ -1416,6 +1416,239 @@ export function parse604NowEventsJson(
   return candidates;
 }
 
+const TORONTO_PARTS_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Toronto",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+function torontoLocalToUtcIso(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number
+): string | null {
+  if (
+    year < 2000 ||
+    year > 2100 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59
+  ) {
+    return null;
+  }
+  const targetLocalUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0);
+  let guessMs = targetLocalUtcMs + 5 * 60 * 60 * 1000;
+
+  for (let i = 0; i < 2; i++) {
+    const parts = TORONTO_PARTS_FMT.formatToParts(new Date(guessMs));
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const hr = Number(map.hour) === 24 ? 0 : Number(map.hour);
+    const actualLocalAsUtcMs = Date.UTC(
+      Number(map.year),
+      Number(map.month) - 1,
+      Number(map.day),
+      hr,
+      Number(map.minute),
+      Number(map.second)
+    );
+    const diffMs = actualLocalAsUtcMs - targetLocalUtcMs;
+    if (diffMs === 0) break;
+    guessMs -= diffMs;
+  }
+
+  return Number.isFinite(guessMs) ? new Date(guessMs).toISOString() : null;
+}
+
+function parseSingTaoDateTime(rawText: string, datetimeAttr?: string): string | null {
+  if (datetimeAttr?.trim()) {
+    const parsedAttr = parseDateSafe(datetimeAttr);
+    if (parsedAttr) return parsedAttr;
+  }
+  const cleaned = stripHtmlTags(rawText);
+  const cnMatch = cleaned.match(
+    /(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s+(\d{1,2}):(\d{2})/
+  );
+  if (cnMatch) {
+    return torontoLocalToUtcIso(
+      Number(cnMatch[1]),
+      Number(cnMatch[2]),
+      Number(cnMatch[3]),
+      Number(cnMatch[4]),
+      Number(cnMatch[5])
+    );
+  }
+  const isoLikeMatch = cleaned.match(/(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})/);
+  if (isoLikeMatch) {
+    return torontoLocalToUtcIso(
+      Number(isoLikeMatch[1]),
+      Number(isoLikeMatch[2]),
+      Number(isoLikeMatch[3]),
+      Number(isoLikeMatch[4]),
+      Number(isoLikeMatch[5])
+    );
+  }
+  return null;
+}
+
+function unwrapSingTaoImageUrl(rawSrc: string | null | undefined, baseUrl: string): string | null {
+  if (!rawSrc) return null;
+  const resolved = resolveUrl(rawSrc, baseUrl);
+  if (!resolved) return null;
+  try {
+    const parsed = new URL(resolved);
+    if (parsed.hostname.toLowerCase() === "media-proc.singtao.ca") {
+      const inner = parsed.searchParams.get("s");
+      if (inner && /^https?:\/\//i.test(inner.trim())) {
+        return resolveUrl(inner.trim(), baseUrl) ?? resolved;
+      }
+    }
+    return resolved;
+  } catch {
+    return resolved;
+  }
+}
+
+function extractSingTaoUrlInfo(url: string): { articleId: string | null; urlDate: string | null } {
+  const match = url.match(/\/(\d{5,})\/(\d{4}-\d{2}-\d{2})\//);
+  return {
+    articleId: match?.[1] ?? null,
+    urlDate: match?.[2] ?? null,
+  };
+}
+
+/**
+ * Parses Sing Tao Canada (www.singtao.ca) desktop category HTML pages (e.g. cat=65 溫哥華省市),
+ * extracting the top featured headline and all `.td_module_wrap` article cards with
+ * Eastern-time-to-UTC publish timestamps, summaries, and unwrapped full-resolution images.
+ */
+export function parseSingTaoCategoryHtml(
+  html: string,
+  baseUrl: string,
+  maxItems = 20,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  const limit = Math.max(1, Math.min(30, Math.floor(maxItems)));
+  const candidates: CrawledItemCandidate[] = [];
+  const seenUrls = new Set<string>();
+  const seenArticleIds = new Set<string>();
+  const todayVancouver = getVancouverDateString(now);
+
+  const pushCandidate = (entry: {
+    rawUrl: string;
+    rawTitle: string;
+    rawSummary?: string;
+    rawImage?: string | null;
+    publishedAt: string | null;
+  }) => {
+    if (candidates.length >= limit) return;
+    const url = resolveUrl(entry.rawUrl, baseUrl);
+    if (!url || seenUrls.has(url)) return;
+    const title = stripHtmlTags(entry.rawTitle).trim();
+    if (title.length < 4) return;
+
+    const { articleId, urlDate } = extractSingTaoUrlInfo(url);
+    if (articleId && seenArticleIds.has(articleId)) return;
+
+    let publishedAt = entry.publishedAt;
+    if (!publishedAt && urlDate) {
+      if (urlDate === todayVancouver) {
+        publishedAt = now.toISOString();
+      } else {
+        const dayStartMs = Date.parse(getVancouverDayStartUtcIso(urlDate));
+        if (Number.isFinite(dayStartMs)) {
+          publishedAt = new Date(dayStartMs + 12 * 60 * 60 * 1000).toISOString();
+        }
+      }
+    }
+
+    seenUrls.add(url);
+    if (articleId) seenArticleIds.add(articleId);
+
+    const summary = entry.rawSummary ? stripHtmlTags(entry.rawSummary).slice(0, 1200) : "";
+    const imageUrl = unwrapSingTaoImageUrl(entry.rawImage, baseUrl);
+
+    candidates.push({
+      externalId: extractStableExternalId(url, articleId ? `singtao:${articleId}` : null),
+      title: title.slice(0, 260),
+      summary,
+      url,
+      affiliateUrl: null,
+      imageUrl,
+      author: "星島日報",
+      priceText: null,
+      publishedAt,
+      metadata: {
+        parser: "singtao_ca",
+        ...(articleId ? { articleId } : {}),
+      },
+    });
+  };
+
+  // 1. Featured hero article at top of category page
+  const heroMatch = html.match(
+    /<div[^>]+class="[^"]*\bcat-header-image\b[^"]*"[^>]*>([\s\S]*?)(?:<!--\s*top picture end\s*-->|<\/a>\s*<\/div>)/i
+  );
+  if (heroMatch?.[1]) {
+    const heroBlock = heroMatch[1];
+    const linkMatch = heroBlock.match(
+      /<a\b[^>]*href=["']([^"']+)["'][^>]*>[\s\S]*?<h3[^>]*>([\s\S]*?)<\/h3>/i
+    );
+    const imgMatch = heroBlock.match(/<img\b[^>]*src=["']([^"']+)["']/i);
+    if (linkMatch?.[1] && linkMatch?.[2]) {
+      pushCandidate({
+        rawUrl: linkMatch[1],
+        rawTitle: linkMatch[2],
+        rawImage: imgMatch?.[1] ?? null,
+        publishedAt: null,
+      });
+    }
+  }
+
+  // 2. Category article list cards (.td_module_wrap)
+  const moduleParts = html.split(/<div[^>]+class="[^"]*\btd_module_wrap\b[^"]*"[^>]*>/i);
+  for (let i = 1; i < moduleParts.length && candidates.length < limit; i++) {
+    const rawBlock = moduleParts[i];
+    const endMarkerIdx = rawBlock.search(/<!--\s*article lists end\s*-->/i);
+    const block = endMarkerIdx >= 0 ? rawBlock.slice(0, endMarkerIdx) : rawBlock;
+
+    const titleLinkMatch = block.match(
+      /<h3[^>]+class="[^"]*\btd-module-title\b[^"]*"[^>]*>\s*<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i
+    );
+    if (!titleLinkMatch?.[1] || !titleLinkMatch?.[2]) continue;
+
+    const timeMatch = block.match(/<time\b([^>]*)>([\s\S]*?)<\/time>/i);
+    const datetimeAttr = timeMatch?.[1]?.match(/datetime=["']([^"']*)["']/i)?.[1];
+    const publishedAt = timeMatch ? parseSingTaoDateTime(timeMatch[2], datetimeAttr) : null;
+
+    const excerptMatch = block.match(
+      /<div[^>]+class="[^"]*\btd-excerpt\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i
+    );
+    const imgMatch = block.match(/<img\b[^>]*src=["']([^"']+)["']/i);
+
+    pushCandidate({
+      rawUrl: titleLinkMatch[1],
+      rawTitle: titleLinkMatch[2],
+      rawSummary: excerptMatch?.[1] ?? "",
+      rawImage: imgMatch?.[1] ?? null,
+      publishedAt,
+    });
+  }
+
+  return candidates;
+}
+
 export function parseHtmlListings(
   html: string,
   baseUrl: string,
@@ -1613,6 +1846,9 @@ async function fetchUrlCandidates(
   }
   if (parser === "active_vancouver_events") {
     return parseActiveVancouverEventsHtml(bodyText, url, maxItems);
+  }
+  if (parser === "singtao_ca") {
+    return parseSingTaoCategoryHtml(bodyText, url, maxItems);
   }
 
   const looksLikeFeed =

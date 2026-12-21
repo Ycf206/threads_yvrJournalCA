@@ -40,6 +40,7 @@ import {
   parseHtmlListings,
   parseMonthDayRange,
   parseRssOrAtomXml,
+  parseSingTaoCategoryHtml,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
   parseVancityEventsJson,
@@ -1982,5 +1983,133 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       "https://vpl.bibliocommons.com/events/6a613749f4e5db3d00c394f6"
     );
     expect(parsedVancity[0].metadata.vancityApiEnriched).toBe(true);
+  });
+
+  it("parses Sing Tao Vancouver category HTML (hero + list cards), converts Eastern time to UTC, and unwraps original image URLs", () => {
+    const singTaoHtml = `<!DOCTYPE html><html><body>
+      <div class="cat-header-image">
+        <picture>
+          <img alt="溫哥華白帽相隔47年再辦冠軍巡遊"
+               src="https://media-proc.singtao.ca/photo.php?s=https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/VWFC-FB-01-b.png&amp;f=jpeg&amp;w=815&amp;q=75">
+        </picture>
+        <a href="https://www.singtao.ca/7717360/2026-12-20/news-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%99%BD%E5%B8%BD/" class="coygrid-content-text">
+          <div class="cat-header-imgtitle">
+            <h3 class="cat-header-imgtitle-large">溫哥華白帽相隔47年再辦冠軍巡遊   昔日奪標功臣離世無緣見證</h3>
+          </div>
+        </a>
+      </div>
+      <!-- top picture end -->
+
+      <div class="td_module_16 td_module_wrap td-animation-stack">
+        <div class="td-module-thumb">
+          <a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute/">
+            <picture>
+              <img src="https://media-proc.singtao.ca/photo.php?s=https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/landlords.png&amp;f=jpeg&amp;w=200&amp;q=90">
+            </picture>
+          </a>
+        </div>
+        <div class="item-details">
+          <h3 class="entry-title td-module-title"><a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute/">卑詩女租客受不了房東吸煙及辱罵   憤而提前退租須賠錢</a></h3>
+          <div class="td-module-meta-info">
+            <span class="td-post-date"><time class="entry-date updated td-module-date" datetime="">2026年12月20日 16:24</time></span>
+          </div>
+          <div class="td-excerpt">【星島綜合報道】卑詩省一對房東與簽署室友協議的房客爆發激烈衝突，最終鬧上卑詩省民事審裁處。</div>
+        </div>
+      </div>
+
+      <div class="td_module_16 td_module_wrap td-animation-stack">
+        <div class="td-module-thumb">
+          <a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute-alt-slug/">
+            <img src="https://media.singtao.ca/wp-content/uploads/dup.jpg">
+          </a>
+        </div>
+        <div class="item-details">
+          <h3 class="entry-title td-module-title"><a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute-alt-slug/">重複文章ID應被略過</a></h3>
+          <div class="td-module-meta-info">
+            <span class="td-post-date"><time datetime="">2026年12月20日 16:24</time></span>
+          </div>
+          <div class="td-excerpt">Duplicate</div>
+        </div>
+      </div>
+
+      <div class="td_module_16 td_module_wrap td-animation-stack">
+        <div class="td-module-thumb">
+          <a href="https://www.singtao.ca/7717172/2026-12-19/news-richmond-foreclosure/">
+            <img src="https://media.singtao.ca/wp-content/uploads/richmond.jpg">
+          </a>
+        </div>
+        <div class="item-details">
+          <h3 class="entry-title td-module-title"><a href="https://www.singtao.ca/7717172/2026-12-19/news-richmond-foreclosure/">列治文業主欠稅住宅遭法拍 較估值低30萬元成交</a></h3>
+          <div class="td-module-meta-info">
+            <span class="td-post-date"><time datetime="">2026年12月19日 10:15</time></span>
+          </div>
+          <div class="td-excerpt">【星島綜合報道】列治文一處住宅因業主長期欠稅遭強制法拍。</div>
+        </div>
+      </div>
+      <!-- article lists end -->
+    </body></html>`;
+
+    const now = new Date("2026-12-21T04:00:00.000Z"); // 2026-12-20 in Vancouver
+    const items = parseSingTaoCategoryHtml(
+      singTaoHtml,
+      "https://www.singtao.ca/category/65-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%9C%81%E5%B8%82/",
+      20,
+      now
+    );
+
+    expect(items).toHaveLength(3);
+
+    // Hero item: today's URL date gets `now`, full-res image unwrapped, whitespace collapsed
+    expect(items[0].title).toBe("溫哥華白帽相隔47年再辦冠軍巡遊 昔日奪標功臣離世無緣見證");
+    expect(items[0].externalId).toBe("singtao:7717360");
+    expect(items[0].imageUrl).toBe(
+      "https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/VWFC-FB-01-b.png"
+    );
+    expect(items[0].publishedAt).toBe(now.toISOString());
+    expect(items[0].author).toBe("星島日報");
+    expect(items[0].metadata.parser).toBe("singtao_ca");
+
+    // List item #1: 2026-12-20 16:24 America/Toronto (EST, UTC-5) -> 2026-12-20T21:24:00.000Z
+    expect(items[1].title).toBe("卑詩女租客受不了房東吸煙及辱罵 憤而提前退租須賠錢");
+    expect(items[1].externalId).toBe("singtao:7717664");
+    expect(items[1].publishedAt).toBe("2026-12-20T21:24:00.000Z");
+    expect(items[1].summary).toContain("卑詩省民事審裁處");
+    expect(items[1].imageUrl).toBe(
+      "https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/landlords.png"
+    );
+
+    // List item #2: yesterday's item has yesterday UTC timestamp (< today's Vancouver retention cutoff)
+    expect(items[2].externalId).toBe("singtao:7717172");
+    expect(items[2].publishedAt).toBe("2026-12-19T15:15:00.000Z");
+    const todayCutoffMs = Date.parse(getVancouverRetentionCutoffIso(1, now));
+    expect(Date.parse(items[1].publishedAt!)).toBeGreaterThanOrEqual(todayCutoffMs);
+    expect(Date.parse(items[2].publishedAt!)).toBeLessThan(todayCutoffMs);
+
+    // Summer EDT (UTC-4) timestamp check: 2026-07-15 16:24 EDT -> 2026-07-15T20:24:00.000Z
+    const summerHtml = `<div class="td_module_wrap"><div class="item-details">
+      <h3 class="td-module-title"><a href="https://www.singtao.ca/7800001/2026-07-15/news-summer/">夏季測試新聞標題</a></h3>
+      <time datetime="">2026年07月15日 16:24</time>
+    </div></div>`;
+    const summerItems = parseSingTaoCategoryHtml(
+      summerHtml,
+      "https://www.singtao.ca/category/65-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%9C%81%E5%B8%82/",
+      5,
+      new Date("2026-07-15T21:00:00.000Z")
+    );
+    expect(summerItems).toHaveLength(1);
+    expect(summerItems[0].publishedAt).toBe("2026-07-15T20:24:00.000Z");
+
+    // Hero item from a past date falls before today's retention cutoff so stale heroes are skipped
+    const staleHeroHtml = `<div class="cat-header-image">
+      <a href="https://www.singtao.ca/7710000/2026-12-18/news-old-hero/"><h3>過期頭條新聞標題</h3></a>
+    </div><!-- top picture end -->`;
+    const staleHeroItems = parseSingTaoCategoryHtml(
+      staleHeroHtml,
+      "https://www.singtao.ca/category/65-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%9C%81%E5%B8%82/",
+      5,
+      now
+    );
+    expect(staleHeroItems).toHaveLength(1);
+    expect(Date.parse(staleHeroItems[0].publishedAt!)).toBeLessThan(todayCutoffMs);
   });
 });

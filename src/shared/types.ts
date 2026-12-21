@@ -57,7 +57,8 @@ export type CustomParserType =
   | "destination_vancouver"
   | "six04now_events"
   | "vancity_events"
-  | "active_vancouver_events";
+  | "active_vancouver_events"
+  | "singtao_ca";
 
 export const EVENT_SOURCE_IDS = [
   "src_destination_vancouver",
