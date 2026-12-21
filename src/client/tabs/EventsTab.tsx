@@ -1056,7 +1056,7 @@ export const EventsTab = memo(function EventsTab({
             <div className="flex min-w-0 flex-col gap-1.5 min-[400px]:flex-row min-[400px]:items-start min-[400px]:justify-between">
               <h3 className="min-w-0 flex-1 text-[13px] font-semibold leading-snug text-slate-900">
                 <a
-                  href={officialWebsite || item.url}
+                  href={item.url}
                   target="_blank"
                   rel="noreferrer"
                   className="block whitespace-normal break-words [overflow-wrap:anywhere] hover:text-indigo-700 hover:underline"
