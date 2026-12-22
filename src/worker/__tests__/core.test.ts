@@ -3,7 +3,9 @@ import { estimateFreeTierQuota } from "../../shared/quota";
 import {
   DEFAULT_AMAZON_WRITING_RULES,
   DEFAULT_EVENT_WRITING_RULES,
+  DEFAULT_FLYER_WRITING_RULES,
   EVENT_SOURCE_IDS,
+  type AmazonDeal,
   type FeedItem,
 } from "../../shared/types";
 import {
@@ -21,6 +23,7 @@ import {
 } from "../lib/crypto";
 import {
   AMAZON_DEAL_FEEDS,
+  deduplicateRecentAgainstDaily,
   extractAsinFromCamelUrl,
   isAmazonFeedDue,
   parseCamelPubDate,
@@ -75,6 +78,7 @@ import {
   computeSafeBodyTargets,
   extractGeminiPostText,
   FLYER_PER_POUND_NOTE,
+  formatFlyerPeriodIso,
   formatPeriodOmittingCurrentYear,
   resolveValidThinkingLevel,
   sanitizeFlyerBullets,
@@ -1313,47 +1317,53 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(trimmedPara).not.toMatch(/\.{3}|…/);
     expect(trimmedPara.length).toBeLessThanOrEqual(65);
 
-    // Fixed Flyer header line & optional per-pound note match exact template
+    // Fixed Flyer header line & optional per-pound note match exact yyyy-MM-dd 至 yyyy-MM-dd template
+    expect(formatFlyerPeriodIso("2026-12-18 至 2026-12-24")).toBe("2026-12-18 至 2026-12-24");
+    expect(formatFlyerPeriodIso("2026-12-18")).toBe("2026-12-18 至 2026-12-18");
+    expect(formatFlyerPeriodIso("2026-12-29 - 2027-01-04")).toBe("2026-12-29 至 2027-01-04");
     expect(
       buildFlyerHeaderLine({
         merchant: "Michaels",
         period: "2026-12-18 至 2026-12-24",
         includePerPoundNote: false,
-        currentYear: 2026,
       })
-    ).toBe("Michaels 12 月 18 日至 12 月 24 日優惠清單");
+    ).toBe("Michaels 2026-12-18 至 2026-12-24 優惠清單");
     expect(
       buildFlyerHeaderLine({
         merchant: "T&T Supermarket",
         period: "2026-12-18 至 2026-12-24",
         includePerPoundNote: true,
-        currentYear: 2026,
       })
-    ).toBe(`T&T Supermarket 12 月 18 日至 12 月 24 日優惠清單${FLYER_PER_POUND_NOTE}`);
+    ).toBe(`T&T Supermarket 2026-12-18 至 2026-12-24 優惠清單${FLYER_PER_POUND_NOTE}`);
 
     // Sanitizer strips accidental 【購物台】 or duplicate header line from Gemini bullets
     expect(
       sanitizeFlyerBullets(
-        "【購物台】Michaels 12 月 18 日至 12 月 24 日優惠清單\n\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 烘焙用品 50% OFF",
+        "【購物台】Michaels 2026-12-18 至 2026-12-24 優惠清單\n\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 烘焙用品 50% OFF",
         "Michaels"
       )
     ).toBe("🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 烘焙用品 50% OFF");
 
-    // Flyer prompt enforces fixed product-only lines, forbids greetings, and omits current year
+    // Flyer prompt enforces fixed product-only lines, forbids greetings, fixes yyyy-MM-dd 至 yyyy-MM-dd period, and applies Flyer style settings
     const flyerSys = buildFlyerGeminiSystemInstruction({
       maxBodyLength: 360,
       channel: { id: "ch_shop", name: "購物台" } as Channel,
       emojiLevel: "light",
       selectedCount: 2,
-      currentYear: 2026,
+      flyerStyleReference: "🍎 紅富士蘋果 $1.99/lb\n🥩 安格斯牛排 $8.88/lb",
+      flyerWritingRules: ["品牌保留英文，品名翻譯為繁體中文"],
     });
     expect(flyerSys).toContain("嚴禁斷尾或使用省略號");
     expect(flyerSys).toContain("完整且只輸出");
     expect(flyerSys).toContain("禁止問候語");
-    expect(flyerSys).toContain("今年為 2026 年");
-    expect(flyerSys).toContain("不要加上年份");
+    expect(flyerSys).toContain("yyyy-MM-dd 至 yyyy-MM-dd");
+    expect(flyerSys).not.toContain("不要加上年份");
+    expect(flyerSys).toContain("=== Flyer 帖文風格參考 ===");
+    expect(flyerSys).toContain("🍎 紅富士蘋果 $1.99/lb");
+    expect(flyerSys).toContain("【Flyer 帖文生成風格清單");
+    expect(flyerSys).toContain("品牌保留英文，品名翻譯為繁體中文");
 
-    // Feed prompt also omits current year for dates in the current year
+    // Feed prompt keeps current-year rule
     const feedSys = buildGeminiSystemInstruction({
       tone: "casual",
       emojiLevel: "light",
@@ -1379,11 +1389,9 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
         { name: "Lindt Lindor 600g", priceDisplay: "$19.99" },
         { name: "Life Brand Body Wash", priceDisplay: "$4.99" },
       ],
-      currentYear: 2026,
     });
     expect(flyerUser).toContain("Shoppers Drug Mart");
-    expect(flyerUser).toContain("12 月 19 日至 12 月 22 日");
-    expect(flyerUser).not.toContain("2026");
+    expect(flyerUser).toContain("【優惠期】：2026-12-19 至 2026-12-22");
     expect(flyerUser).toContain("Lindt Lindor 600g：$19.99");
     expect(flyerUser).toContain("共 2 項");
   });
@@ -1625,14 +1633,30 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(prompt).not.toContain("【帳號通用寫作規則");
     expect(prompt).not.toContain("【資訊帖文生成風格清單");
 
-    // Flyer prompt is also strictly isolated from Feed writing rules
+    // Flyer settings default & empty-override parsing + strict isolation from Feed writing rules
+    expect(defaults.flyer_style_reference).toBe("");
+    expect(defaults.flyer_writing_rules).toEqual([...DEFAULT_FLYER_WRITING_RULES]);
+    const clearedFlyer = parseSettingsRows(
+      [
+        { key: "flyer_style_reference", value: "🛒 精選特價清單" },
+        { key: "flyer_writing_rules", value: "[]" },
+      ],
+      {}
+    );
+    expect(clearedFlyer.flyer_style_reference).toBe("🛒 精選特價清單");
+    expect(clearedFlyer.flyer_writing_rules).toEqual([]);
+
     const flyerPrompt = buildFlyerGeminiSystemInstruction({
       maxBodyLength: 360,
       channel: { id: "ch_shop", name: "購物台" } as Channel,
       emojiLevel: "light",
       selectedCount: 3,
-      currentYear: 2026,
+      flyerStyleReference: clearedFlyer.flyer_style_reference,
+      flyerWritingRules: defaults.flyer_writing_rules,
     });
+    expect(flyerPrompt).toContain("=== Flyer 帖文風格參考 ===");
+    expect(flyerPrompt).toContain("【Flyer 帖文生成風格清單");
+    expect(flyerPrompt).toContain("yyyy-MM-dd 至 yyyy-MM-dd");
     expect(flyerPrompt).not.toContain("帳號長期寫作規則");
     expect(flyerPrompt).not.toContain("資訊帖文生成風格清單");
     expect(flyerPrompt).not.toContain("過往帖文範例");
@@ -1812,6 +1836,9 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(prompt).toContain("📍 地點：");
     expect(prompt).toContain("【活動帖文生成風格清單");
     expect(prompt).toContain("開頭先用一句亮點介紹，再用條列寫出日期、時間、地點");
+    expect(prompt).toContain("完整保留年份");
+    expect(prompt).not.toContain("不要加上年份");
+    expect(prompt).not.toContain("今年日期不加年份");
     expect(prompt).not.toContain("這段過往帖文絕對不應該出現在活動提示詞中");
     expect(prompt).not.toContain("這條一般設定規則絕對不應該混入活動提示詞");
     expect(prompt).not.toContain("過往帖文範例");
@@ -2111,5 +2138,70 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     );
     expect(staleHeroItems).toHaveLength(1);
     expect(Date.parse(staleHeroItems[0].publishedAt!)).toBeLessThan(todayCutoffMs);
+  });
+
+  it("deduplicates Amazon recent drops against daily drops by ASIN, keeping overlapping deals only in daily", () => {
+    const mkDeal = (overrides: Partial<AmazonDeal>): AmazonDeal => ({
+      id: "amz_recent_1",
+      feed_key: "recent",
+      guid: "g1",
+      asin: "B09XS7JWHH",
+      title: "Sony WH-1000XM5 Wireless Headphones",
+      price_summary: "現價 $298.00",
+      discount_pct: 40,
+      current_price: "$298.00",
+      original_price: "$499.99",
+      deal_badge: null,
+      camel_url: "https://ca.camelcamelcamel.com/product/B09XS7JWHH",
+      amazon_url: "https://www.amazon.ca/dp/B09XS7JWHH",
+      pub_date: "2026-12-21T16:00:00.000Z",
+      pub_date_vancouver: "2026-12-21",
+      fetched_date: "2026-12-21",
+      fetched_at: "2026-12-21T16:05:00.000Z",
+      status: "new",
+      is_deleted: 0,
+      ...overrides,
+    });
+
+    const dailyInput = [
+      mkDeal({ id: "amz_daily_sony", feed_key: "daily", asin: "B09XS7JWHH" }),
+      mkDeal({
+        id: "amz_daily_url_asin",
+        feed_key: "daily",
+        asin: null,
+        title: "Instant Pot Duo 7-in-1",
+        camel_url: "https://ca.camelcamelcamel.com/product/B00FLYWNYQ",
+        amazon_url: null,
+      }),
+      // Duplicate inside daily itself should collapse
+      mkDeal({ id: "amz_daily_sony_dup", feed_key: "daily", asin: "b09xs7jwhh" }),
+    ];
+
+    const recentInput = [
+      // Exact ASIN match with daily (different case) -> must be removed from recent
+      mkDeal({ id: "amz_recent_sony", feed_key: "recent", asin: "b09xs7jwhh" }),
+      // ASIN match against daily item whose ASIN came from camel_url -> must be removed from recent
+      mkDeal({
+        id: "amz_recent_pot",
+        feed_key: "recent",
+        asin: "B00FLYWNYQ",
+        title: "Instant Pot Duo 7-in-1",
+        camel_url: "https://ca.camelcamelcamel.com/product/B00FLYWNYQ",
+        amazon_url: "https://www.amazon.ca/dp/B00FLYWNYQ",
+      }),
+      // Unique recent item -> must stay in recent
+      mkDeal({
+        id: "amz_recent_anker",
+        feed_key: "recent",
+        asin: "B07QXV6N1B",
+        title: "Anker PowerCore 10000",
+        camel_url: "https://ca.camelcamelcamel.com/product/B07QXV6N1B",
+        amazon_url: "https://www.amazon.ca/dp/B07QXV6N1B",
+      }),
+    ];
+
+    const { recent, daily } = deduplicateRecentAgainstDaily(recentInput, dailyInput);
+    expect(daily.map((d) => d.id)).toEqual(["amz_daily_sony", "amz_daily_url_asin"]);
+    expect(recent.map((d) => d.id)).toEqual(["amz_recent_anker"]);
   });
 });

@@ -518,6 +518,56 @@ export async function syncAmazonDeals(
   };
 }
 
+export function getAmazonDealDedupeKey(
+  deal: Pick<AmazonDeal, "asin" | "amazon_url" | "camel_url" | "title">
+): string {
+  const asin = deal.asin?.trim().toUpperCase();
+  if (asin) return `asin:${asin}`;
+
+  const fromUrl =
+    extractAsinFromCamelUrl(deal.camel_url || "") ||
+    (deal.amazon_url?.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?#]|$)/i)?.[1]?.toUpperCase() ??
+      null);
+  if (fromUrl) return `asin:${fromUrl}`;
+
+  const normalizedTitle = (deal.title || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, " ")
+    .trim();
+  return normalizedTitle
+    ? `title:${normalizedTitle}`
+    : `url:${(deal.camel_url || "").trim().toLowerCase()}`;
+}
+
+/**
+ * Deduplicates overlapping products between `recent` (即時降價) and `daily` (每日降價),
+ * keeping overlapping items ONLY in `daily` (每日降價) and removing duplicates from `recent`.
+ */
+export function deduplicateRecentAgainstDaily(
+  recent: AmazonDeal[],
+  daily: AmazonDeal[]
+): { recent: AmazonDeal[]; daily: AmazonDeal[] } {
+  const dailyKeys = new Set<string>();
+  const dedupedDaily: AmazonDeal[] = [];
+  for (const deal of daily) {
+    const key = getAmazonDealDedupeKey(deal);
+    if (dailyKeys.has(key)) continue;
+    dailyKeys.add(key);
+    dedupedDaily.push(deal);
+  }
+
+  const recentKeys = new Set<string>();
+  const dedupedRecent: AmazonDeal[] = [];
+  for (const deal of recent) {
+    const key = getAmazonDealDedupeKey(deal);
+    if (dailyKeys.has(key) || recentKeys.has(key)) continue;
+    recentKeys.add(key);
+    dedupedRecent.push(deal);
+  }
+
+  return { recent: dedupedRecent, daily: dedupedDaily };
+}
+
 export async function listTodayAmazonDeals(
   db: D1Database,
   options?: { now?: Date; search?: string }
@@ -556,14 +606,15 @@ export async function listTodayAmazonDeals(
     .all<AmazonDeal>();
 
   const popular: AmazonDeal[] = [];
-  const recent: AmazonDeal[] = [];
-  const daily: AmazonDeal[] = [];
+  const rawRecent: AmazonDeal[] = [];
+  const rawDaily: AmazonDeal[] = [];
 
   for (const row of results) {
     if (row.feed_key === "popular") popular.push(row);
-    else if (row.feed_key === "recent") recent.push(row);
-    else if (row.feed_key === "daily") daily.push(row);
+    else if (row.feed_key === "recent") rawRecent.push(row);
+    else if (row.feed_key === "daily") rawDaily.push(row);
   }
 
+  const { recent, daily } = deduplicateRecentAgainstDaily(rawRecent, rawDaily);
   return { popular, recent, daily, todayDate };
 }

@@ -49,6 +49,10 @@ export const DEFAULT_EVENT_WRITING_RULES: readonly string[] = [
   "帖文必須清楚包含活動的日期、時間及地點（原文未註明具體時間者切勿捏造）",
 ];
 
+export const DEFAULT_FLYER_WRITING_RULES: readonly string[] = [
+  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞",
+];
+
 export type SourceType = "rss" | "html";
 
 export type CustomParserType =
@@ -448,6 +452,8 @@ export interface SystemStatus {
   amazonWritingRules: string[];
   eventStyleReference: string;
   eventWritingRules: string[];
+  flyerStyleReference: string;
+  flyerWritingRules: string[];
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;

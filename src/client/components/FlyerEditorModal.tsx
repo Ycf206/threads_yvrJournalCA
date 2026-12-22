@@ -126,8 +126,10 @@ function toIsoDateInput(raw: string | null | undefined): string {
 function formatDateRangePeriod(startDate: string, endDate: string): string {
   const s = startDate.trim();
   const e = endDate.trim();
-  if (s && e && e !== s) return `${s} 至 ${e}`;
-  return s || e;
+  if (s && e) return `${s} 至 ${e}`;
+  if (s) return `${s} 至 ${s}`;
+  if (e) return `${e} 至 ${e}`;
+  return "";
 }
 
 function compareCoverPriority(a: FlippFlyerItem, b: FlippFlyerItem): number {

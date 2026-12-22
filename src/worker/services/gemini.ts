@@ -480,7 +480,7 @@ async function ensureContentFitsLimit(params: {
       : [
           "你是專業繁體中文社群編輯，負責精簡過長的 Threads 帖文草稿。",
           `請將下方草稿改寫為不超過 ${targetChars} 字元（硬上限 ${hardMax} 字元）的完整帖文：`,
-          "1. 保留核心事實、商店、活動日期、時間、地點與具體價格數據，精簡冗字或合併次要敘述。",
+          "1. 保留核心事實、商店、活動日期（含年份）、時間、地點與具體價格數據，精簡冗字或合併次要敘述。",
           "2. 若條列項目過多，請縮短每行措辭（保留品名與價格），確保每一句與每一項條列皆完整收尾。",
           "3. 嚴禁在句子中途截斷，亦嚴禁使用省略號（... 或 …）。",
           "4. 切勿加上【XX台】前綴或網址，直接輸出純文字正文即可。",
@@ -580,7 +580,7 @@ export function buildGeminiSystemInstruction(params: {
     lines.push(
       "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如日期時段、場地地址、票價、品牌／主辦單位與參加方式）；嚴禁憑空捏造原文未提及的數字或細節。",
       "【活動帖文必備基本資料（嚴格遵守）】：這是一篇活動資訊帖文，內容必須清楚包含活動的三大基本資料（若上方「活動帖文風格參考」或下方「活動帖文生成風格清單」已有指定排版格式，請依該格式呈現）：",
-      "1. 日期：明確寫出活動日期或起訖日期範圍（依下方日期年份規則，今年日期不加年份）。",
+      `1. 日期：明確寫出活動日期或起訖日期範圍（今年為 ${year} 年；請完整保留年份並嚴格依照上方「活動帖文風格參考」與下方「活動帖文生成風格清單」指定的日期格式呈現，切勿自行省略年份）。`,
       "2. 時間：若原文或活動資料有提供開始時間、開放時段或場次時間，務必明確寫出；若為全天活動請註明；若原文確實未註明具體時間，則切勿憑空捏造。",
       "3. 地點：明確寫出活動場地名稱、地址或所在城市區域（依原文資訊準確呈現）。",
       ""
@@ -600,7 +600,6 @@ export function buildGeminiSystemInstruction(params: {
     }
 
     lines.push(
-      buildCurrentYearDateRule(year),
       buildChannelPrefixRule(params.channel),
       buildLengthBudgetRule(
         params.maxBodyLength,
@@ -716,7 +715,7 @@ export function buildThreadsUserPrompt(params: {
       ? `${params.articleEnriched ? "【原文完整內容與重點資訊】" : "【摘要與資訊內容】"}：\n${params.item.summary}`
       : "",
     isEventPost
-      ? "【活動基本資料提醒】：請務必從上方資料提取並於帖文中清楚呈現「日期」、「時間」與「地點」（原文有提供者不可遺漏，未提及者切勿捏造）。"
+      ? "【活動基本資料提醒】：請務必從上方資料提取並於帖文中清楚呈現「日期」、「時間」與「地點」（日期請完整保留年份並遵循活動風格設定之日期格式；原文有提供者不可遺漏，未提及者切勿捏造）。"
       : "",
     params.item.published_at ? `【發佈時間】：${params.item.published_at}` : "",
     refCount > 0
@@ -1169,25 +1168,41 @@ export async function generateAmazonPostWithGemini(
 }
 
 // ========================
-// Tab 4 (Flyer) — Fixed Deterministic Format (No Feed Rules)
+// Tab 4 (Flyer) — Fixed ISO Period Format + Dedicated Flyer Style Settings
 // ========================
 
 export const FLYER_PER_POUND_NOTE = "（部份產品以每磅計算）";
 
 /**
+ * Normalizes a flyer promotion period strictly into `yyyy-MM-dd 至 yyyy-MM-dd` format.
+ * Preserves full 4-digit years for all dates (never strips current year).
+ */
+export function formatFlyerPeriodIso(period: string): string {
+  const trimmed = period.trim();
+  if (!trimmed) return "";
+  const isoDates = trimmed.match(/\b\d{4}-\d{2}-\d{2}\b/g);
+  if (isoDates && isoDates.length >= 2) {
+    return `${isoDates[0]} 至 ${isoDates[1]}`;
+  }
+  if (isoDates && isoDates.length === 1) {
+    return `${isoDates[0]} 至 ${isoDates[0]}`;
+  }
+  return trimmed.replace(/\s*至\s*/g, " 至 ");
+}
+
+/**
  * Builds the deterministic fixed header line for Flyer posts (placed right after 【購物台】):
- * - Default: `{merchant} {period}優惠清單`
- * - With per-pound note: `{merchant} {period}優惠清單（部份產品以每磅計算）`
+ * - Default: `{merchant} {yyyy-MM-dd 至 yyyy-MM-dd} 優惠清單`
+ * - With per-pound note: `{merchant} {yyyy-MM-dd 至 yyyy-MM-dd} 優惠清單（部份產品以每磅計算）`
  */
 export function buildFlyerHeaderLine(params: {
   merchant: string;
   period: string;
   includePerPoundNote?: boolean;
-  currentYear?: number;
 }): string {
   const merchant = params.merchant.trim();
-  const displayPeriod = formatPeriodOmittingCurrentYear(params.period, params.currentYear).trim();
-  const base = displayPeriod ? `${merchant} ${displayPeriod}優惠清單` : `${merchant} 優惠清單`;
+  const displayPeriod = formatFlyerPeriodIso(params.period).trim();
+  const base = displayPeriod ? `${merchant} ${displayPeriod} 優惠清單` : `${merchant} 優惠清單`;
   return params.includePerPoundNote ? `${base}${FLYER_PER_POUND_NOTE}` : base;
 }
 
@@ -1221,25 +1236,42 @@ export function buildFlyerGeminiSystemInstruction(params: {
   channel: Channel | null;
   emojiLevel: EmojiLevel;
   selectedCount: number;
-  currentYear?: number;
+  flyerStyleReference?: string;
+  flyerWritingRules?: string[];
 }): string {
-  const year = params.currentYear ?? getCurrentVancouverYear();
   const softTarget = Math.max(60, Math.floor(params.maxBodyLength * 0.88));
   const useEmoji = params.emojiLevel !== "none";
+  const flyerRef = (params.flyerStyleReference ?? "").trim();
 
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門整理大溫哥華各大商店最新一期的優惠傳單（Flyer）清單。",
     "【禁止問候語與開場白（嚴格遵守）】：絕對不可加上任何問候語、開場白、標題行或結語（例如「溫哥華的朋友們好」、「大家好」、「Michaels 優惠清單」、「快去選購」等），系統已自動固定加入開頭標題與結尾傳單網址。",
-    buildCurrentYearDateRule(year),
+    "【優惠期日期格式（嚴格遵守）】：優惠期日期一律固定採用 yyyy-MM-dd 至 yyyy-MM-dd 格式（例如 2026-12-18 至 2026-12-24）；若內容提及優惠期或日期，請完整保留年份並維持 yyyy-MM-dd 格式，切勿省略年份或改寫為其他日期格式。",
   ];
+
+  if (flyerRef) {
+    lines.push("");
+    appendStyleReferenceBlock(lines, {
+      reference: flyerRef,
+      heading: "【Flyer 帖文風格參考】",
+      intro:
+        "請參考以下提供的 Flyer 帖文風格範例（包含商品條列格式、品牌與品名寫法、價格呈現與符號／Emoji 習慣），同時遵守系統自動附加開頭標題與文末連結的規範，切勿重複輸出商店標題行或網址：",
+      dividerLabel: "Flyer 帖文風格參考",
+      fallbackStyle: "",
+    });
+  }
 
   if (params.selectedCount > 0) {
     lines.push(
       "【固定產品清單格式（嚴格遵守）】：",
       "1. 使用者已勾選本次要列出的傳單商品，請**完整且只輸出**這些商品的清單，每項獨立一行，嚴禁自行捏造或加入清單以外的商品。",
-      useEmoji
-        ? "2. 每一行開頭加上 1 個最貼合該商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 等聖誕烘焙用品 50% OFF\n✨ Cricut EasyPress SE 加墊組特價 $109.99"
-        : "2. 嚴禁使用任何 Emoji。每一行以「- 」開頭，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n- Studio Decor 聖誕相框系列 50% OFF\n- Cricut EasyPress SE 加墊組特價 $109.99",
+      flyerRef
+        ? useEmoji
+          ? "2. 請優先依照上方「Flyer 帖文風格參考」與下方「Flyer 帖文生成風格清單」撰寫每行商品；若參考範例未指定行首格式，則每行開頭加上 1 個貼合商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文品名與確切價格或折扣。"
+          : "2. 嚴禁使用任何 Emoji。請依照上方「Flyer 帖文風格參考」與下方「Flyer 帖文生成風格清單」撰寫每行商品（無 Emoji），以「- 」開頭並寫精簡繁體中文品名與確切價格或折扣。"
+        : useEmoji
+          ? "2. 每一行開頭加上 1 個最貼合該商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 等聖誕烘焙用品 50% OFF\n✨ Cricut EasyPress SE 加墊組特價 $109.99"
+          : "2. 嚴禁使用任何 Emoji。每一行以「- 」開頭，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n- Studio Decor 聖誕相框系列 50% OFF\n- Cricut EasyPress SE 加墊組特價 $109.99",
       "3. 各行之間單換行即可，不要加入空白行、項目編號、分台【購物台】前綴、商店標題行、優惠期、網址或 #hashtag。",
       `4. 【字數與完整收尾（嚴格遵守）】：產品清單總字數請控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元。請將每項品名精簡扼要，務必每一行皆完整收尾，嚴禁斷尾或使用省略號（...／…）。`
     );
@@ -1250,6 +1282,12 @@ export function buildFlyerGeminiSystemInstruction(params: {
       "【連結與標籤】：請勿加入【購物台】前綴、網址連結或 #hashtag。"
     );
   }
+
+  appendRuleListSection(
+    lines,
+    "【Flyer 帖文生成風格清單（最高優先，請逐條嚴格遵守）】：",
+    params.flyerWritingRules
+  );
 
   lines.push(
     "\n請直接輸出純文字清單內容即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
@@ -1262,9 +1300,8 @@ export function buildFlyerUserPrompt(params: {
   flyerName?: string;
   period: string;
   selectedItems: Array<Pick<FlippFlyerItem, "name" | "priceDisplay" | "saleStory">>;
-  currentYear?: number;
 }): string {
-  const displayPeriod = formatPeriodOmittingCurrentYear(params.period, params.currentYear);
+  const displayPeriod = formatFlyerPeriodIso(params.period);
   const parts = [
     `【商店】：${params.merchant.trim()}`,
     params.flyerName?.trim() ? `【傳單名稱】：${params.flyerName.trim()}` : "",
@@ -1321,25 +1358,28 @@ export async function generateFlyerPostWithGemini(
     urlReserve
   );
 
+  const normalizedPeriod = formatFlyerPeriodIso(params.period);
   const headerLine = buildFlyerHeaderLine({
     merchant: params.merchant,
-    period: params.period,
+    period: normalizedPeriod,
     includePerPoundNote: params.includePerPoundNote,
   });
   const bulletHardMax = Math.max(60, maxBodyLength - headerLine.length - 2);
 
-  // Strictly Flyer format only (no Feed writing rules or past Threads posts)
+  // Strictly isolated to Flyer style reference + Flyer writing rules (never Feed rules or past posts)
   const systemInstruction = buildFlyerGeminiSystemInstruction({
     maxBodyLength: bulletHardMax,
     channel: params.channel,
     emojiLevel,
     selectedCount: params.selectedItems.length,
+    flyerStyleReference: settings.flyer_style_reference,
+    flyerWritingRules: settings.flyer_writing_rules,
   });
 
   const userPromptText = buildFlyerUserPrompt({
     merchant: params.merchant,
     flyerName: params.flyerName,
-    period: params.period,
+    period: normalizedPeriod,
     selectedItems: params.selectedItems,
   });
 
@@ -1373,19 +1413,23 @@ export async function generateFlyerPostWithGemini(
 
   const content = bodySection ? `${headerLine}\n\n${bodySection}` : headerLine;
 
+  const hasFlyerStyleRef = Boolean(settings.flyer_style_reference.trim());
+  const flyerRulesCount = settings.flyer_writing_rules.length;
   await writeLog(
     db,
     "success",
     "gemini",
-    `已使用 ${model} 生成 Flyer 帖文（${params.merchant} · 勾選 ${params.selectedItems.length} 項商品${
-      fitted.condensed ? " · 已自動精簡至 500 字內" : ""
-    }）`,
+    `已使用 ${model} 生成 Flyer 帖文（${params.merchant} · 勾選 ${params.selectedItems.length} 項商品 · 套用 Flyer 風格${
+      hasFlyerStyleRef ? "範例" : ""
+    }與 ${flyerRulesCount} 條規則${fitted.condensed ? " · 已自動精簡至 500 字內" : ""}）`,
     {
       flyerId: params.flyerId,
       merchant: params.merchant,
-      period: params.period,
+      period: normalizedPeriod,
       includePerPoundNote: Boolean(params.includePerPoundNote),
       selectedItemsCount: params.selectedItems.length,
+      hasFlyerStyleReference: hasFlyerStyleRef,
+      flyerWritingRulesCount: flyerRulesCount,
       condensed: fitted.condensed,
       charLength: content.length,
     }

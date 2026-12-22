@@ -374,6 +374,8 @@ async function buildSystemStatusFromData(
     amazonWritingRules: settings.amazon_writing_rules,
     eventStyleReference: settings.event_style_reference,
     eventWritingRules: settings.event_writing_rules,
+    flyerStyleReference: settings.flyer_style_reference,
+    flyerWritingRules: settings.flyer_writing_rules,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -632,6 +634,8 @@ app.put("/api/settings", async (c) => {
     amazonWritingRules: string[];
     eventStyleReference: string;
     eventWritingRules: string[];
+    flyerStyleReference: string;
+    flyerWritingRules: string[];
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }> | null;
@@ -718,6 +722,16 @@ app.put("/api/settings", async (c) => {
       .filter(Boolean)
       .slice(0, 30);
     updates.push(["event_writing_rules", JSON.stringify(cleaned)]);
+  }
+  if (typeof body.flyerStyleReference === "string") {
+    updates.push(["flyer_style_reference", body.flyerStyleReference.slice(0, 4000)]);
+  }
+  if (Array.isArray(body.flyerWritingRules)) {
+    const cleaned = body.flyerWritingRules
+      .map((r) => String(r).trim().slice(0, 300))
+      .filter(Boolean)
+      .slice(0, 30);
+    updates.push(["flyer_writing_rules", JSON.stringify(cleaned)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);
@@ -2824,10 +2838,11 @@ app.post("/api/flyers/:id/generate", async (c) => {
     null;
 
   const merchant = (body.merchant ?? flyer.merchant).trim() || flyer.merchant;
-  const defaultPeriod =
-    flyer.valid_to && flyer.valid_to !== flyer.valid_from
-      ? `${flyer.valid_from} 至 ${flyer.valid_to}`
-      : flyer.valid_from;
+  const defaultPeriod = flyer.valid_from
+    ? `${flyer.valid_from} 至 ${flyer.valid_to || flyer.valid_from}`
+    : flyer.valid_to
+      ? `${flyer.valid_to} 至 ${flyer.valid_to}`
+      : "";
   const period = (body.period ?? defaultPeriod).trim() || defaultPeriod;
   const sourceUrl = (body.sourceUrl ?? flyer.flyer_url).trim();
   const includeSourceUrl = Boolean((body.includeSourceUrl ?? true) && sourceUrl);

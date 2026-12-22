@@ -2,15 +2,21 @@ import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpDown,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Edit3,
   Loader2,
+  Plus,
   RefreshCw,
+  Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
+  X,
 } from "lucide-react";
 import type { FlippFlyer } from "../../shared/types";
 import { api } from "../api";
@@ -26,15 +32,13 @@ type FlyerSortKey =
   | "start_desc"
   | "start_asc";
 
-function formatShortPeriod(validFrom: string, validTo: string): string {
-  const fmt = (d: string) => {
-    const parts = d.split("-");
-    return parts.length === 3 ? `${parts[1]}/${parts[2]}` : d;
-  };
-  if (validTo && validTo !== validFrom) {
-    return `${fmt(validFrom)} – ${fmt(validTo)}`;
-  }
-  return fmt(validFrom);
+function formatIsoPeriod(validFrom: string, validTo: string): string {
+  const s = (validFrom ?? "").trim().slice(0, 10);
+  const e = (validTo ?? "").trim().slice(0, 10);
+  if (s && e) return `${s} 至 ${e}`;
+  if (s) return `${s} 至 ${s}`;
+  if (e) return `${e} 至 ${e}`;
+  return "";
 }
 
 function getVisiblePageNumbers(current: number, total: number): Array<number | "ellipsis"> {
@@ -52,16 +56,22 @@ function getVisiblePageNumbers(current: number, total: number): Array<number | "
 }
 
 interface FlyerTabProps {
+  initialStyleReference: string;
+  initialWritingRules: string[];
   refreshSignal: number;
   removedFlyerNotice?: { seq: number; ids: string[] };
   onOpenFlyerEditor: (flyer: FlippFlyer) => void;
+  onStyleSettingsSaved: (nextStyle: string, nextRules: string[]) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export const FlyerTab = memo(function FlyerTab({
+  initialStyleReference,
+  initialWritingRules,
   refreshSignal,
   removedFlyerNotice,
   onOpenFlyerEditor,
+  onStyleSettingsSaved,
   notify,
 }: FlyerTabProps) {
   const [flyers, setFlyers] = useState<FlippFlyer[]>([]);
@@ -83,6 +93,15 @@ export const FlyerTab = memo(function FlyerTab({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
+  // Dedicated Flyer Style Reference & Writing Rules Settings Modal
+  const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [styleDraft, setStyleDraft] = useState(initialStyleReference);
+  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
+  const [newRuleText, setNewRuleText] = useState("");
+  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
+  const [editingRuleText, setEditingRuleText] = useState("");
+  const [savingStyle, setSavingStyle] = useState(false);
+
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const fetchSeqRef = useRef(0);
   const hiddenIdsRef = useRef<Set<string>>(new Set());
@@ -90,9 +109,18 @@ export const FlyerTab = memo(function FlyerTab({
   const flyersRef = useRef<FlippFlyer[]>(flyers);
   const totalRef = useRef<number>(total);
   const pageRef = useRef<number>(page);
+  const rulesListRef = useRef<HTMLDivElement | null>(null);
   flyersRef.current = flyers;
   totalRef.current = total;
   pageRef.current = page;
+
+  useEffect(() => {
+    setStyleDraft(initialStyleReference);
+  }, [initialStyleReference]);
+
+  useEffect(() => {
+    setRulesDraft(initialWritingRules);
+  }, [initialWritingRules]);
 
   const loadFlyers = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -239,10 +267,86 @@ export const FlyerTab = memo(function FlyerTab({
     }
   }
 
+  function openStyleModal() {
+    setStyleDraft(initialStyleReference);
+    setRulesDraft(initialWritingRules);
+    setNewRuleText("");
+    setEditingRuleIdx(null);
+    setEditingRuleText("");
+    setStyleModalOpen(true);
+  }
+
+  function handleAddFlyerRule(e: React.FormEvent) {
+    e.preventDefault();
+    const text = newRuleText.trim();
+    if (!text) return;
+    setRulesDraft((prev) => [...prev, text]);
+    setNewRuleText("");
+    requestAnimationFrame(() => {
+      const el = rulesListRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  }
+
+  function handleSaveEditedFlyerRule(index: number) {
+    const text = editingRuleText.trim();
+    if (!text) {
+      setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    } else {
+      setRulesDraft((prev) => prev.map((r, i) => (i === index ? text : r)));
+    }
+    setEditingRuleIdx(null);
+  }
+
+  function handleDeleteFlyerRule(index: number) {
+    setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    if (editingRuleIdx === index) {
+      setEditingRuleIdx(null);
+    } else if (editingRuleIdx !== null && editingRuleIdx > index) {
+      setEditingRuleIdx(editingRuleIdx - 1);
+    }
+  }
+
+  async function handleSaveStyleSettings() {
+    let finalRules = [...rulesDraft];
+    if (editingRuleIdx !== null && editingRuleIdx < finalRules.length) {
+      const edited = editingRuleText.trim();
+      if (edited) {
+        finalRules[editingRuleIdx] = edited;
+      } else {
+        finalRules = finalRules.filter((_, i) => i !== editingRuleIdx);
+      }
+    }
+    const pendingNew = newRuleText.trim();
+    if (pendingNew) {
+      finalRules.push(pendingNew);
+    }
+    finalRules = finalRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+
+    setSavingStyle(true);
+    try {
+      await api.updateSettings({
+        flyerStyleReference: styleDraft,
+        flyerWritingRules: finalRules,
+      });
+      setRulesDraft(finalRules);
+      setNewRuleText("");
+      setEditingRuleIdx(null);
+      onStyleSettingsSaved(styleDraft, finalRules);
+      notify("success", "已儲存 Flyer 帖文風格與生成風格清單");
+      setStyleModalOpen(false);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "儲存 Flyer 風格設定失敗");
+    } finally {
+      setSavingStyle(false);
+    }
+  }
+
   function renderFlyerRow(flyer: FlippFlyer) {
     const isDeleting = Boolean(deletingIds[flyer.id]);
     const isTodayUpdated = Boolean(todayDate && flyer.valid_from === todayDate);
     const isUpcoming = Boolean(todayDate && flyer.valid_from > todayDate);
+    const isoPeriod = formatIsoPeriod(flyer.valid_from, flyer.valid_to);
 
     return (
       <article
@@ -291,9 +395,11 @@ export const FlyerTab = memo(function FlyerTab({
                 即將開始
               </span>
             )}
-            <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium leading-none text-amber-800">
-              優惠期 {formatShortPeriod(flyer.valid_from, flyer.valid_to)}
-            </span>
+            {isoPeriod && (
+              <span className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-amber-800">
+                優惠期 {isoPeriod}
+              </span>
+            )}
           </div>
 
           <div className="flex items-start justify-between gap-2">
@@ -308,9 +414,6 @@ export const FlyerTab = memo(function FlyerTab({
                   {flyer.merchant} — {flyer.name}
                 </a>
               </h3>
-              <p className="text-[11px] text-slate-500 font-mono">
-                {flyer.valid_from} 至 {flyer.valid_to}
-              </p>
             </div>
 
             <div className="flex shrink-0 items-center gap-1 pt-0.5">
@@ -353,7 +456,7 @@ export const FlyerTab = memo(function FlyerTab({
 
   return (
     <div className="space-y-4">
-      {/* Filter, Sort & Sync Toolbar */}
+      {/* Filter, Sort, Sync & Flyer Style Settings Toolbar */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 sm:space-y-0 sm:flex sm:items-center sm:gap-2">
         <div className="flex items-center gap-2 sm:flex-1">
           <div className="relative min-w-0 flex-1">
@@ -379,6 +482,16 @@ export const FlyerTab = memo(function FlyerTab({
             className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={openStyleModal}
+            title="設定 Flyer 帖文風格與生成風格清單"
+            aria-label="設定 Flyer 帖文風格與生成風格清單"
+            className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
           </button>
         </div>
 
@@ -412,6 +525,16 @@ export const FlyerTab = memo(function FlyerTab({
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={openStyleModal}
+            title="設定 Flyer 帖文風格與生成風格清單"
+            aria-label="設定 Flyer 帖文風格與生成風格清單"
+            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -572,6 +695,196 @@ export const FlyerTab = memo(function FlyerTab({
               </button>
             </div>
           )}
+        </div>
+      )}
+      {/* Dedicated Flyer Style Reference & Writing Rules Settings Modal */}
+      {styleModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
+          <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
+              <div className="flex min-w-0 items-center gap-2">
+                <SlidersHorizontal className="h-4 w-4 shrink-0 text-indigo-600" />
+                <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
+                  Flyer 帖文風格設定
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={savingStyle}
+                onClick={() => setStyleModalOpen(false)}
+                title="關閉"
+                aria-label="關閉"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3">
+              <p className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+                優惠期日期格式已固定為 <span className="font-mono font-semibold">yyyy-MM-dd 至 yyyy-MM-dd</span>（例：2026-12-18 至 2026-12-24）。
+              </p>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+                {/* Left: Flyer Style Reference Textarea */}
+                <div className="min-w-0 space-y-2 lg:col-span-6">
+                  <label className="block text-xs font-semibold text-slate-800">
+                    帖文風格參考
+                  </label>
+                  <textarea
+                    rows={10}
+                    value={styleDraft}
+                    onChange={(e) => setStyleDraft(e.target.value)}
+                    placeholder="貼上希望 Gemini 統一模仿的 Flyer 傳單商品條列範例、排版格式或語氣要求..."
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                {/* Right: Dedicated Flyer Writing Rules List */}
+                <div className="min-w-0 space-y-2 lg:col-span-6">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-semibold text-slate-800">
+                      Flyer 帖文生成風格清單 ({rulesDraft.length})
+                    </label>
+                  </div>
+
+                  <form onSubmit={handleAddFlyerRule} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newRuleText}
+                      onChange={(e) => setNewRuleText(e.target.value)}
+                      placeholder="新增 Flyer 風格規則（例：商品品牌保留英文、價格保留小數點）..."
+                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!newRuleText.trim()}
+                      title="新增規則"
+                      aria-label="新增規則"
+                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </button>
+                  </form>
+
+                  <div
+                    ref={rulesListRef}
+                    className="max-h-64 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
+                  >
+                    {rulesDraft.length === 0 ? (
+                      <div className="py-6 text-center text-[11px] text-slate-400">
+                        尚未加入 Flyer 專屬風格規則
+                      </div>
+                    ) : (
+                      rulesDraft.map((rule, idx) => {
+                        const isEditing = editingRuleIdx === idx;
+                        return (
+                          <div
+                            key={idx}
+                            className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
+                          >
+                            {isEditing ? (
+                              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  value={editingRuleText}
+                                  onChange={(e) => setEditingRuleText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                      e.preventDefault();
+                                      handleSaveEditedFlyerRule(idx);
+                                    } else if (e.key === "Escape") {
+                                      setEditingRuleIdx(null);
+                                    }
+                                  }}
+                                  className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditedFlyerRule(idx)}
+                                  title="確定"
+                                  aria-label="確定"
+                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
+                                >
+                                  <Check className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRuleIdx(null)}
+                                  title="取消"
+                                  aria-label="取消"
+                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <span className="min-w-0 flex-1 leading-relaxed text-slate-800 break-words [overflow-wrap:anywhere]">
+                                  {rule}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingRuleIdx(idx);
+                                      setEditingRuleText(rule);
+                                    }}
+                                    title="編輯規則"
+                                    aria-label="編輯規則"
+                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                                  >
+                                    <Edit3 className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteFlyerRule(idx)}
+                                    title="刪除規則"
+                                    aria-label="刪除規則"
+                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
+              <button
+                type="button"
+                disabled={savingStyle}
+                onClick={() => setStyleModalOpen(false)}
+                title="取消"
+                aria-label="取消"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                disabled={savingStyle}
+                onClick={() => void handleSaveStyleSettings()}
+                title="儲存 Flyer 風格設定"
+                aria-label="儲存 Flyer 風格設定"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {savingStyle ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4" />
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

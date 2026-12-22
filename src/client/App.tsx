@@ -296,6 +296,14 @@ export function App() {
     );
   }, []);
 
+  const handleFlyerStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
+    setStatus((prev) =>
+      prev
+        ? { ...prev, flyerStyleReference: nextStyle, flyerWritingRules: nextRules }
+        : prev
+    );
+  }, []);
+
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -529,9 +537,12 @@ export function App() {
 
                 {activeTab === "flyer" && (
                   <FlyerTab
+                    initialStyleReference={status.flyerStyleReference}
+                    initialWritingRules={status.flyerWritingRules}
                     refreshSignal={refreshSignal}
                     removedFlyerNotice={removedFlyerNotice}
                     onOpenFlyerEditor={(flyer) => setActiveFlyerForEditor(flyer)}
+                    onStyleSettingsSaved={handleFlyerStyleSaved}
                     notify={notify}
                   />
                 )}
