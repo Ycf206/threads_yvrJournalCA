@@ -51,7 +51,6 @@ import {
   parseSingTaoCategoryHtml,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
-  parseTransportCanadaRecallsAtom,
   parseVancityEventsJson,
   parseVancityEventsSitemapXml,
   resolveUrl,
@@ -2375,50 +2374,8 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(k1.dedupeHash).not.toBe(k2.dedupeHash);
   });
 
-  it("parses Transport Canada vehicle recalls Atom feed with 14-day window and stable tc-recall external IDs", () => {
-    const now = new Date("2026-12-22T18:00:00Z");
-    const atomXml = `<?xml version="1.0" encoding="utf-8"?>
-      <feed xmlns="http://www.w3.org/2005/Atom">
-        <title>Transport Canada Road Safety Recalls</title>
-        <entry>
-          <title>TOYOTA RAV4 - 2024 - 2026 (2026-712)</title>
-          <link rel="alternate" href="https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026712" />
-          <id>https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026712</id>
-          <updated>2026-12-16T00:00:00Z</updated>
-          <summary>On certain vehicles, a software issue could affect rear-view camera display.</summary>
-        </entry>
-        <entry>
-          <title>OLD MODEL RECALL (2026-500)</title>
-          <link rel="alternate" href="https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026500" />
-          <id>https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026500</id>
-          <updated>2026-11-20T00:00:00Z</updated>
-          <summary>Old recall outside 14-day window.</summary>
-        </entry>
-      </feed>`;
-
-    const items = parseTransportCanadaRecallsAtom(
-      atomXml,
-      "https://wwwapps.tc.gc.ca/saf-sec-sur/7/vrdb-bdrv/search-recherche/rss.aspx?lang=eng",
-      15,
-      now
-    );
-    expect(items).toHaveLength(1);
-    expect(items[0].externalId).toBe("tc-recall:2026712");
-    expect(items[0].priceText).toBe("召回 #2026712");
-    expect(items[0].publishedAt).toBe(now.toISOString());
-    expect(items[0].summary).toContain("召回編號：2026712｜召回日期：2026-12-16");
-    expect(items[0].metadata.recallDate).toBe("2026-12-16");
-
-    // Stable externalId helper also extracts tc-recall:<rn> directly
-    expect(
-      extractStableExternalId(
-        "https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?rn=2026712&lang=eng"
-      )
-    ).toBe("tc-recall:2026712");
-  });
-
-  it("stays safely within Cloudflare Workers + D1 Free Tier quota with all 23 active sources", () => {
-    const sources23 = [
+  it("stays safely within Cloudflare Workers + D1 Free Tier quota with all 22 active sources", () => {
+    const sources22 = [
       // 2 × 10-min
       { type: "html" as const, frequency_minutes: 10 as const, enabled: 1 },
       { type: "html" as const, frequency_minutes: 10 as const, enabled: 1 },
@@ -2434,8 +2391,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
         frequency_minutes: 360 as const,
         enabled: 1,
       })),
-      // 2 × 720-min (includes Transport Canada vehicle recalls)
-      { type: "rss" as const, frequency_minutes: 720 as const, enabled: 1 },
+      // 1 × 720-min
       { type: "rss" as const, frequency_minutes: 720 as const, enabled: 1 },
       // 4 × 1440-min (events)
       ...Array.from({ length: 4 }, () => ({
@@ -2444,7 +2400,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
         enabled: 1,
       })),
     ];
-    const quota = estimateFreeTierQuota(sources23, { maxSourcesPerCron: 6 });
+    const quota = estimateFreeTierQuota(sources22, { maxSourcesPerCron: 6 });
     expect(quota.status).toBe("safe");
     expect(quota.peakSubrequestsPerCron).toBeLessThanOrEqual(20);
     expect(quota.dailyD1WritesEst).toBeLessThan(10_000);

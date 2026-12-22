@@ -61,7 +61,6 @@ export type CustomParserType =
   | "translink_alerts"
   | "translink_banner"
   | "eccc_weather_alerts"
-  | "transport_canada_recalls"
   | "destination_vancouver"
   | "six04now_events"
   | "vancity_events"

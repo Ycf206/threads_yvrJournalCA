@@ -65,7 +65,7 @@ export function normalizeCanonicalUrl(rawUrl: string): string {
 
 /**
  * Extracts a stable site-specific external ID for sources whose URL slugs or titles
- * change after posting (e.g., RedFlagDeals forum threads, Transport Canada vehicle recalls)
+ * change after posting (e.g., RedFlagDeals forum threads)
  * so deleted or published items never resurrect on subsequent crawls.
  */
 export function extractStableExternalId(
@@ -80,12 +80,6 @@ export function extractStableExternalId(
       const rfdMatch = parsed.pathname.match(/-(\d{6,})\/?$/);
       if (rfdMatch?.[1]) {
         return `rfd-topic:${rfdMatch[1]}`;
-      }
-    }
-    if (host === "wwwapps.tc.gc.ca" && parsed.pathname.toLowerCase().includes("/vrdb-bdrv/")) {
-      const recallNum = parsed.searchParams.get("rn")?.trim();
-      if (recallNum) {
-        return `tc-recall:${recallNum}`;
       }
     }
   } catch {

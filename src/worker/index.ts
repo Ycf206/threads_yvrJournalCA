@@ -1348,7 +1348,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       const baseSummary = item.summary.trim();
       const headerLinesList: string[] = [];
       const structuredHeaderRe =
-        /^(?:活動日期|時間|地點|票價|商店名稱|優惠期|影響方向|狀態|警報類型|受影響地區|影響程度|發佈時間|預計結束／有效至|召回編號)：/m;
+        /^(?:活動日期|時間|地點|票價|商店名稱|優惠期|影響方向|狀態|警報類型|受影響地區|影響程度|發佈時間|預計結束／有效至)：/m;
 
       if (baseSummary && structuredHeaderRe.test(baseSummary)) {
         for (const line of baseSummary.split(/\r?\n/)) {

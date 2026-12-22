@@ -719,74 +719,6 @@ export function parseEcccWeatherAlertsJson(
   return candidates;
 }
 
-/**
- * Parses Transport Canada Vehicle Recalls Atom feed.
- * Transport Canada publishes new recalls whose `<updated>` timestamp reflects the recall's
- * formal issue date (often 2–10 days before entering the Atom feed). We keep entries within
- * a 14-day window, preserve the official recall number & date in summary/metadata, and stamp
- * `publishedAt` to discovery time while relying on `tc-recall:<rn>` dedupe so each recall is
- * inserted once on the day it first appears.
- */
-export function parseTransportCanadaRecallsAtom(
-  xml: string,
-  baseUrl: string,
-  maxItems = 15,
-  now: Date = new Date()
-): CrawledItemCandidate[] {
-  const rawItems = parseRssOrAtomXml(xml, baseUrl, Math.max(maxItems, 30), now.getTime());
-  const nowMs = now.getTime();
-  const nowIso = now.toISOString();
-  const lookbackCutoffMs = nowMs - 14 * 24 * 60 * 60 * 1000;
-
-  const candidates: CrawledItemCandidate[] = [];
-  for (const item of rawItems) {
-    if (candidates.length >= maxItems) break;
-
-    const recallDateIso = item.publishedAt;
-    const recallMs = recallDateIso ? Date.parse(recallDateIso) : NaN;
-    if (Number.isFinite(recallMs) && recallMs < lookbackCutoffMs) {
-      continue;
-    }
-
-    let recallNumber = "";
-    try {
-      recallNumber = new URL(item.url).searchParams.get("rn")?.trim() ?? "";
-    } catch {
-      recallNumber = "";
-    }
-
-    const recallDate = recallDateIso ? recallDateIso.slice(0, 10) : "";
-    const metaHeaderParts: string[] = [];
-    if (recallNumber) metaHeaderParts.push(`召回編號：${recallNumber}`);
-    if (recallDate) metaHeaderParts.push(`召回日期：${recallDate}`);
-
-    const summary =
-      metaHeaderParts.length > 0
-        ? [metaHeaderParts.join("｜"), item.summary].filter(Boolean).join("\n").slice(0, 1200)
-        : item.summary;
-
-    candidates.push({
-      ...item,
-      externalId: extractStableExternalId(
-        item.url,
-        recallNumber ? `tc-recall:${recallNumber}` : item.externalId
-      ),
-      summary,
-      author: item.author || "Transport Canada",
-      priceText: recallNumber ? `召回 #${recallNumber}` : "車輛召回",
-      publishedAt: nowIso,
-      metadata: {
-        ...item.metadata,
-        parser: "transport_canada_recalls",
-        recallNumber: recallNumber || null,
-        recallDate: recallDate || null,
-      },
-    });
-  }
-
-  return candidates;
-}
-
 const VANCITY_SITEMAP_URL = "https://vancity.me/sitemap.xml";
 const VANCITY_SUPABASE_REST_URL = "https://ltlorulpsirtwbinkfiw.supabase.co/rest/v1/events";
 // Public anon publishable key shipped in vancity.me's client bundle for public read-only events table
@@ -2077,9 +2009,6 @@ async function fetchUrlCandidates(
   }
   if (parser === "eccc_weather_alerts") {
     return parseEcccWeatherAlertsJson(bodyText, maxItems);
-  }
-  if (parser === "transport_canada_recalls") {
-    return parseTransportCanadaRecallsAtom(bodyText, url, maxItems);
   }
   if (parser === "destination_vancouver") {
     return parseDestinationVancouverEvents(bodyText, maxItems);
