@@ -142,29 +142,10 @@ function extractTagContent(block: string, tagNames: string[]): string {
   return "";
 }
 
-function upgradeBloggerImageUrl(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    if (
-      parsed.hostname.endsWith("blogger.googleusercontent.com") ||
-      parsed.hostname.endsWith("bp.blogspot.com")
-    ) {
-      parsed.pathname = parsed.pathname.replace(
-        /\/(?:s\d+(?:-w\d+-h\d+)?(?:-c)?|w\d+-h\d+(?:-c)?)\//,
-        "/s1200/"
-      );
-      return parsed.toString();
-    }
-    return rawUrl;
-  } catch {
-    return rawUrl;
-  }
-}
-
 /**
  * Prioritizes full-resolution <media:content> (picking the widest candidate),
  * <enclosure>, and decoded inline <img> tags over small <media:thumbnail> tags
- * so Threads preview images stay crisp (including Blogger/Atom feeds like BrandEating).
+ * so Threads preview images stay crisp.
  */
 function extractFirstImageUrl(block: string, rawSummary = ""): string | null {
   const mediaContents = [...block.matchAll(/<media:content\b([^>]+)>/gi)];
@@ -190,24 +171,24 @@ function extractFirstImageUrl(block: string, rawSummary = ""): string | null {
       bestWidth = width;
     }
   }
-  if (bestUrl) return upgradeBloggerImageUrl(bestUrl);
+  if (bestUrl) return bestUrl;
 
   const enclosureMatch =
     block.match(/<enclosure[^>]+type=["']image\/[^"']+["'][^>]+url=["'](https?:\/\/[^"']+)["']/i) ??
     block.match(/<enclosure[^>]+url=["'](https?:\/\/[^"']+\.(?:jpg|jpeg|png|webp)[^"']*)["']/i);
-  if (enclosureMatch?.[1]) return upgradeBloggerImageUrl(decodeHtmlEntities(enclosureMatch[1]));
+  if (enclosureMatch?.[1]) return decodeHtmlEntities(enclosureMatch[1]);
 
   const decodedSummary = rawSummary ? decodeHtmlEntities(rawSummary) : "";
   for (const source of [block, decodedSummary]) {
     if (!source) continue;
     const imgMatch = source.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
     if (imgMatch?.[1] && !/gravatar|emoji|pixel|1x1/i.test(imgMatch[1])) {
-      return upgradeBloggerImageUrl(decodeHtmlEntities(imgMatch[1]));
+      return decodeHtmlEntities(imgMatch[1]);
     }
   }
 
   const thumbMatch = block.match(/<media:thumbnail[^>]+url=["'](https?:\/\/[^"']+)["']/i);
-  return thumbMatch?.[1] ? upgradeBloggerImageUrl(decodeHtmlEntities(thumbMatch[1])) : null;
+  return thumbMatch?.[1] ? decodeHtmlEntities(thumbMatch[1]) : null;
 }
 
 function parseDateSafe(raw: string): string | null {

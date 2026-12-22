@@ -314,26 +314,6 @@ describe("RSS, HTML & Specialized API parsers", () => {
     expect(dvItems[0].metadata?.bookingLink).toBe("https://merrybright.ca/tickets/");
   });
 
-  it("parses BrandEating Blogger Atom entries with full-res image instead of 72px thumbnail", () => {
-    const atom = `<?xml version="1.0" encoding="UTF-8"?>
-      <feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
-        <entry>
-          <id>tag:blogger.com,1999:blog-1.post-99</id>
-          <published>2026-12-13T09:00:00.000-08:00</published>
-          <title type="text">Olive Garden Introduces New Apple Breadstick Pudding</title>
-          <link rel="alternate" type="text/html" href="https://www.brandeating.com/2026/12/olive-garden.html"/>
-          <content type="html">&lt;img src=&quot;https://blogger.googleusercontent.com/img/b/abc/w400-h239/pudding.jpg&quot; /&gt;Warm bread pudding.</content>
-          <media:thumbnail url="https://blogger.googleusercontent.com/img/b/abc/s72-w400-h239-c/pudding.jpg" width="72" height="72"/>
-        </entry>
-      </feed>`;
-    const items = parseRssOrAtomXml(atom, "https://www.brandeating.com/feeds/posts/default");
-    expect(items).toHaveLength(1);
-    expect(items[0].url).toBe("https://www.brandeating.com/2026/12/olive-garden.html");
-    expect(items[0].imageUrl).toBe(
-      "https://blogger.googleusercontent.com/img/b/abc/s1200/pudding.jpg"
-    );
-  });
-
   it("computes exact Vancouver midnight retention cutoffs regardless of tzdata version", () => {
     const formatVancouverWallClock = (iso: string) => {
       const parts = new Intl.DateTimeFormat("en-CA", {
