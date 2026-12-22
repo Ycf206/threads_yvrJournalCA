@@ -48,6 +48,8 @@ function getCategoryBadgeStyle(category: string): string {
   switch (category) {
     case "時事":
       return "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100";
+    case "氣象":
+      return "border-cyan-200 bg-cyan-50 text-cyan-800 hover:bg-cyan-100";
     case "活動":
       return "border-violet-200 bg-violet-50 text-violet-800 hover:bg-violet-100";
     case "交通":
@@ -56,6 +58,8 @@ function getCategoryBadgeStyle(category: string): string {
       return "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100";
     case "餐飲":
       return "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100";
+    case "旅遊":
+      return "border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100";
     default:
       return category
         ? "border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200/80"

@@ -19,10 +19,12 @@ export const PRESET_TOPIC_TAGS: readonly string[] = [
 
 export const PRESET_SOURCE_CATEGORIES: readonly string[] = [
   "時事",
+  "氣象",
   "活動",
   "交通",
   "購物",
   "餐飲",
+  "旅遊",
 ];
 
 export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
@@ -58,6 +60,8 @@ export type SourceType = "rss" | "html";
 export type CustomParserType =
   | "translink_alerts"
   | "translink_banner"
+  | "eccc_weather_alerts"
+  | "transport_canada_recalls"
   | "destination_vancouver"
   | "six04now_events"
   | "vancity_events"
@@ -299,6 +303,7 @@ export interface FeedItem {
   is_event?: number;
   event_start_date?: string | null;
   event_end_date?: string | null;
+  in_approval_queue?: number;
   merged_ids?: string[];
   merged_sources?: string[];
 }

@@ -33,10 +33,12 @@ export function inferChannelForSourceCategory(
 
   const patternsByCategory: Record<string, RegExp> = {
     時事: /時事|新聞|news/i,
+    氣象: /氣象|天氣|weather/i,
     餐飲: /飲食|美食|餐飲|food/i,
     購物: /購物|優惠|deal|shopping/i,
+    旅遊: /旅遊|旅行|機票|哩程|travel/i,
     活動: /活動|生活|event|lifestyle/i,
-    交通: /交通|生活|transit|lifestyle/i,
+    交通: /交通|transit|生活|lifestyle/i,
     影視: /影視|娛樂|entertainment/i,
     遊戲: /遊戲|gaming/i,
     財經: /財經|經濟|finance/i,
@@ -90,9 +92,10 @@ function canEnrichFeedArticle(url: string): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    if (/^#(?:alert|banner)-/i.test(parsed.hash)) return false;
+    if (/^#(?:alert|banner|eccc)-/i.test(parsed.hash)) return false;
     if (host.includes("flipp.com")) return false;
     if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
+    if (host === "weather.gc.ca" || host.endsWith(".weather.gc.ca")) return false;
     return true;
   } catch {
     return false;
@@ -128,6 +131,7 @@ export interface AutoApprovalRunResult {
 interface CandidateFeedRow extends FeedItem {
   source_feed_url?: string | null;
   source_category?: string | null;
+  source_channel_id?: string | null;
 }
 
 /**
@@ -209,7 +213,8 @@ export async function runAutoApprovalGeneration(
               ds.name AS source_name,
               ds.type AS source_type,
               ds.url AS source_feed_url,
-              ds.category AS source_category
+              ds.category AS source_category,
+              ds.channel_id AS source_channel_id
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        WHERE f.is_deleted = 0
@@ -245,8 +250,9 @@ export async function runAutoApprovalGeneration(
       url: normalizedUrl,
     };
 
+    const effectiveChannelId = item.channel_id || rawItem.source_channel_id || null;
     const targetChannel =
-      (item.channel_id ? channels.find((c) => c.id === item.channel_id) ?? null : null) ??
+      (effectiveChannelId ? channels.find((c) => c.id === effectiveChannelId) ?? null : null) ??
       inferChannelForSourceCategory(rawItem.source_category, channels);
 
     let parsedMeta: Record<string, unknown> = {};

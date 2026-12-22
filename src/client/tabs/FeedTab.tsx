@@ -46,10 +46,12 @@ function inferDefaultChannelIdForSource(
 
   const patternsByCategory: Record<string, RegExp> = {
     時事: /時事|新聞|news/i,
+    氣象: /氣象|天氣|weather/i,
     餐飲: /飲食|美食|餐飲|food/i,
     購物: /購物|優惠|deal|shopping/i,
+    旅遊: /旅遊|旅行|機票|哩程|travel/i,
     活動: /活動|生活|event|lifestyle/i,
-    交通: /交通|生活|transit|lifestyle/i,
+    交通: /交通|transit|生活|lifestyle/i,
     影視: /影視|娛樂|entertainment/i,
     遊戲: /遊戲|gaming/i,
     財經: /財經|經濟|finance/i,
@@ -449,7 +451,9 @@ export const FeedTab = memo(function FeedTab({
     try {
       const src = sources.find((s) => s.id === item.source_id);
       const targetChannelId =
-        item.channel_id || inferDefaultChannelIdForSource(src?.category, channels);
+        item.channel_id ||
+        src?.channel_id ||
+        inferDefaultChannelIdForSource(src?.category, channels);
       const res = await api.generatePostFromFeed(item.id, {
         channelId: targetChannelId,
         tone: selectedTone,
@@ -501,6 +505,10 @@ export const FeedTab = memo(function FeedTab({
           void loadFeed();
         }
       }
+
+      if (item.in_approval_queue === 1) {
+        onDataMutated();
+      }
     } catch (err) {
       hiddenIdsRef.current.delete(item.id);
       notify("error", err instanceof Error ? err.message : "刪除失敗");
@@ -545,6 +553,14 @@ export const FeedTab = memo(function FeedTab({
             <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-medium leading-none text-slate-700">
               {item.source_name ?? "未知來源"}
             </span>
+            {item.in_approval_queue === 1 && (
+              <span
+                className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700"
+                title="此資訊已自動生成草稿並於「審批」分頁等待審閱"
+              >
+                待審批
+              </span>
+            )}
             {item.price_text && (
               <span className="max-w-full truncate rounded bg-orange-50 px-1.5 py-0.5 font-medium leading-none text-orange-700">
                 {item.price_text}

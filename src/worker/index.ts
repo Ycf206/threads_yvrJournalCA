@@ -449,12 +449,18 @@ function buildFeedQueryPlan(
          WHERE is_deleted = 0
            AND status != 'published'
            AND is_event = 0
+           AND NOT EXISTS (
+             SELECT 1 FROM approval_queue aq
+             WHERE aq.feed_item_id = feed_items.id
+               AND aq.status = 'pending'
+               AND aq.generated_date >= ?
+           )
            AND (
              (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
              OR (published_at IS NOT NULL AND published_at < ?)
            )`
       )
-      .bind(cutoffIso, tomorrowStartIso, cutoffIso),
+      .bind(todayStr, cutoffIso, cutoffIso, cutoffIso),
     db
       .prepare(
         `DELETE FROM feed_items
@@ -492,15 +498,31 @@ function buildFeedQueryPlan(
               ds.type AS source_type,
               ch.name AS channel_name,
               ch.icon AS channel_icon,
-              ch.color AS channel_color
+              ch.color AS channel_color,
+              EXISTS(
+                SELECT 1 FROM approval_queue aq
+                WHERE aq.feed_item_id = f.id
+                  AND aq.status = 'pending'
+                  AND aq.generated_date = ?
+              ) AS in_approval_queue
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        LEFT JOIN channels ch ON ch.id = f.channel_id`;
 
   const mainWhereSql = `${commonSql}
-    AND f.fetched_at >= ?
-    AND (f.published_at IS NULL OR (f.published_at >= ? AND f.published_at < ?))`;
-  const mainParams = [...commonParams, cutoffIso, cutoffIso, tomorrowStartIso];
+    AND (
+      (
+        COALESCE(f.published_at, f.fetched_at) >= ?
+        AND COALESCE(f.published_at, f.fetched_at) < ?
+      )
+      OR EXISTS (
+        SELECT 1 FROM approval_queue aq
+        WHERE aq.feed_item_id = f.id
+          AND aq.status = 'pending'
+          AND aq.generated_date = ?
+      )
+    )`;
+  const mainParams = [...commonParams, cutoffIso, tomorrowStartIso, todayStr];
 
   const selectStmts = [
     db.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`).bind(...mainParams),
@@ -511,7 +533,7 @@ function buildFeedQueryPlan(
          ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
          LIMIT ? OFFSET ?`
       )
-      .bind(...mainParams, limit, offset),
+      .bind(todayStr, ...mainParams, limit, offset),
   ];
 
   return { purgeStmts, selectStmts, limit, offset, retentionDays };
@@ -1166,10 +1188,11 @@ function shouldAutoFetchFullArticle(url: string): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    // Skip synthetic multi-item fragment URLs (TransLink alerts/banners) & Flipp flyers
-    if (/^#(?:alert|banner)-/i.test(parsed.hash)) return false;
+    // Skip synthetic multi-item fragment URLs (TransLink alerts/banners, ECCC weather alerts) & Flipp flyers
+    if (/^#(?:alert|banner|eccc)-/i.test(parsed.hash)) return false;
     if (host.includes("flipp.com")) return false;
     if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
+    if (host === "weather.gc.ca" || host.endsWith(".weather.gc.ca")) return false;
     return true;
   } catch {
     return false;
@@ -1194,7 +1217,8 @@ app.post("/api/feed/:id/generate", async (c) => {
     body.channelId !== undefined && body.channelId ? body.channelId : null;
   const preQueries: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `SELECT f.*, ds.name AS source_name, ds.type AS source_type, ds.url AS source_feed_url
+      `SELECT f.*, ds.name AS source_name, ds.type AS source_type, ds.url AS source_feed_url,
+              ds.channel_id AS source_channel_id
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        WHERE f.id = ? AND f.is_deleted = 0`
@@ -1211,8 +1235,9 @@ app.post("/api/feed/:id/generate", async (c) => {
   ]);
 
   const rawItem =
-    (dbBatchRes[0].results[0] as unknown as (FeedItem & { source_feed_url?: string | null }) | undefined) ??
-    null;
+    (dbBatchRes[0].results[0] as unknown as
+      | (FeedItem & { source_feed_url?: string | null; source_channel_id?: string | null })
+      | undefined) ?? null;
   if (!rawItem) {
     return c.json({ error: "找不到指定的資訊項目" }, 404);
   }
@@ -1231,12 +1256,13 @@ app.post("/api/feed/:id/generate", async (c) => {
   );
 
   let channel: Channel | null = null;
+  const fallbackChannelId = item.channel_id || rawItem.source_channel_id || null;
   if (requestedChannelId) {
     channel = (dbBatchRes[2]?.results[0] as unknown as Channel | undefined) ?? null;
-  } else if (body.channelId === undefined && item.channel_id) {
+  } else if (body.channelId === undefined && fallbackChannelId) {
     channel =
       (await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
-        .bind(item.channel_id)
+        .bind(fallbackChannelId)
         .first<Channel>()) ?? null;
   }
 
@@ -1321,11 +1347,13 @@ app.post("/api/feed/:id/generate", async (c) => {
     const mergedSummary = (() => {
       const baseSummary = item.summary.trim();
       const headerLinesList: string[] = [];
+      const structuredHeaderRe =
+        /^(?:活動日期|時間|地點|票價|商店名稱|優惠期|影響方向|狀態|警報類型|受影響地區|影響程度|發佈時間|預計結束／有效至|召回編號)：/m;
 
-      if (baseSummary && /^(?:活動日期|時間|地點|票價|商店名稱|優惠期|影響方向|狀態)：/m.test(baseSummary)) {
+      if (baseSummary && structuredHeaderRe.test(baseSummary)) {
         for (const line of baseSummary.split(/\r?\n/)) {
           const trimmed = line.trim();
-          if (/^(?:活動日期|時間|地點|票價|商店名稱|優惠期|影響方向|狀態)：/.test(trimmed)) {
+          if (structuredHeaderRe.test(trimmed)) {
             headerLinesList.push(trimmed);
           }
         }

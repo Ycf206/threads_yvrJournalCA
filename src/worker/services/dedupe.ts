@@ -27,8 +27,8 @@ const TRACKING_PARAMS = new Set([
   "rec",
 ]);
 
-// Preserve synthetic item fragments generated for multi-item JSON/API sources (TransLink alerts/banners)
-const SYNTHETIC_ITEM_FRAGMENT_RE = /^#(?:alert|banner)-/i;
+// Preserve synthetic item fragments generated for multi-item JSON/API sources (TransLink alerts/banners, ECCC weather alerts)
+const SYNTHETIC_ITEM_FRAGMENT_RE = /^#(?:alert|banner|eccc)-/i;
 
 export function normalizeCanonicalUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -65,7 +65,7 @@ export function normalizeCanonicalUrl(rawUrl: string): string {
 
 /**
  * Extracts a stable site-specific external ID for sources whose URL slugs or titles
- * change after posting (e.g., RedFlagDeals forum threads)
+ * change after posting (e.g., RedFlagDeals forum threads, Transport Canada vehicle recalls)
  * so deleted or published items never resurrect on subsequent crawls.
  */
 export function extractStableExternalId(
@@ -80,6 +80,12 @@ export function extractStableExternalId(
       const rfdMatch = parsed.pathname.match(/-(\d{6,})\/?$/);
       if (rfdMatch?.[1]) {
         return `rfd-topic:${rfdMatch[1]}`;
+      }
+    }
+    if (host === "wwwapps.tc.gc.ca" && parsed.pathname.toLowerCase().includes("/vrdb-bdrv/")) {
+      const recallNum = parsed.searchParams.get("rn")?.trim();
+      if (recallNum) {
+        return `tc-recall:${recallNum}`;
       }
     }
   } catch {

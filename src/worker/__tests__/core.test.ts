@@ -44,12 +44,14 @@ import {
   parse604NowEventsJson,
   parseActiveVancouverEventsHtml,
   parseDestinationVancouverEvents,
+  parseEcccWeatherAlertsJson,
   parseHtmlListings,
   parseMonthDayRange,
   parseRssOrAtomXml,
   parseSingTaoCategoryHtml,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
+  parseTransportCanadaRecallsAtom,
   parseVancityEventsJson,
   parseVancityEventsSitemapXml,
   resolveUrl,
@@ -2256,10 +2258,196 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       { id: "ch_news", name: "時事台", slug: "news" },
       { id: "ch_food", name: "飲食台", slug: "food" },
       { id: "ch_shop", name: "購物台", slug: "shopping" },
+      { id: "ch_weather", name: "氣象台", slug: "weather" },
+      { id: "ch_travel", name: "旅遊台", slug: "travel" },
+      { id: "ch_traffic", name: "交通台", slug: "traffic" },
     ] as Channel[];
     expect(inferChannelForSourceCategory("時事", channels)?.id).toBe("ch_news");
     expect(inferChannelForSourceCategory("餐飲", channels)?.id).toBe("ch_food");
     expect(inferChannelForSourceCategory("購物", channels)?.id).toBe("ch_shop");
-    expect(inferChannelForSourceCategory("交通", channels)?.id).toBe("ch_life");
+    expect(inferChannelForSourceCategory("氣象", channels)?.id).toBe("ch_weather");
+    expect(inferChannelForSourceCategory("旅遊", channels)?.id).toBe("ch_travel");
+    expect(inferChannelForSourceCategory("交通", channels)?.id).toBe("ch_traffic");
+  });
+
+  it("parses Environment Canada GeoMet weather alerts, merges multi-zone Metro Vancouver alerts, and preserves #eccc- dedupe fragments", async () => {
+    const now = new Date("2026-12-22T18:00:00Z"); // 2026-12-22 10:00 PST
+    const geoJson = JSON.stringify({
+      type: "FeatureCollection",
+      features: [
+        {
+          id: "alert-central-1",
+          properties: {
+            alert_code: "WW",
+            alert_type: "warning",
+            alert_name_en: "Wind Warning",
+            alert_short_name_en: "Wind Warning",
+            status_en: "in effect",
+            risk_colour_en: "Yellow",
+            impact_en: "Moderate",
+            feature_name_en: "Metro Vancouver - central including Vancouver and Burnaby",
+            publication_datetime: "2026-12-22T16:00:00Z",
+            expiration_datetime: "2026-12-23T06:00:00Z",
+            event_end_datetime: "2026-12-23T04:00:00Z",
+            alert_text_en: "Strong winds gusting up to 90 km/h are expected across Metro Vancouver.",
+          },
+        },
+        {
+          id: "alert-northshore-2",
+          properties: {
+            alert_code: "WW",
+            alert_type: "warning",
+            alert_name_en: "Wind Warning",
+            alert_short_name_en: "Wind Warning",
+            status_en: "in effect",
+            risk_colour_en: "Yellow",
+            impact_en: "Moderate",
+            feature_name_en: "Metro Vancouver - North Shore including West Vancouver and North Vancouver",
+            publication_datetime: "2026-12-22T16:00:00Z",
+            expiration_datetime: "2026-12-23T06:00:00Z",
+            event_end_datetime: "2026-12-23T04:00:00Z",
+            alert_text_en: "Strong winds gusting up to 90 km/h are expected across Metro Vancouver.",
+          },
+        },
+        {
+          id: "alert-ongoing-yesterday",
+          properties: {
+            alert_code: "RF",
+            alert_type: "warning",
+            alert_name_en: "Rainfall Warning",
+            alert_short_name_en: "Rainfall Warning",
+            status_en: "in effect",
+            risk_colour_en: "Orange",
+            feature_name_en: "Metro Vancouver - northeast including Coquitlam and Maple Ridge",
+            publication_datetime: "2026-12-22T05:00:00Z", // 21:00 PST previous day
+            expiration_datetime: "2026-12-22T23:00:00Z", // still active!
+            alert_text_en: "Heavy rain of 50 to 70 mm expected.",
+          },
+        },
+        {
+          id: "alert-ended",
+          properties: {
+            alert_code: "SN",
+            alert_type: "warning",
+            alert_name_en: "Snowfall Warning",
+            status_en: "ended",
+            feature_name_en: "Metro Vancouver",
+            publication_datetime: "2026-12-22T12:00:00Z",
+            expiration_datetime: "2026-12-23T00:00:00Z",
+          },
+        },
+        {
+          id: "alert-expired",
+          properties: {
+            alert_code: "SW",
+            alert_type: "statement",
+            alert_name_en: "Special Weather Statement",
+            status_en: "in effect",
+            feature_name_en: "Metro Vancouver",
+            publication_datetime: "2026-12-21T12:00:00Z",
+            expiration_datetime: "2026-12-22T10:00:00Z", // expired before now
+          },
+        },
+      ],
+    });
+
+    const items = parseEcccWeatherAlertsJson(geoJson, 10, now);
+    expect(items).toHaveLength(2);
+
+    // Merged Wind Warning across 2 sub-zones
+    expect(items[0].title).toBe("[Wind Warning] Metro Vancouver（2 個區域）");
+    expect(items[0].priceText).toBe("黃色氣象警報");
+    expect(items[0].summary).toContain("Metro Vancouver - central");
+    expect(items[0].summary).toContain("Metro Vancouver - North Shore");
+    expect(items[0].summary).toContain("90 km/h");
+    expect(items[0].externalId).toBe("eccc:ww-20261222T160000000Z");
+
+    // Ongoing Rainfall Warning published yesterday evening is clamped to now so it isn't dropped
+    expect(items[1].title).toContain("[Rainfall Warning]");
+    expect(items[1].priceText).toBe("橙色中高度警報");
+    expect(items[1].publishedAt).toBe(now.toISOString());
+
+    // Synthetic #eccc- fragments remain distinct in canonical URL & dedupe hashes
+    const k1 = await computeDedupeKeys(items[0].url, items[0].title, items[0].externalId);
+    const k2 = await computeDedupeKeys(items[1].url, items[1].title, items[1].externalId);
+    expect(k1.canonicalUrl).toContain("#eccc-");
+    expect(k2.canonicalUrl).toContain("#eccc-");
+    expect(k1.dedupeHash).not.toBe(k2.dedupeHash);
+  });
+
+  it("parses Transport Canada vehicle recalls Atom feed with 14-day window and stable tc-recall external IDs", () => {
+    const now = new Date("2026-12-22T18:00:00Z");
+    const atomXml = `<?xml version="1.0" encoding="utf-8"?>
+      <feed xmlns="http://www.w3.org/2005/Atom">
+        <title>Transport Canada Road Safety Recalls</title>
+        <entry>
+          <title>TOYOTA RAV4 - 2024 - 2026 (2026-712)</title>
+          <link rel="alternate" href="https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026712" />
+          <id>https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026712</id>
+          <updated>2026-12-16T00:00:00Z</updated>
+          <summary>On certain vehicles, a software issue could affect rear-view camera display.</summary>
+        </entry>
+        <entry>
+          <title>OLD MODEL RECALL (2026-500)</title>
+          <link rel="alternate" href="https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026500" />
+          <id>https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?lang=eng&amp;rn=2026500</id>
+          <updated>2026-11-20T00:00:00Z</updated>
+          <summary>Old recall outside 14-day window.</summary>
+        </entry>
+      </feed>`;
+
+    const items = parseTransportCanadaRecallsAtom(
+      atomXml,
+      "https://wwwapps.tc.gc.ca/saf-sec-sur/7/vrdb-bdrv/search-recherche/rss.aspx?lang=eng",
+      15,
+      now
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0].externalId).toBe("tc-recall:2026712");
+    expect(items[0].priceText).toBe("召回 #2026712");
+    expect(items[0].publishedAt).toBe(now.toISOString());
+    expect(items[0].summary).toContain("召回編號：2026712｜召回日期：2026-12-16");
+    expect(items[0].metadata.recallDate).toBe("2026-12-16");
+
+    // Stable externalId helper also extracts tc-recall:<rn> directly
+    expect(
+      extractStableExternalId(
+        "https://wwwapps.tc.gc.ca/Saf-Sec-Sur/7/VRDB-BDRV/search-recherche/detail.aspx?rn=2026712&lang=eng"
+      )
+    ).toBe("tc-recall:2026712");
+  });
+
+  it("stays safely within Cloudflare Workers + D1 Free Tier quota with all 23 active sources", () => {
+    const sources23 = [
+      // 2 × 10-min
+      { type: "html" as const, frequency_minutes: 10 as const, enabled: 1 },
+      { type: "html" as const, frequency_minutes: 10 as const, enabled: 1 },
+      // 12 × 60-min (includes ECCC, Noms Magazine, iPhone in Canada; CocoWest removed)
+      ...Array.from({ length: 12 }, () => ({
+        type: "rss" as const,
+        frequency_minutes: 60 as const,
+        enabled: 1,
+      })),
+      // 3 × 360-min (includes Prince of Travel, Health Canada consumer recalls)
+      ...Array.from({ length: 3 }, () => ({
+        type: "rss" as const,
+        frequency_minutes: 360 as const,
+        enabled: 1,
+      })),
+      // 2 × 720-min (includes Transport Canada vehicle recalls)
+      { type: "rss" as const, frequency_minutes: 720 as const, enabled: 1 },
+      { type: "rss" as const, frequency_minutes: 720 as const, enabled: 1 },
+      // 4 × 1440-min (events)
+      ...Array.from({ length: 4 }, () => ({
+        type: "html" as const,
+        frequency_minutes: 1440 as const,
+        enabled: 1,
+      })),
+    ];
+    const quota = estimateFreeTierQuota(sources23, { maxSourcesPerCron: 6 });
+    expect(quota.status).toBe("safe");
+    expect(quota.peakSubrequestsPerCron).toBeLessThanOrEqual(20);
+    expect(quota.dailyD1WritesEst).toBeLessThan(10_000);
+    expect(quota.dailyWorkerRequestsEst).toBeLessThan(1_000);
   });
 });

@@ -527,6 +527,266 @@ export function parseTranslinkBannerJson(
   return candidates;
 }
 
+const ECCC_PUBLIC_ALERTS_URL = "https://weather.gc.ca/en/location/index.html?coords=49.245,-123.115";
+
+const ECCC_RISK_COLOR_LABELS: Record<string, string> = {
+  red: "紅色高危警報",
+  orange: "橙色中高度警報",
+  yellow: "黃色氣象警報",
+};
+
+/**
+ * Parses Environment Canada GeoMet OGC API Features GeoJSON for active weather alerts
+ * (e.g. Metro Vancouver bbox). Filters out ended/expired alerts, merges identical alerts
+ * issued across multiple Metro Vancouver sub-zones into one concise item, and preserves
+ * full official alert text in summary + metadata.articleText for Gemini generation.
+ */
+export function parseEcccWeatherAlertsJson(
+  jsonText: string,
+  maxItems = 10,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+  if (!raw || typeof raw !== "object") return [];
+  const features = (raw as { features?: unknown }).features;
+  if (!Array.isArray(features) || features.length === 0) return [];
+
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const todayCutoffMs = Date.parse(getVancouverRetentionCutoffIso(1, now));
+
+  interface GroupedAlert {
+    groupKey: string;
+    stableId: string;
+    alertCode: string;
+    alertType: string;
+    alertName: string;
+    shortName: string;
+    riskColour: string;
+    impact: string;
+    pubIso: string | null;
+    expIso: string | null;
+    eventEndIso: string | null;
+    alertText: string;
+    regions: string[];
+  }
+
+  const groups = new Map<string, GroupedAlert>();
+
+  for (const rawFeature of features) {
+    if (!rawFeature || typeof rawFeature !== "object") continue;
+    const feat = rawFeature as { id?: unknown; properties?: Record<string, unknown> };
+    const props = feat.properties;
+    if (!props || typeof props !== "object") continue;
+
+    const status = String(props.status_en ?? "").trim().toLowerCase();
+    if (status === "ended" || status === "cancelled" || status === "expired") continue;
+
+    const expIso = parseDateSafe(String(props.expiration_datetime ?? ""));
+    if (expIso && Date.parse(expIso) < nowMs) continue;
+
+    const alertCode = String(props.alert_code ?? "").trim();
+    const alertType = String(props.alert_type ?? "").trim().toLowerCase();
+    const alertName = stripHtmlTags(String(props.alert_name_en ?? "")).trim();
+    const shortName = stripHtmlTags(String(props.alert_short_name_en ?? "")).trim() || alertName;
+    if (!shortName) continue;
+
+    const featureName = stripHtmlTags(String(props.feature_name_en ?? "")).trim();
+    const riskColour = stripHtmlTags(String(props.risk_colour_en ?? "")).trim();
+    const impact = stripHtmlTags(String(props.impact_en ?? "")).trim();
+    const alertText = stripHtmlTags(String(props.alert_text_en ?? "")).trim();
+    const pubIso =
+      parseDateSafe(String(props.publication_datetime ?? "")) ??
+      parseDateSafe(String(props.validity_datetime ?? ""));
+    const eventEndIso = parseDateSafe(String(props.event_end_datetime ?? ""));
+    const rawId = String(feat.id ?? props.feature_id ?? "").trim();
+
+    const groupKey = `${(alertCode || shortName).toLowerCase()}|${pubIso ?? rawId}`;
+    const existing = groups.get(groupKey);
+    if (existing) {
+      if (featureName && !existing.regions.includes(featureName)) {
+        existing.regions.push(featureName);
+      }
+      if (alertText.length > existing.alertText.length) {
+        existing.alertText = alertText;
+      }
+      continue;
+    }
+
+    const stableId =
+      alertCode && pubIso
+        ? `${alertCode.toLowerCase()}-${pubIso.replace(/[^0-9A-Za-z]/g, "")}`
+        : rawId || `${shortName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${pubIso ?? nowIso}`;
+
+    groups.set(groupKey, {
+      groupKey,
+      stableId,
+      alertCode,
+      alertType,
+      alertName: alertName || shortName,
+      shortName,
+      riskColour,
+      impact,
+      pubIso,
+      expIso,
+      eventEndIso,
+      alertText,
+      regions: featureName ? [featureName] : [],
+    });
+  }
+
+  const sorted = [...groups.values()].sort((a, b) => {
+    const tA = a.pubIso ? Date.parse(a.pubIso) : 0;
+    const tB = b.pubIso ? Date.parse(b.pubIso) : 0;
+    return tB - tA;
+  });
+
+  const candidates: CrawledItemCandidate[] = [];
+  for (const entry of sorted) {
+    if (candidates.length >= maxItems) break;
+
+    const regionLabel =
+      entry.regions.length === 0
+        ? "Metro Vancouver"
+        : entry.regions.length === 1
+          ? entry.regions[0]
+          : `Metro Vancouver（${entry.regions.length} 個區域）`;
+
+    const title = `[${entry.shortName}] ${regionLabel}`;
+
+    const riskBadge =
+      ECCC_RISK_COLOR_LABELS[entry.riskColour.toLowerCase()] ??
+      (entry.alertType === "warning"
+        ? "氣象警告"
+        : entry.alertType === "watch"
+          ? "氣象觀察"
+          : entry.alertType === "advisory"
+            ? "氣象提醒"
+            : "特別天氣聲明");
+
+    const summaryParts: string[] = [];
+    summaryParts.push(`警報類型：${entry.alertName}${entry.riskColour && entry.riskColour.toLowerCase() !== "none" ? `（${entry.riskColour}）` : ""}`);
+    if (entry.regions.length > 0) {
+      summaryParts.push(`受影響地區：${entry.regions.join("；")}`);
+    }
+    if (entry.impact) summaryParts.push(`影響程度：${entry.impact}`);
+    if (entry.pubIso) summaryParts.push(`發佈時間：${entry.pubIso}`);
+    if (entry.eventEndIso || entry.expIso) {
+      summaryParts.push(`預計結束／有效至：${entry.eventEndIso || entry.expIso}`);
+    }
+    if (entry.alertText) summaryParts.push(entry.alertText);
+
+    const fullSummary = summaryParts.join("\n");
+
+    // If an active warning was issued before Vancouver midnight and is still active now,
+    // clamp publishedAt to nowIso so today-only retention does not drop an ongoing alert.
+    const pubMs = entry.pubIso ? Date.parse(entry.pubIso) : NaN;
+    const effectivePublishedAt =
+      Number.isFinite(pubMs) && Number.isFinite(todayCutoffMs) && pubMs < todayCutoffMs
+        ? nowIso
+        : entry.pubIso ?? nowIso;
+
+    candidates.push({
+      externalId: `eccc:${entry.stableId}`,
+      title: title.slice(0, 260),
+      summary: fullSummary.slice(0, 1200),
+      url: `${ECCC_PUBLIC_ALERTS_URL}#eccc-${encodeURIComponent(entry.stableId)}`,
+      affiliateUrl: null,
+      imageUrl: null,
+      author: "Environment Canada",
+      priceText: riskBadge,
+      publishedAt: effectivePublishedAt,
+      metadata: {
+        parser: "eccc_weather_alerts",
+        alertCode: entry.alertCode || null,
+        alertType: entry.alertType || null,
+        riskColour: entry.riskColour || null,
+        impact: entry.impact || null,
+        regions: entry.regions,
+        publicationDatetime: entry.pubIso,
+        expirationDatetime: entry.expIso,
+        eventEndDatetime: entry.eventEndIso,
+        ...(fullSummary.length >= 100 ? { articleText: fullSummary.slice(0, 4500) } : {}),
+      },
+    });
+  }
+
+  return candidates;
+}
+
+/**
+ * Parses Transport Canada Vehicle Recalls Atom feed.
+ * Transport Canada publishes new recalls whose `<updated>` timestamp reflects the recall's
+ * formal issue date (often 2–10 days before entering the Atom feed). We keep entries within
+ * a 14-day window, preserve the official recall number & date in summary/metadata, and stamp
+ * `publishedAt` to discovery time while relying on `tc-recall:<rn>` dedupe so each recall is
+ * inserted once on the day it first appears.
+ */
+export function parseTransportCanadaRecallsAtom(
+  xml: string,
+  baseUrl: string,
+  maxItems = 15,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  const rawItems = parseRssOrAtomXml(xml, baseUrl, Math.max(maxItems, 30), now.getTime());
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const lookbackCutoffMs = nowMs - 14 * 24 * 60 * 60 * 1000;
+
+  const candidates: CrawledItemCandidate[] = [];
+  for (const item of rawItems) {
+    if (candidates.length >= maxItems) break;
+
+    const recallDateIso = item.publishedAt;
+    const recallMs = recallDateIso ? Date.parse(recallDateIso) : NaN;
+    if (Number.isFinite(recallMs) && recallMs < lookbackCutoffMs) {
+      continue;
+    }
+
+    let recallNumber = "";
+    try {
+      recallNumber = new URL(item.url).searchParams.get("rn")?.trim() ?? "";
+    } catch {
+      recallNumber = "";
+    }
+
+    const recallDate = recallDateIso ? recallDateIso.slice(0, 10) : "";
+    const metaHeaderParts: string[] = [];
+    if (recallNumber) metaHeaderParts.push(`召回編號：${recallNumber}`);
+    if (recallDate) metaHeaderParts.push(`召回日期：${recallDate}`);
+
+    const summary =
+      metaHeaderParts.length > 0
+        ? [metaHeaderParts.join("｜"), item.summary].filter(Boolean).join("\n").slice(0, 1200)
+        : item.summary;
+
+    candidates.push({
+      ...item,
+      externalId: extractStableExternalId(
+        item.url,
+        recallNumber ? `tc-recall:${recallNumber}` : item.externalId
+      ),
+      summary,
+      author: item.author || "Transport Canada",
+      priceText: recallNumber ? `召回 #${recallNumber}` : "車輛召回",
+      publishedAt: nowIso,
+      metadata: {
+        ...item.metadata,
+        parser: "transport_canada_recalls",
+        recallNumber: recallNumber || null,
+        recallDate: recallDate || null,
+      },
+    });
+  }
+
+  return candidates;
+}
+
 const VANCITY_SITEMAP_URL = "https://vancity.me/sitemap.xml";
 const VANCITY_SUPABASE_REST_URL = "https://ltlorulpsirtwbinkfiw.supabase.co/rest/v1/events";
 // Public anon publishable key shipped in vancity.me's client bundle for public read-only events table
@@ -1749,6 +2009,7 @@ async function fetchUrlCandidates(
   const isJsonParser =
     parser === "translink_alerts" ||
     parser === "translink_banner" ||
+    parser === "eccc_weather_alerts" ||
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
     parser === "vancity_events";
@@ -1813,6 +2074,12 @@ async function fetchUrlCandidates(
   }
   if (parser === "translink_banner") {
     return parseTranslinkBannerJson(bodyText, maxItems);
+  }
+  if (parser === "eccc_weather_alerts") {
+    return parseEcccWeatherAlertsJson(bodyText, maxItems);
+  }
+  if (parser === "transport_canada_recalls") {
+    return parseTransportCanadaRecallsAtom(bodyText, url, maxItems);
   }
   if (parser === "destination_vancouver") {
     return parseDestinationVancouverEvents(bodyText, maxItems);
@@ -2223,7 +2490,7 @@ export async function crawlSingleSource(
           title, summary, url, affiliate_url, image_url, author, price_text,
           metadata_json, published_at, fetched_at, status, is_deleted,
           is_event, event_start_date, event_end_date
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 0, ?, ?, ?)`
       );
 
       for (const entry of toInsert) {
@@ -2244,6 +2511,7 @@ export async function crawlSingleSource(
           insertStmt.bind(
             `item_${crypto.randomUUID()}`,
             source.id,
+            source.channel_id ?? null,
             entry.candidate.externalId,
             entry.dedupeHash,
             entry.titleFingerprint,
@@ -2383,7 +2651,6 @@ export async function pruneExpiredFeedItems(
   const safeDays = Math.max(1, Math.min(1, Math.floor(retentionDays || 1)));
   const todayStr = getVancouverDateString(now);
   const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays, now);
-  const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
   const tombstoneBufferDays = 14;
   const tombstoneCutoffIso = getVancouverRetentionCutoffIso(tombstoneBufferDays, now);
 
@@ -2394,12 +2661,18 @@ export async function pruneExpiredFeedItems(
          WHERE is_deleted = 0
            AND status != 'published'
            AND is_event = 0
+           AND NOT EXISTS (
+             SELECT 1 FROM approval_queue aq
+             WHERE aq.feed_item_id = feed_items.id
+               AND aq.status = 'pending'
+               AND aq.generated_date >= ?
+           )
            AND (
              (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
              OR (published_at IS NOT NULL AND published_at < ?)
            )`
       )
-      .bind(activeCutoffIso, tomorrowStartIso, activeCutoffIso),
+      .bind(todayStr, activeCutoffIso, activeCutoffIso, activeCutoffIso),
     db
       .prepare(
         `DELETE FROM feed_items
