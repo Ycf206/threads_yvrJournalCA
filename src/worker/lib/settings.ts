@@ -6,7 +6,6 @@ import {
   DEFAULT_TOPIC_TAG,
   DEFAULT_WRITING_RULES,
   type EmojiLevel,
-  type PostTone,
   type ThinkingLevel,
 } from "../../shared/types";
 import type { WorkerEnv } from "../types";
@@ -20,7 +19,6 @@ export interface SettingsMap {
   gemini_thinking_level: ThinkingLevel;
   gemini_use_past_posts: boolean;
   gemini_past_posts_limit: number;
-  gemini_default_tone: PostTone;
   gemini_default_emoji: EmojiLevel;
   gemini_default_max_length: number;
   gemini_writing_rules: string[];
@@ -33,7 +31,6 @@ export interface SettingsMap {
   approval_auto_enabled: boolean;
   approval_source_ids: string[];
   approval_daily_limit: number;
-  approval_tone: PostTone;
   approval_emoji: EmojiLevel;
   approval_include_source_url: boolean;
   approval_topic_tag: string;
@@ -55,18 +52,9 @@ const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
   "xhigh",
 ];
 
-const VALID_TONES: readonly PostTone[] = ["casual", "serious"];
-
 function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
   const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
   return VALID_THINKING_LEVELS.includes(lower) ? lower : fallback;
-}
-
-function parseTone(raw: string | undefined, fallback: PostTone): PostTone {
-  const lower = (raw ?? "").toLowerCase();
-  if (lower === "serious") return "serious";
-  if (lower === "casual" || lower === "concise" || lower === "energetic") return "casual";
-  return VALID_TONES.includes(fallback) ? fallback : "casual";
 }
 
 function parseEmoji(raw: string | undefined, fallback: EmojiLevel): EmojiLevel {
@@ -179,7 +167,6 @@ export function parseSettingsRows(
       10,
       Math.min(100, Number(raw.get("gemini_past_posts_limit") ?? "10") || 10)
     ),
-    gemini_default_tone: parseTone(raw.get("gemini_default_tone"), "casual"),
     gemini_default_emoji: parseEmoji(raw.get("gemini_default_emoji"), "light"),
     gemini_default_max_length: Math.max(
       120,
@@ -201,7 +188,6 @@ export function parseSettingsRows(
       1,
       Math.min(50, Number(raw.get("approval_daily_limit") ?? "15") || 15)
     ),
-    approval_tone: parseTone(raw.get("approval_tone"), "casual"),
     approval_emoji: parseEmoji(raw.get("approval_emoji"), "light"),
     approval_include_source_url: (raw.get("approval_include_source_url") ?? "false") === "true",
     approval_topic_tag: (raw.get("approval_topic_tag") ?? DEFAULT_TOPIC_TAG).trim() || DEFAULT_TOPIC_TAG,

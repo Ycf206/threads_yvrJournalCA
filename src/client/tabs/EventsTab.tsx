@@ -29,7 +29,6 @@ import {
   type DataSource,
   type FeedItem,
   type PostComposeDraft,
-  type PostTone,
 } from "../../shared/types";
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
@@ -431,7 +430,6 @@ function findEventChannelId(channels: Channel[]): string | null {
 interface EventsTabProps {
   channels: Channel[];
   sources: DataSource[];
-  defaultTone: PostTone;
   initialStyleReference: string;
   initialWritingRules: string[];
   refreshSignal: number;
@@ -445,7 +443,6 @@ interface EventsTabProps {
 export const EventsTab = memo(function EventsTab({
   channels,
   sources,
-  defaultTone,
   initialStyleReference,
   initialWritingRules,
   refreshSignal,
@@ -893,7 +890,6 @@ export const EventsTab = memo(function EventsTab({
       const targetChannelId = item.channel_id || findEventChannelId(channels);
       const res = await api.generatePostFromFeed(item.id, {
         channelId: targetChannelId,
-        tone: defaultTone === "serious" ? "serious" : "casual",
         includeSourceUrl: true,
       });
       if (res.draft.source_url && res.draft.source_url !== item.url) {

@@ -12,7 +12,6 @@ import type {
   LinkPreviewData,
   Post,
   PostComposeDraft,
-  PostTone,
   QuotaEstimate,
   SystemLog,
   SystemStatus,
@@ -192,7 +191,6 @@ export const api = {
     id: string,
     payload: {
       channelId?: string | null;
-      tone?: PostTone;
       emojiLevel?: EmojiLevel;
       includeSourceUrl?: boolean;
       customInstruction?: string;
@@ -218,7 +216,6 @@ export const api = {
     url?: string;
     sourceText?: string;
     channelId?: string | null;
-    tone?: PostTone;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -229,7 +226,6 @@ export const api = {
       ok: boolean;
       content: string;
       model: string;
-      tone: PostTone;
       emojiLevel: EmojiLevel;
       pastPostsUsed: number;
       cleanedReferenceImages?: number;
@@ -266,7 +262,6 @@ export const api = {
       topic_tag: string | null;
       source_url: string | null;
       include_source_url: boolean;
-      tone: PostTone;
       emoji_level: EmojiLevel;
       media_type: "TEXT" | "IMAGE";
       image_url: string | null;

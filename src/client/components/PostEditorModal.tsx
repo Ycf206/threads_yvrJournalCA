@@ -28,14 +28,12 @@ import {
   DEFAULT_TOPIC_TAG,
   EMOJI_LEVEL_OPTIONS,
   GEMINI_QUICK_REFINE_CHIPS,
-  POST_TONE_OPTIONS,
   PRESET_TOPIC_TAGS,
   type ApprovalItem,
   type Channel,
   type EmojiLevel,
   type LinkPreviewData,
   type PostComposeDraft,
-  type PostTone,
 } from "../../shared/types";
 import { api } from "../api";
 import {
@@ -48,7 +46,6 @@ import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from 
 interface PostEditorModalProps {
   draft: PostComposeDraft | null; // null = compose manual new Threads post
   channels: Channel[];
-  defaultTone: PostTone;
   defaultEmoji: EmojiLevel;
   username: string | null;
   r2UploadsConfigured: boolean;
@@ -65,7 +62,6 @@ interface PostEditorModalProps {
 export function PostEditorModal({
   draft,
   channels,
-  defaultTone,
   defaultEmoji,
   username,
   r2UploadsConfigured,
@@ -76,9 +72,6 @@ export function PostEditorModal({
 }: PostEditorModalProps) {
   const [content, setContent] = useState(draft?.content ?? "");
   const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
-  const [tone, setTone] = useState<PostTone>(
-    (draft?.tone ?? defaultTone) === "serious" ? "serious" : "casual"
-  );
   const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
     (draft?.emoji_level ?? defaultEmoji) === "none" ? "none" : "light"
   );
@@ -540,7 +533,6 @@ export function PostEditorModal({
         url: targetUrl || undefined,
         sourceText: trimmedManual || undefined,
         channelId: channelId || null,
-        tone,
         emojiLevel,
         includeSourceUrl: includeSourceUrl && Boolean(targetUrl),
         customInstruction: trimmedCustom || undefined,
@@ -584,7 +576,6 @@ export function PostEditorModal({
     try {
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
-        tone,
         emojiLevel,
         includeSourceUrl,
         customInstruction: effectiveInstruction || undefined,
@@ -628,7 +619,6 @@ export function PostEditorModal({
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
         source_url: trimmedSourceUrl || null,
         include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
-        tone,
         emoji_level: emojiLevel,
         media_type: finalMediaType,
         image_url: finalMediaType === "IMAGE" ? images[0]?.url ?? null : null,
@@ -920,7 +910,7 @@ export function PostEditorModal({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+              <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
                   <select
@@ -932,20 +922,6 @@ export function PostEditorModal({
                     {channels.map((ch) => (
                       <option key={ch.id} value={ch.id}>
                         {ch.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">語氣</label>
-                  <select
-                    value={tone}
-                    onChange={(e) => setTone(e.target.value as PostTone)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                  >
-                    {POST_TONE_OPTIONS.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
                       </option>
                     ))}
                   </select>

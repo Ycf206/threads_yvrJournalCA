@@ -18,13 +18,11 @@ import {
 import {
   EVENT_SOURCE_IDS,
   PAST_POSTS_LIMIT_OPTIONS,
-  POST_TONE_OPTIONS,
   type ApprovalAutomationSettings,
   type Channel,
   type DataSource,
   type FeedItem,
   type PostComposeDraft,
-  type PostTone,
 } from "../../shared/types";
 import { api, ApiError, type FeedResponse } from "../api";
 import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
@@ -77,7 +75,6 @@ interface FeedTabProps {
   onInitialFeedConsumed?: () => void;
   channels: Channel[];
   sources: DataSource[];
-  defaultTone: PostTone;
   geminiModel: string;
   initialUsePastPosts: boolean;
   initialPastPostsLimit: number;
@@ -103,7 +100,6 @@ export const FeedTab = memo(function FeedTab({
   onInitialFeedConsumed,
   channels,
   sources,
-  defaultTone,
   geminiModel,
   initialUsePastPosts,
   initialPastPostsLimit,
@@ -134,9 +130,6 @@ export const FeedTab = memo(function FeedTab({
   // Filters & Pagination (fixed today-only)
   const [sourceId, setSourceId] = useState("");
   const [search, setSearch] = useState("");
-  const [selectedTone, setSelectedTone] = useState<PostTone>(
-    defaultTone === "serious" ? "serious" : "casual"
-  );
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
 
@@ -175,10 +168,6 @@ export const FeedTab = memo(function FeedTab({
       onInitialFeedConsumed?.();
     }
   }, [initialFeed, onInitialFeedConsumed]);
-
-  useEffect(() => {
-    setSelectedTone(defaultTone === "serious" ? "serious" : "casual");
-  }, [defaultTone]);
 
   useEffect(() => {
     if (!styleModalOpen) {
@@ -456,7 +445,6 @@ export const FeedTab = memo(function FeedTab({
         inferDefaultChannelIdForSource(src?.category, channels);
       const res = await api.generatePostFromFeed(item.id, {
         channelId: targetChannelId,
-        tone: selectedTone,
         includeSourceUrl: Boolean(item.affiliate_url),
       });
       const metaBits: string[] = [];
@@ -717,25 +705,6 @@ export const FeedTab = memo(function FeedTab({
               </option>
             ))}
           </select>
-
-          <div
-            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2 py-1.5 shrink-0"
-            title="Gemini 生成語氣"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-            <select
-              aria-label="生成語氣"
-              value={selectedTone}
-              onChange={(e) => setSelectedTone(e.target.value as PostTone)}
-              className="bg-transparent text-xs font-medium text-indigo-900 focus:outline-none"
-            >
-              {POST_TONE_OPTIONS.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-          </div>
 
           <button
             type="button"

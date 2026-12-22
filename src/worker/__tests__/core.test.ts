@@ -116,7 +116,6 @@ import {
 import {
   EMOJI_LEVEL_OPTIONS,
   GEMINI_QUICK_REFINE_CHIPS,
-  POST_TONE_OPTIONS,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
 } from "../../shared/types";
@@ -499,7 +498,6 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
 
   it("builds Gemini system prompt prioritizing past-post formatting with Feed writing rules list", () => {
     const prompt = buildGeminiSystemInstruction({
-      tone: "serious",
       emojiLevel: "light",
       maxBodyLength: 400,
       channel: { id: "ch_news", name: "時事台" } as Channel,
@@ -511,7 +509,7 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(prompt).toContain("【資訊帖文生成風格清單");
     expect(prompt).toContain("繁體中文書面語");
     expect(prompt).toContain("金額統一以加幣標示");
-    expect(prompt).toContain("嚴肅專業");
+    expect(prompt).not.toContain("本次語氣");
     expect(prompt).toContain("省政府今日公布最新交通撥款方案");
     expect(prompt).not.toContain('{"content"');
   });
@@ -1121,17 +1119,10 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(uncheckedPrompt).not.toContain("額外優惠選項");
   });
 
-  it("restricts tones to casual/serious, supports draft-aware refinement, and richer article extraction", () => {
-    expect(POST_TONE_OPTIONS.map((t) => t.id)).toEqual(["casual", "serious"]);
+  it("supports draft-aware refinement and richer article extraction", () => {
     expect(GEMINI_QUICK_REFINE_CHIPS.length).toBeGreaterThanOrEqual(4);
 
-    // Legacy tones in D1 safely normalize to casual
-    expect(parseSettingsRows([{ key: "gemini_default_tone", value: "energetic" }], {}).gemini_default_tone).toBe("casual");
-    expect(parseSettingsRows([{ key: "gemini_default_tone", value: "concise" }], {}).gemini_default_tone).toBe("casual");
-    expect(parseSettingsRows([{ key: "gemini_default_tone", value: "serious" }], {}).gemini_default_tone).toBe("serious");
-
     const sysPrompt = buildGeminiSystemInstruction({
-      tone: "casual",
       emojiLevel: "light",
       maxBodyLength: 420,
       channel: null,
@@ -1350,7 +1341,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
 
     // Feed prompt keeps current-year rule
     const feedSys = buildGeminiSystemInstruction({
-      tone: "casual",
       emojiLevel: "light",
       maxBodyLength: 400,
       channel: null,
@@ -1555,7 +1545,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
 
     // Verify event Gemini system + user prompts enforce Date, Time, and Location
     const eventSys = buildGeminiSystemInstruction({
-      tone: "casual",
       emojiLevel: "light",
       maxBodyLength: 400,
       channel: null,
@@ -1806,7 +1795,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(custom.event_writing_rules).toEqual([]);
 
     const prompt = buildGeminiSystemInstruction({
-      tone: "casual",
       emojiLevel: "light",
       maxBodyLength: 400,
       channel: { id: "ch_event", name: "活動台" } as Channel,
@@ -2196,7 +2184,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(defaults.approval_auto_enabled).toBe(false);
     expect(defaults.approval_source_ids).toEqual([]);
     expect(defaults.approval_daily_limit).toBe(15);
-    expect(defaults.approval_tone).toBe("casual");
     expect(defaults.approval_emoji).toBe("light");
     expect(defaults.approval_include_source_url).toBe(false);
 
@@ -2209,7 +2196,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
           value: JSON.stringify(["src_cfia_recalls", "src_globalnews_bc", "src_cfia_recalls"]),
         },
         { key: "approval_daily_limit", value: "999" },
-        { key: "approval_tone", value: "serious" },
         { key: "approval_emoji", value: "none" },
         { key: "approval_include_source_url", value: "true" },
         { key: "approval_topic_tag", value: "溫哥華溫哥華溫哥華" },
@@ -2220,7 +2206,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(custom.approval_auto_enabled).toBe(true);
     expect(custom.approval_source_ids).toEqual(["src_cfia_recalls", "src_globalnews_bc"]);
     expect(custom.approval_daily_limit).toBe(50);
-    expect(custom.approval_tone).toBe("serious");
     expect(custom.approval_emoji).toBe("none");
     expect(custom.approval_include_source_url).toBe(true);
     expect(custom.approval_topic_tag).toBe("溫哥華溫哥華溫哥華");

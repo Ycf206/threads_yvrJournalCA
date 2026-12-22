@@ -5,12 +5,10 @@ import {
   EMOJI_LEVEL_OPTIONS,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
-  POST_TONE_OPTIONS,
   PRESET_TOPIC_TAGS,
   type ApprovalAutomationSettings,
   type DataSource,
   type EmojiLevel,
-  type PostTone,
 } from "../../shared/types";
 import { api } from "../api";
 
@@ -38,7 +36,6 @@ export function ApprovalSettingsModal({
   const [enabled, setEnabled] = useState(settings.enabled);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>(settings.sourceIds);
   const [dailyLimitInput, setDailyLimitInput] = useState(String(settings.dailyLimit));
-  const [tone, setTone] = useState<PostTone>(settings.tone === "serious" ? "serious" : "casual");
   const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
     settings.emojiLevel === "none" ? "none" : "light"
   );
@@ -64,7 +61,6 @@ export function ApprovalSettingsModal({
     setEnabled(settings.enabled);
     setSelectedSourceIds(settings.sourceIds);
     setDailyLimitInput(String(settings.dailyLimit));
-    setTone(settings.tone === "serious" ? "serious" : "casual");
     setEmojiLevel(settings.emojiLevel === "none" ? "none" : "light");
     setIncludeSourceUrl(settings.includeSourceUrl);
     setTopicTag(settings.topicTag || DEFAULT_TOPIC_TAG);
@@ -99,7 +95,6 @@ export function ApprovalSettingsModal({
         approvalAutoEnabled: enabled,
         approvalSourceIds: cleanedSourceIds,
         approvalDailyLimit: dailyLimit,
-        approvalTone: tone,
         approvalEmoji: emojiLevel,
         approvalIncludeSourceUrl: includeSourceUrl,
         approvalTopicTag: cleanedTopicTag,
@@ -110,7 +105,6 @@ export function ApprovalSettingsModal({
         enabled,
         sourceIds: cleanedSourceIds,
         dailyLimit,
-        tone,
         emojiLevel,
         includeSourceUrl,
         topicTag: cleanedTopicTag,
@@ -154,18 +148,17 @@ export function ApprovalSettingsModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
-          {/* Row 1: Auto Toggle + Daily Limit */}
-          <div className="flex flex-col sm:flex-row items-stretch gap-2 text-xs">
-            <label className="flex flex-1 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 cursor-pointer">
-              <span className="inline-flex items-center gap-2 font-medium text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={enabled}
-                  onChange={(e) => setEnabled(e.target.checked)}
-                  className="rounded border-slate-300"
-                />
-                資訊有新資料時自動生成至審批分頁
-              </span>
+          {/* Row 1: Auto Toggle (left) + Daily Limit (right) */}
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={enabled}
+                aria-label="啟用自動生成"
+                onChange={(e) => setEnabled(e.target.checked)}
+                className="sr-only peer"
+              />
+              <span className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-emerald-500 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:after:translate-x-4" />
               <span
                 className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   enabled
@@ -177,8 +170,8 @@ export function ApprovalSettingsModal({
               </span>
             </label>
 
-            <div className="flex shrink-0 items-center justify-between sm:justify-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
-              <div className="flex flex-col">
+            <div className="flex items-center gap-2">
+              <div className="flex flex-col text-right">
                 <span className="font-medium text-slate-700 whitespace-nowrap">每日上限</span>
                 <span className="font-mono text-[10px] text-slate-400">
                   今日 {todayGeneratedCount}/{dailyLimitInput || settings.dailyLimit}
@@ -265,23 +258,8 @@ export function ApprovalSettingsModal({
             </div>
           </div>
 
-          {/* Row 3: Generation Parameters (Tone, Emoji, Topic Tag, Include URL) */}
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">預設語氣</label>
-              <select
-                value={tone}
-                onChange={(e) => setTone(e.target.value as PostTone)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-              >
-                {POST_TONE_OPTIONS.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
+          {/* Row 3: Generation Parameters (Emoji, Topic Tag) */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-700">Emoji</label>
               <select
@@ -297,7 +275,7 @@ export function ApprovalSettingsModal({
               </select>
             </div>
 
-            <div className="relative col-span-2 sm:col-span-1">
+            <div className="relative">
               <label className="mb-1 block text-xs font-medium text-slate-700">預設主題標籤</label>
               <div className="relative flex items-center">
                 <input

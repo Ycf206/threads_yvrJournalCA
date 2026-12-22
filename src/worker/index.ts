@@ -16,7 +16,6 @@ import {
   type FrequencyMinutes,
   type Post,
   type PostComposeDraft,
-  type PostTone,
   type SourceConfig,
   type SystemLog,
   type SystemStatus,
@@ -372,7 +371,6 @@ async function buildSystemStatusFromData(
     geminiThinkingLevel: settings.gemini_thinking_level,
     geminiUsePastPosts: settings.gemini_use_past_posts,
     geminiPastPostsLimit: settings.gemini_past_posts_limit,
-    geminiDefaultTone: settings.gemini_default_tone,
     geminiDefaultEmoji: settings.gemini_default_emoji,
     geminiDefaultMaxLength: settings.gemini_default_max_length,
     geminiWritingRules: settings.gemini_writing_rules,
@@ -387,7 +385,6 @@ async function buildSystemStatusFromData(
       enabled: settings.approval_auto_enabled,
       sourceIds: settings.approval_source_ids,
       dailyLimit: settings.approval_daily_limit,
-      tone: settings.approval_tone,
       emojiLevel: settings.approval_emoji,
       includeSourceUrl: settings.approval_include_source_url,
       topicTag: settings.approval_topic_tag,
@@ -696,7 +693,6 @@ app.put("/api/settings", async (c) => {
     geminiThinkingLevel: string;
     geminiUsePastPosts: boolean;
     geminiPastPostsLimit: number;
-    geminiDefaultTone: PostTone;
     geminiDefaultEmoji: EmojiLevel;
     geminiDefaultMaxLength: number;
     geminiWritingRules: string[];
@@ -709,7 +705,6 @@ app.put("/api/settings", async (c) => {
     approvalAutoEnabled: boolean;
     approvalSourceIds: string[];
     approvalDailyLimit: number;
-    approvalTone: PostTone;
     approvalEmoji: EmojiLevel;
     approvalIncludeSourceUrl: boolean;
     approvalTopicTag: string;
@@ -757,12 +752,6 @@ app.put("/api/settings", async (c) => {
   if (typeof body.geminiPastPostsLimit === "number") {
     const capped = Math.max(10, Math.min(100, Math.floor(body.geminiPastPostsLimit)));
     updates.push(["gemini_past_posts_limit", String(capped)]);
-  }
-  if (
-    typeof body.geminiDefaultTone === "string" &&
-    ["casual", "serious"].includes(body.geminiDefaultTone)
-  ) {
-    updates.push(["gemini_default_tone", body.geminiDefaultTone]);
   }
   if (
     typeof body.geminiDefaultEmoji === "string" &&
@@ -828,9 +817,6 @@ app.put("/api/settings", async (c) => {
   if (typeof body.approvalDailyLimit === "number") {
     const capped = Math.max(1, Math.min(50, Math.floor(body.approvalDailyLimit)));
     updates.push(["approval_daily_limit", String(capped)]);
-  }
-  if (typeof body.approvalTone === "string" && ["casual", "serious"].includes(body.approvalTone)) {
-    updates.push(["approval_tone", body.approvalTone]);
   }
   if (typeof body.approvalEmoji === "string" && ["none", "light"].includes(body.approvalEmoji)) {
     updates.push(["approval_emoji", body.approvalEmoji]);
@@ -1204,7 +1190,6 @@ app.post("/api/feed/:id/generate", async (c) => {
   const id = c.req.param("id");
   const body = (await c.req.json().catch(() => ({}))) as {
     channelId?: string | null;
-    tone?: PostTone;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -1485,7 +1470,6 @@ app.post("/api/feed/:id/generate", async (c) => {
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
       item: enrichedItem,
       channel,
-      tone: body.tone,
       emojiLevel: body.emojiLevel,
       includeSourceUrl,
       customInstruction: body.customInstruction,
@@ -1583,7 +1567,6 @@ app.post("/api/feed/:id/generate", async (c) => {
       feed_url: item.url,
       is_event: isEventItem,
       channel_id: channel?.id ?? null,
-      tone: generated.tone,
       emoji_level: generated.emojiLevel,
       content: generated.content,
       media_type: "TEXT",
@@ -1696,7 +1679,6 @@ app.put("/api/approvals/:id", async (c) => {
     topic_tag: string | null;
     source_url: string | null;
     include_source_url: boolean;
-    tone: PostTone;
     emoji_level: EmojiLevel;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
@@ -1733,8 +1715,6 @@ app.put("/api/approvals/:id", async (c) => {
         ? 1
         : 0
       : existing.include_source_url;
-  const nextTone: PostTone =
-    body.tone === "serious" || body.tone === "casual" ? body.tone : existing.tone;
   const nextEmoji: EmojiLevel =
     body.emoji_level === "none" || body.emoji_level === "light"
       ? body.emoji_level
@@ -1750,7 +1730,7 @@ app.put("/api/approvals/:id", async (c) => {
   await c.env.DB.prepare(
     `UPDATE approval_queue
      SET channel_id = ?, content = ?, topic_tag = ?, source_url = ?, include_source_url = ?,
-         tone = ?, emoji_level = ?, media_type = ?, image_url = ?, updated_at = ?
+         emoji_level = ?, media_type = ?, image_url = ?, updated_at = ?
      WHERE id = ?`
   )
     .bind(
@@ -1759,7 +1739,6 @@ app.put("/api/approvals/:id", async (c) => {
       nextTopicTag,
       nextSourceUrl,
       nextIncludeUrl,
-      nextTone,
       nextEmoji,
       nextMediaType,
       nextImageUrl,
@@ -2584,7 +2563,6 @@ app.post("/api/posts/generate-manual", async (c) => {
     url?: string;
     sourceText?: string;
     channelId?: string | null;
-    tone?: PostTone;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -2667,7 +2645,6 @@ app.post("/api/posts/generate-manual", async (c) => {
     const generated = await generateThreadsPostWithGemini(c.env.DB, c.env, {
       item: syntheticItem,
       channel,
-      tone: body.tone,
       emojiLevel: body.emojiLevel,
       includeSourceUrl: body.includeSourceUrl ?? Boolean(rawUrl),
       customInstruction: body.customInstruction,
@@ -2684,7 +2661,6 @@ app.post("/api/posts/generate-manual", async (c) => {
       ok: true,
       content: generated.content,
       model: generated.model,
-      tone: generated.tone,
       emojiLevel: generated.emojiLevel,
       pastPostsUsed: generated.pastPostsUsed,
       cleanedReferenceImages,

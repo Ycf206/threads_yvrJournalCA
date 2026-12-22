@@ -1,13 +1,11 @@
 import {
   DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
-  POST_TONE_OPTIONS,
   type AmazonDealOptions,
   type Channel,
   type EmojiLevel,
   type FeedItem,
   type FlippFlyerItem,
-  type PostTone,
   type ThinkingLevel,
 } from "../../shared/types";
 import { FREE_TIER_LIMITS } from "../../shared/quota";
@@ -40,7 +38,6 @@ export interface GeneratedPostResult {
   topicTag: string;
   model: string;
   thinkingLevel: ThinkingLevel;
-  tone: PostTone;
   emojiLevel: EmojiLevel;
   pastPostsUsed: number;
 }
@@ -532,7 +529,6 @@ async function ensureContentFitsLimit(params: {
 // ========================
 
 export function buildGeminiSystemInstruction(params: {
-  tone: PostTone;
   emojiLevel: EmojiLevel;
   explicitEmojiLevel?: boolean;
   maxBodyLength: number;
@@ -547,8 +543,6 @@ export function buildGeminiSystemInstruction(params: {
   currentYear?: number;
 }): string {
   const year = params.currentYear ?? getCurrentVancouverYear();
-  const toneMeta =
-    POST_TONE_OPTIONS.find((t) => t.id === params.tone) ?? POST_TONE_OPTIONS[0];
 
   // Event Tab: strictly isolated to Event Style Reference + Event Writing Rules (never Feed rules or past posts)
   if (params.isEvent) {
@@ -571,7 +565,7 @@ export function buildGeminiSystemInstruction(params: {
       reference: eventRef,
       heading: "【首要任務 — 嚴格依照下方「活動帖文風格參考」統一排版撰寫】",
       intro:
-        "請仔細模仿以下提供的活動帖文風格參考（包含排版結構、換行分段、開頭格式、符號／Emoji 運用、語氣與收尾方式），確保所有活動帖文保持一致統一的風格，切勿套用其他不相關範本或過往其他類型帖文：",
+        "請仔細模仿以下提供的活動帖文風格參考（包含排版結構、換行分段、開頭格式、符號／Emoji 運用與收尾方式），確保所有活動帖文保持一致統一的風格，切勿套用其他不相關範本或過往其他類型帖文：",
       dividerLabel: "活動帖文風格參考",
       fallbackStyle:
         "【寫作風格】：請以流暢自然的繁體中文書面語撰寫，清楚呈現溫哥華本地活動亮點與實用參加資訊，真誠自然不浮誇。",
@@ -590,11 +584,10 @@ export function buildGeminiSystemInstruction(params: {
       lines.push(
         params.explicitEmojiLevel && params.emojiLevel === "none"
           ? `【表情符號】：${EMOJI_INSTRUCTIONS.none}`
-          : "【語氣與符號】：請嚴格跟隨上方「活動帖文風格參考」與下方「活動帖文生成風格清單」的語氣、篇幅及符號／Emoji 使用習慣，切勿自行加入與風格參考不符的問候語或格式。"
+          : "【風格與符號】：請嚴格跟隨上方「活動帖文風格參考」與下方「活動帖文生成風格清單」的篇幅及符號／Emoji 使用習慣，切勿自行加入與風格參考不符的問候語或格式。"
       );
     } else {
       lines.push(
-        `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
         `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.light}`
       );
     }
@@ -652,7 +645,6 @@ export function buildGeminiSystemInstruction(params: {
   }
 
   lines.push(
-    `【本次語氣（${toneMeta.label}）】：${toneMeta.promptRule}`,
     buildCurrentYearDateRule(year),
     buildChannelPrefixRule(params.channel),
     `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.moderate}`,
@@ -840,7 +832,6 @@ export async function generateThreadsPostWithGemini(
   params: {
     item: FeedItem;
     channel: Channel | null;
-    tone?: PostTone;
     emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
@@ -854,8 +845,6 @@ export async function generateThreadsPostWithGemini(
   const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
   const { settings, model, thinkingLevel } = runtime;
 
-  const rawTone = params.tone || settings.gemini_default_tone || "casual";
-  const tone: PostTone = rawTone === "serious" ? "serious" : "casual";
   const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const linkToUse = params.item.affiliate_url || params.item.url;
@@ -881,7 +870,6 @@ export async function generateThreadsPostWithGemini(
       : [];
 
   const systemInstruction = buildGeminiSystemInstruction({
-    tone,
     emojiLevel,
     explicitEmojiLevel: Boolean(params.emojiLevel),
     maxBodyLength,
@@ -915,7 +903,7 @@ export async function generateThreadsPostWithGemini(
   const rawText = await invokeGeminiOrThrow(db, runtime, {
     systemInstruction,
     userParts,
-    temperature: cleanCustomInstruction ? 0.75 : tone === "serious" ? 0.5 : 0.7,
+    temperature: cleanCustomInstruction ? 0.75 : 0.7,
     maxOutputTokens: 2048,
     timeoutMs: 30_000,
     logCategory: "gemini",
@@ -938,7 +926,7 @@ export async function generateThreadsPostWithGemini(
     ? `已使用 ${model} 生成活動帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用活動專屬風格${
         hasEventStyleRef ? "範例" : ""
       }與 ${eventRulesCount} 條規則${refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""}）`
-    : `已使用 ${model} (${tone}) 生成資訊帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用 ${feedRulesCount} 條資訊風格規則 · 參考 ${pastPosts.length} 篇過往帖文${
+    : `已使用 ${model} 生成資訊帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用 ${feedRulesCount} 條資訊風格規則 · 參考 ${pastPosts.length} 篇過往帖文${
         refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
       }）`;
 
@@ -946,7 +934,6 @@ export async function generateThreadsPostWithGemini(
     itemId: params.item.id,
     isEvent: isEventPost,
     channel: params.channel?.name ?? null,
-    tone,
     articleEnriched: Boolean(params.articleEnriched),
     hasCurrentDraft: Boolean(cleanCurrentContent),
     hasCustomInstruction: Boolean(cleanCustomInstruction),
@@ -963,7 +950,6 @@ export async function generateThreadsPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    tone,
     emojiLevel,
     pastPostsUsed: pastPosts.length,
   };
@@ -1161,7 +1147,6 @@ export async function generateAmazonPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    tone: "casual",
     emojiLevel,
     pastPostsUsed: 0,
   };
@@ -1440,7 +1425,6 @@ export async function generateFlyerPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    tone: "casual",
     emojiLevel,
     pastPostsUsed: 0,
   };

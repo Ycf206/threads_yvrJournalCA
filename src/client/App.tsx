@@ -545,7 +545,6 @@ export function App() {
                   onInitialFeedConsumed={handleInitialFeedConsumed}
                   channels={channels}
                   sources={sources}
-                  defaultTone={status.geminiDefaultTone}
                   geminiModel={status.geminiModel}
                   initialUsePastPosts={status.geminiUsePastPosts}
                   initialPastPostsLimit={status.geminiPastPostsLimit}
@@ -593,7 +592,6 @@ export function App() {
                   <EventsTab
                     channels={channels}
                     sources={sources}
-                    defaultTone={status.geminiDefaultTone}
                     initialStyleReference={status.eventStyleReference}
                     initialWritingRules={status.eventWritingRules}
                     refreshSignal={refreshSignal}
@@ -687,7 +685,6 @@ export function App() {
             key={editorDraft?.approval_id ?? editorDraft?.feed_item_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
-            defaultTone={status.geminiDefaultTone}
             defaultEmoji={status.geminiDefaultEmoji}
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}

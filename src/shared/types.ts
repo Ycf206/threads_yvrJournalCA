@@ -103,32 +103,6 @@ export type PostStatus = "draft" | "published" | "failed";
 
 export type EmojiLevel = "none" | "light" | "moderate" | "high";
 
-export type PostTone = "casual" | "serious";
-
-export interface PostToneOption {
-  id: PostTone;
-  label: string;
-  description: string;
-  promptRule: string;
-}
-
-export const POST_TONE_OPTIONS: readonly PostToneOption[] = [
-  {
-    id: "casual",
-    label: "日常隨和",
-    description: "親切自然、輕鬆好讀的書面語，適合生活、美食、活動與優惠分享",
-    promptRule:
-      "語氣日常隨和、親切自然，像熟悉溫哥華生活的朋友在分享資訊，行文流暢有溫度。",
-  },
-  {
-    id: "serious",
-    label: "嚴肅專業",
-    description: "客觀克制、準確持平的新聞口吻，適合時事、政策、召回與突發事件",
-    promptRule:
-      "語氣嚴肅專業、客觀克制且準確，不誇張、不嬉笑，以清晰的事實脈絡呈現，展現公信力。",
-  },
-];
-
 export const GEMINI_QUICK_REFINE_CHIPS: ReadonlyArray<{ label: string; instruction: string }> = [
   {
     label: "補原文數據",
@@ -346,7 +320,6 @@ export interface PostComposeDraft {
   feed_url?: string | null;
   is_event?: boolean;
   channel_id: string | null;
-  tone: PostTone;
   emoji_level?: EmojiLevel;
   content: string;
   media_type: "TEXT" | "IMAGE";
@@ -362,7 +335,6 @@ export interface ApprovalAutomationSettings {
   enabled: boolean;
   sourceIds: string[];
   dailyLimit: number;
-  tone: PostTone;
   emojiLevel: EmojiLevel;
   includeSourceUrl: boolean;
   topicTag: string;
@@ -378,7 +350,6 @@ export interface ApprovalItem {
   feed_url: string;
   channel_id: string | null;
   channel_name?: string | null;
-  tone: PostTone;
   emoji_level: EmojiLevel;
   content: string;
   media_type: "TEXT" | "IMAGE";
@@ -486,7 +457,6 @@ export interface SystemStatus {
   geminiThinkingLevel: ThinkingLevel;
   geminiUsePastPosts: boolean;
   geminiPastPostsLimit: number;
-  geminiDefaultTone: PostTone;
   geminiDefaultEmoji: EmojiLevel;
   geminiDefaultMaxLength: number;
   geminiWritingRules: string[];
