@@ -7,6 +7,7 @@ import {
   GEMINI_MODELS,
   type AmazonDealOptions,
   type AnalyticsSummary,
+  type ApprovalItem,
   type Channel,
   type DataSource,
   type EmojiLevel,
@@ -55,6 +56,10 @@ import {
   listTodayAmazonDeals,
   syncAmazonDeals,
 } from "./services/amazonDeals";
+import {
+  pruneExpiredApprovals,
+  runAutoApprovalGeneration,
+} from "./services/approval";
 import { computeDedupeKeys } from "./services/dedupe";
 import {
   dedupeAndMergeEvents,
@@ -345,7 +350,9 @@ async function buildSystemStatusFromData(
   env: WorkerEnv,
   settings: SettingsMap,
   sources: QuotaSourceRow[],
-  publishedPostsCount: number
+  publishedPostsCount: number,
+  pendingApprovalsCount = 0,
+  todayApprovalGeneratedCount = 0
 ): Promise<SystemStatus> {
   const tokenInfo = await getEffectiveThreadsToken(db, env, settings);
   const quota = computeQuotaFromData(settings, sources);
@@ -376,6 +383,18 @@ async function buildSystemStatusFromData(
     eventWritingRules: settings.event_writing_rules,
     flyerStyleReference: settings.flyer_style_reference,
     flyerWritingRules: settings.flyer_writing_rules,
+    approvalSettings: {
+      enabled: settings.approval_auto_enabled,
+      sourceIds: settings.approval_source_ids,
+      dailyLimit: settings.approval_daily_limit,
+      tone: settings.approval_tone,
+      emojiLevel: settings.approval_emoji,
+      includeSourceUrl: settings.approval_include_source_url,
+      topicTag: settings.approval_topic_tag,
+      customInstruction: settings.approval_custom_instruction,
+    },
+    pendingApprovalsCount,
+    todayApprovalGeneratedCount,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -541,18 +560,27 @@ function scheduleBackgroundPurge(
 app.get("/api/bootstrap", async (c) => {
   const includeFeed = c.req.query("includeFeed") === "1";
   const feedPlan = includeFeed ? buildFeedQueryPlan(c.env.DB, { limit: 20, offset: 0 }) : null;
+  const todayDate = getVancouverDateString();
 
   const baseStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
     c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
     c.env.DB.prepare(`SELECT ds.* FROM data_sources ds ORDER BY ds.enabled DESC, ds.name ASC`),
     c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`),
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+         COUNT(*) AS today_cnt
+       FROM approval_queue
+       WHERE generated_date = ?`
+    ).bind(todayDate),
   ];
 
   const batchResults = await c.env.DB.batch(
     feedPlan ? [...baseStmts, ...feedPlan.selectStmts] : baseStmts
   );
-  const [settingsBatch, channelsBatch, sourcesBatch, publishedBatch] = batchResults;
+  const [settingsBatch, channelsBatch, sourcesBatch, publishedBatch, approvalCountsBatch] =
+    batchResults;
 
   const settings = parseSettingsRows(
     (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
@@ -563,19 +591,26 @@ app.get("/api/bootstrap", async (c) => {
   const publishedCount = Number(
     (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
   );
+  const approvalCounts = approvalCountsBatch.results[0] as
+    | { pending_cnt?: number; today_cnt?: number }
+    | undefined;
+  const pendingApprovalsCount = Number(approvalCounts?.pending_cnt ?? 0);
+  const todayApprovalGeneratedCount = Number(approvalCounts?.today_cnt ?? 0);
 
   const status = await buildSystemStatusFromData(
     c.env.DB,
     c.env,
     settings,
     rawSources,
-    publishedCount
+    publishedCount,
+    pendingApprovalsCount,
+    todayApprovalGeneratedCount
   );
 
   let initialFeed: ReturnType<typeof formatFeedBatchPayload> | undefined;
   if (feedPlan) {
     scheduleBackgroundPurge(c, feedPlan.purgeStmts, "feed");
-    initialFeed = formatFeedBatchPayload(batchResults.slice(4), feedPlan);
+    initialFeed = formatFeedBatchPayload(batchResults.slice(5), feedPlan);
   }
 
   return c.json({
@@ -589,12 +624,20 @@ app.get("/api/bootstrap", async (c) => {
 });
 
 app.get("/api/status", async (c) => {
-  const [settingsBatch, sourcesBatch, publishedBatch] = await c.env.DB.batch([
+  const todayDate = getVancouverDateString();
+  const [settingsBatch, sourcesBatch, publishedBatch, approvalCountsBatch] = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
     c.env.DB.prepare(
       `SELECT id, name, type, frequency_minutes, enabled, config_json FROM data_sources`
     ),
     c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`),
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+         COUNT(*) AS today_cnt
+       FROM approval_queue
+       WHERE generated_date = ?`
+    ).bind(todayDate),
   ]);
 
   const settings = parseSettingsRows(
@@ -605,13 +648,18 @@ app.get("/api/status", async (c) => {
   const publishedCount = Number(
     (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
   );
+  const approvalCounts = approvalCountsBatch.results[0] as
+    | { pending_cnt?: number; today_cnt?: number }
+    | undefined;
 
   const status = await buildSystemStatusFromData(
     c.env.DB,
     c.env,
     settings,
     sources,
-    publishedCount
+    publishedCount,
+    Number(approvalCounts?.pending_cnt ?? 0),
+    Number(approvalCounts?.today_cnt ?? 0)
   );
   return c.json(status);
 });
@@ -636,6 +684,14 @@ app.put("/api/settings", async (c) => {
     eventWritingRules: string[];
     flyerStyleReference: string;
     flyerWritingRules: string[];
+    approvalAutoEnabled: boolean;
+    approvalSourceIds: string[];
+    approvalDailyLimit: number;
+    approvalTone: PostTone;
+    approvalEmoji: EmojiLevel;
+    approvalIncludeSourceUrl: boolean;
+    approvalTopicTag: string;
+    approvalCustomInstruction: string;
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }> | null;
@@ -732,6 +788,40 @@ app.put("/api/settings", async (c) => {
       .filter(Boolean)
       .slice(0, 30);
     updates.push(["flyer_writing_rules", JSON.stringify(cleaned)]);
+  }
+  if (typeof body.approvalAutoEnabled === "boolean") {
+    updates.push(["approval_auto_enabled", String(body.approvalAutoEnabled)]);
+  }
+  if (Array.isArray(body.approvalSourceIds)) {
+    const eventSet = new Set<string>(EVENT_SOURCE_IDS);
+    const cleaned = [
+      ...new Set(
+        body.approvalSourceIds
+          .map((id) => String(id).trim())
+          .filter((id) => Boolean(id) && !eventSet.has(id))
+      ),
+    ].slice(0, 50);
+    updates.push(["approval_source_ids", JSON.stringify(cleaned)]);
+  }
+  if (typeof body.approvalDailyLimit === "number") {
+    const capped = Math.max(1, Math.min(50, Math.floor(body.approvalDailyLimit)));
+    updates.push(["approval_daily_limit", String(capped)]);
+  }
+  if (typeof body.approvalTone === "string" && ["casual", "serious"].includes(body.approvalTone)) {
+    updates.push(["approval_tone", body.approvalTone]);
+  }
+  if (typeof body.approvalEmoji === "string" && ["none", "light"].includes(body.approvalEmoji)) {
+    updates.push(["approval_emoji", body.approvalEmoji]);
+  }
+  if (typeof body.approvalIncludeSourceUrl === "boolean") {
+    updates.push(["approval_include_source_url", String(body.approvalIncludeSourceUrl)]);
+  }
+  if (typeof body.approvalTopicTag === "string") {
+    const cleanedTag = body.approvalTopicTag.trim().slice(0, 80) || DEFAULT_TOPIC_TAG;
+    updates.push(["approval_topic_tag", cleanedTag]);
+  }
+  if (typeof body.approvalCustomInstruction === "string") {
+    updates.push(["approval_custom_instruction", body.approvalCustomInstruction.trim().slice(0, 1000)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);
@@ -1013,13 +1103,18 @@ app.delete("/api/feed/:id", async (c) => {
   ];
 
   const idPlaceholders = deletedIds.map(() => "?").join(",");
-  await c.env.DB.prepare(
-    `UPDATE feed_items
-     SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
-     WHERE id IN (${idPlaceholders})`
-  )
-    .bind(now, ...deletedIds)
-    .run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE feed_items
+       SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
+       WHERE id IN (${idPlaceholders})`
+    ).bind(now, ...deletedIds),
+    c.env.DB.prepare(
+      `UPDATE approval_queue
+       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+       WHERE status = 'pending' AND feed_item_id IN (${idPlaceholders})`
+    ).bind(now, now, ...deletedIds),
+  ]);
 
   await writeLog(c.env.DB, "info", "crawler", `已移除資訊並記錄防重複：${existing.title.slice(0, 60)}`, {
     itemId: id,
@@ -1486,6 +1581,214 @@ app.post("/api/feed/:id/generate", async (c) => {
       400
     );
   }
+});
+
+// ========================
+// Tab 1.2: Approval Queue (/api/approvals) — Auto-generated Feed drafts awaiting review
+// ========================
+
+app.get("/api/approvals", async (c) => {
+  const sourceId = c.req.query("sourceId")?.trim() || "";
+  const search = c.req.query("search")?.trim() || "";
+  const todayDate = getVancouverDateString();
+
+  const where: string[] = ["aq.status = 'pending'", "aq.generated_date = ?"];
+  const params: unknown[] = [todayDate];
+  if (sourceId) {
+    where.push("aq.source_id = ?");
+    params.push(sourceId);
+  }
+  if (search) {
+    where.push("(aq.feed_title LIKE ? OR aq.content LIKE ? OR aq.source_name LIKE ?)");
+    const pattern = `%${search}%`;
+    params.push(pattern, pattern, pattern);
+  }
+
+  const [listBatch, countsBatch, settingsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT aq.*, ch.name AS channel_name
+       FROM approval_queue aq
+       LEFT JOIN channels ch ON ch.id = aq.channel_id
+       WHERE ${where.join(" AND ")}
+       ORDER BY aq.created_at DESC
+       LIMIT 100`
+    ).bind(...params),
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+         COUNT(*) AS today_cnt
+       FROM approval_queue
+       WHERE generated_date = ?`
+    ).bind(todayDate),
+    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
+  ]);
+
+  scheduleBackgroundPurge(
+    c,
+    [c.env.DB.prepare(`DELETE FROM approval_queue WHERE generated_date < ?`).bind(todayDate)],
+    "approvals"
+  );
+
+  const items = (listBatch.results as unknown as ApprovalItem[]) ?? [];
+  const countsRow = countsBatch.results[0] as
+    | { pending_cnt?: number; today_cnt?: number }
+    | undefined;
+  const settings = parseSettingsRows(
+    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
+    c.env
+  );
+
+  return c.json({
+    items,
+    total: Number(countsRow?.pending_cnt ?? items.length),
+    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
+    dailyLimit: settings.approval_daily_limit,
+    autoEnabled: settings.approval_auto_enabled,
+    todayDate,
+  });
+});
+
+app.post("/api/approvals/generate-now", async (c) => {
+  try {
+    const result = await runAutoApprovalGeneration(c.env.DB, c.env, { manual: true });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+app.put("/api/approvals/:id", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => null)) as Partial<{
+    channel_id: string | null;
+    content: string;
+    topic_tag: string | null;
+    source_url: string | null;
+    include_source_url: boolean;
+    tone: PostTone;
+    emoji_level: EmojiLevel;
+    media_type: "TEXT" | "IMAGE";
+    image_url: string | null;
+  }> | null;
+
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    `SELECT * FROM approval_queue WHERE id = ? AND status = 'pending'`
+  )
+    .bind(id)
+    .first<ApprovalItem>();
+
+  if (!existing) {
+    return c.json({ error: "找不到該待審批帖文（可能已發佈或已否決）" }, 404);
+  }
+
+  const nextContent = body.content !== undefined ? body.content.trim() : existing.content;
+  if (!nextContent) {
+    return c.json({ error: "帖文內容不能為空" }, 400);
+  }
+  const nextChannelId = body.channel_id !== undefined ? body.channel_id || null : existing.channel_id;
+  const nextTopicTag =
+    body.topic_tag !== undefined
+      ? body.topic_tag?.trim().slice(0, 80) || DEFAULT_TOPIC_TAG
+      : existing.topic_tag;
+  const nextSourceUrl =
+    body.source_url !== undefined ? body.source_url?.trim() || null : existing.source_url;
+  const nextIncludeUrl =
+    body.include_source_url !== undefined
+      ? body.include_source_url && Boolean(nextSourceUrl)
+        ? 1
+        : 0
+      : existing.include_source_url;
+  const nextTone: PostTone =
+    body.tone === "serious" || body.tone === "casual" ? body.tone : existing.tone;
+  const nextEmoji: EmojiLevel =
+    body.emoji_level === "none" || body.emoji_level === "light"
+      ? body.emoji_level
+      : existing.emoji_level;
+  const nextMediaType: "TEXT" | "IMAGE" =
+    body.media_type === "IMAGE" || body.media_type === "TEXT"
+      ? body.media_type
+      : existing.media_type;
+  const nextImageUrl =
+    body.image_url !== undefined ? body.image_url?.trim() || null : existing.image_url;
+  const now = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `UPDATE approval_queue
+     SET channel_id = ?, content = ?, topic_tag = ?, source_url = ?, include_source_url = ?,
+         tone = ?, emoji_level = ?, media_type = ?, image_url = ?, updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(
+      nextChannelId,
+      nextContent,
+      nextTopicTag,
+      nextSourceUrl,
+      nextIncludeUrl,
+      nextTone,
+      nextEmoji,
+      nextMediaType,
+      nextImageUrl,
+      now,
+      id
+    )
+    .run();
+
+  const updated = await c.env.DB.prepare(
+    `SELECT aq.*, ch.name AS channel_name
+     FROM approval_queue aq
+     LEFT JOIN channels ch ON ch.id = aq.channel_id
+     WHERE aq.id = ?`
+  )
+    .bind(id)
+    .first<ApprovalItem>();
+
+  return c.json({ ok: true, item: updated });
+});
+
+// Rejecting an approval item ONLY removes it from approval_queue (and prevents auto-regeneration);
+// the original feed_item stays untouched in「資訊」分頁.
+app.post("/api/approvals/:id/reject", async (c) => {
+  const id = c.req.param("id");
+  const now = new Date().toISOString();
+  const existing = await c.env.DB.prepare(
+    `SELECT id, feed_title FROM approval_queue WHERE id = ?`
+  )
+    .bind(id)
+    .first<{ id: string; feed_title: string }>();
+
+  if (!existing) {
+    return c.json({ error: "找不到該待審批項目" }, 404);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE approval_queue
+     SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(now, now, id)
+    .run();
+
+  return c.json({ ok: true, rejectedId: id });
+});
+
+app.post("/api/approvals/reject-all", async (c) => {
+  const now = new Date().toISOString();
+  const todayDate = getVancouverDateString();
+  const res = await c.env.DB.prepare(
+    `UPDATE approval_queue
+     SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+     WHERE status = 'pending' AND generated_date = ?`
+  )
+    .bind(now, now, todayDate)
+    .run();
+  return c.json({ ok: true, rejectedCount: Number(res.meta?.changes ?? 0) });
 });
 
 // ========================
@@ -2892,6 +3195,7 @@ app.post("/api/posts/publish", async (c) => {
   const body = (await c.req.json().catch(() => null)) as {
     content?: string;
     channel_id?: string | null;
+    approval_id?: string | null;
     feed_item_id?: string | null;
     flipp_flyer_id?: string | null;
     amazon_deal_id?: string | null;
@@ -2991,6 +3295,7 @@ app.post("/api/posts/publish", async (c) => {
 
     const postId = `th_${published.threadsPostId}`;
     const now = new Date().toISOString();
+    const requestedApprovalId = body.approval_id?.trim() || null;
     const requestedFeedItemId = body.feed_item_id?.trim() || null;
     const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
     const requestedAmazonDealId = body.amazon_deal_id?.trim() || null;
@@ -3123,6 +3428,24 @@ app.post("/api/posts/publish", async (c) => {
     }
     const publishedAmazonDealIds = [...matchedAmazonDealIds];
 
+    // Resolve any pending approval_queue entries linked to this published post
+    const matchedApprovalIds = new Set<string>();
+    if (requestedApprovalId) {
+      matchedApprovalIds.add(requestedApprovalId);
+    }
+    if (publishedFeedItemIds.length > 0) {
+      const aprPlaceholders = publishedFeedItemIds.map(() => "?").join(",");
+      const { results: aprRows } = await c.env.DB.prepare(
+        `SELECT id FROM approval_queue WHERE status = 'pending' AND feed_item_id IN (${aprPlaceholders})`
+      )
+        .bind(...publishedFeedItemIds)
+        .all<{ id: string }>();
+      for (const row of aprRows) {
+        if (row.id) matchedApprovalIds.add(row.id);
+      }
+    }
+    const publishedApprovalIds = [...matchedApprovalIds];
+
     const batch: D1PreparedStatement[] = [
       c.env.DB.prepare(
         `INSERT INTO posts (
@@ -3189,6 +3512,17 @@ app.post("/api/posts/publish", async (c) => {
       );
     }
 
+    if (publishedApprovalIds.length > 0) {
+      const aprPlaceholders = publishedApprovalIds.map(() => "?").join(",");
+      batch.push(
+        c.env.DB.prepare(
+          `UPDATE approval_queue
+           SET status = 'published', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+           WHERE id IN (${aprPlaceholders})`
+        ).bind(now, now, ...publishedApprovalIds)
+      );
+    }
+
     await c.env.DB.batch(batch);
 
     await writeLog(
@@ -3220,7 +3554,14 @@ app.post("/api/posts/publish", async (c) => {
       .first<Post>();
 
     return c.json(
-      { ok: true, post: saved, publishedFeedItemIds, publishedFlyerIds, publishedAmazonDealIds },
+      {
+        ok: true,
+        post: saved,
+        publishedFeedItemIds,
+        publishedFlyerIds,
+        publishedAmazonDealIds,
+        publishedApprovalIds,
+      },
       201
     );
   } catch (err) {
@@ -3660,6 +4001,18 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
+  // 1.7 Clean up expired approval queue drafts from previous Vancouver calendar days
+  try {
+    await pruneExpiredApprovals(env.DB);
+  } catch (err) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "system",
+      `每日排程清理過期審批草稿失敗：${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
   // 2. Prune expired system logs & snapshots > 90 days
   const prunedLogs = await pruneExpiredLogs(env.DB, settings.log_retention_days);
   if (prunedLogs > 0) {
@@ -3761,14 +4114,25 @@ export default {
 
     ctx.waitUntil(
       Promise.allSettled([
-        runScheduledCrawl(env.DB, env).catch((err) =>
-          writeLog(
-            env.DB,
-            "error",
-            "crawler",
-            `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+        runScheduledCrawl(env.DB, env)
+          .catch((err) =>
+            writeLog(
+              env.DB,
+              "error",
+              "crawler",
+              `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+            )
           )
-        ),
+          .then(() =>
+            runAutoApprovalGeneration(env.DB, env, { manual: false }).catch((err) =>
+              writeLog(
+                env.DB,
+                "warn",
+                "gemini",
+                `排程自動審批生成例外：${err instanceof Error ? err.message : String(err)}`
+              )
+            )
+          ),
         syncAmazonDeals(env.DB, { manual: false }).catch((err) =>
           writeLog(
             env.DB,

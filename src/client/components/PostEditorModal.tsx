@@ -16,6 +16,7 @@ import {
   Link2,
   Loader2,
   Plus,
+  Save,
   Send,
   Sparkles,
   Tag,
@@ -29,6 +30,7 @@ import {
   GEMINI_QUICK_REFINE_CHIPS,
   POST_TONE_OPTIONS,
   PRESET_TOPIC_TAGS,
+  type ApprovalItem,
   type Channel,
   type EmojiLevel,
   type LinkPreviewData,
@@ -54,7 +56,9 @@ interface PostEditorModalProps {
   onPublished: (info?: {
     feedItemId?: string | null;
     publishedFeedItemIds?: string[];
+    publishedApprovalIds?: string[];
   }) => void;
+  onApprovalUpdated?: (item: ApprovalItem) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -67,6 +71,7 @@ export function PostEditorModal({
   r2UploadsConfigured,
   onClose,
   onPublished,
+  onApprovalUpdated,
   notify,
 }: PostEditorModalProps) {
   const [content, setContent] = useState(draft?.content ?? "");
@@ -102,8 +107,10 @@ export function PostEditorModal({
   const [activeQuickChip, setActiveQuickChip] = useState<string | null>(null);
   const [manualSourceText, setManualSourceText] = useState("");
   const [publishing, setPublishing] = useState(false);
+  const [savingApproval, setSavingApproval] = useState(false);
   const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
 
+  const isApprovalMode = Boolean(draft?.approval_id);
   const isFeedMode = Boolean(draft?.feed_item_id);
   const isEventMode = Boolean(draft?.is_event);
   const uploadingImage = uploadingCount > 0;
@@ -606,6 +613,45 @@ export function PostEditorModal({
     }
   }
 
+  async function handleSaveApprovalDraft() {
+    if (!draft?.approval_id) return;
+    if (!content.trim()) {
+      notify("error", "請輸入帖文內容");
+      return;
+    }
+    setSavingApproval(true);
+    try {
+      const finalMediaType = mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
+      const res = await api.updateApproval(draft.approval_id, {
+        channel_id: channelId || null,
+        content,
+        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
+        source_url: trimmedSourceUrl || null,
+        include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
+        tone,
+        emoji_level: emojiLevel,
+        media_type: finalMediaType,
+        image_url: finalMediaType === "IMAGE" ? images[0]?.url ?? null : null,
+      });
+      if (finalMediaType === "IMAGE") {
+        // Preserve saved image in R2 if kept on the approval draft
+        cleanedUpOnExitRef.current = true;
+      }
+      if (geminiRefImages.length > 0) {
+        cleanupTempUploadKeys(geminiRefImages.map((img) => img.r2Key));
+        setGeminiRefImages([]);
+        geminiRefImagesRef.current = [];
+      }
+      onApprovalUpdated?.(res.item);
+      notify("success", "已儲存審批草稿修改");
+      onClose();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "儲存審批草稿失敗");
+    } finally {
+      setSavingApproval(false);
+    }
+  }
+
   async function handlePublish() {
     if (!content.trim()) {
       notify("error", "請輸入帖文內容");
@@ -623,6 +669,7 @@ export function PostEditorModal({
       const publishRes = await api.publishDirectPost({
         content,
         channel_id: channelId || null,
+        approval_id: draft?.approval_id ?? null,
         feed_item_id: draft?.feed_item_id ?? null,
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
@@ -656,9 +703,16 @@ export function PostEditorModal({
           ...(publishRes.publishedFeedItemIds ?? []),
         ]),
       ];
+      const publishedApprovalIds = [
+        ...new Set([
+          ...(draft?.approval_id ? [draft.approval_id] : []),
+          ...(publishRes.publishedApprovalIds ?? []),
+        ]),
+      ];
       onPublished({
         feedItemId: draft?.feed_item_id ?? null,
         publishedFeedItemIds: publishedIds,
+        publishedApprovalIds,
       });
       onClose();
     } catch (err) {
@@ -677,7 +731,11 @@ export function PostEditorModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
           <h2 className="text-base font-semibold text-slate-900">
-            {isFeedMode ? "編輯並發佈 Threads 帖文" : "新增 Threads 帖文"}
+            {isApprovalMode
+              ? "編輯審批帖文並發佈"
+              : isFeedMode
+                ? "編輯並發佈 Threads 帖文"
+                : "新增 Threads 帖文"}
           </h2>
           <button
             type="button"
@@ -1817,18 +1875,35 @@ export function PostEditorModal({
           </div>
         </div>
 
-        {/* Footer Actions — Direct Publish Only (No Approval Step) */}
+        {/* Footer Actions */}
         <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
           <button
             type="button"
+            disabled={publishing || savingApproval}
             onClick={handleCloseModal}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
           >
             取消
           </button>
+          {isApprovalMode && (
+            <button
+              type="button"
+              disabled={publishing || savingApproval || uploadingImage || !content.trim()}
+              onClick={() => void handleSaveApprovalDraft()}
+              title="儲存修改回審批清單（稍後再發佈）"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+            >
+              {savingApproval ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              儲存草稿
+            </button>
+          )}
           <button
             type="button"
-            disabled={publishing || uploadingImage || isOverLimit || !content.trim()}
+            disabled={publishing || savingApproval || uploadingImage || isOverLimit || !content.trim()}
             onClick={() => void handlePublish()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >

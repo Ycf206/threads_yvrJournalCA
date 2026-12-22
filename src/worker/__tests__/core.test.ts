@@ -30,6 +30,10 @@ import {
   parseCamelRssXml,
 } from "../services/amazonDeals";
 import {
+  inferChannelForSourceCategory,
+  resolveApprovalBatchPlan,
+} from "../services/approval";
+import {
   build604NowEventsApiUrl,
   buildDestinationVancouverSanityUrl,
   buildVancityEventsApiUrl,
@@ -2183,5 +2187,79 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const { recent, daily } = deduplicateRecentAgainstDaily(recentInput, dailyInput);
     expect(daily.map((d) => d.id)).toEqual(["amz_daily_sony", "amz_daily_url_asin"]);
     expect(recent.map((d) => d.id)).toEqual(["amz_recent_anker"]);
+  });
+
+  it("parses approval automation settings, filters event sources out of Feed whitelist, and enforces daily/batch caps", () => {
+    // 1. Defaults are safely disabled with daily limit 15
+    const defaults = parseSettingsRows([], {});
+    expect(defaults.approval_auto_enabled).toBe(false);
+    expect(defaults.approval_source_ids).toEqual([]);
+    expect(defaults.approval_daily_limit).toBe(15);
+    expect(defaults.approval_tone).toBe("casual");
+    expect(defaults.approval_emoji).toBe("light");
+    expect(defaults.approval_include_source_url).toBe(false);
+
+    // 2. Custom settings parse & clamp cleanly
+    const custom = parseSettingsRows(
+      [
+        { key: "approval_auto_enabled", value: "true" },
+        {
+          key: "approval_source_ids",
+          value: JSON.stringify(["src_cfia_recalls", "src_globalnews_bc", "src_cfia_recalls"]),
+        },
+        { key: "approval_daily_limit", value: "999" },
+        { key: "approval_tone", value: "serious" },
+        { key: "approval_emoji", value: "none" },
+        { key: "approval_include_source_url", value: "true" },
+        { key: "approval_topic_tag", value: "溫哥華溫哥華溫哥華" },
+        { key: "approval_custom_instruction", value: "  優先寫重點數據  " },
+      ],
+      {}
+    );
+    expect(custom.approval_auto_enabled).toBe(true);
+    expect(custom.approval_source_ids).toEqual(["src_cfia_recalls", "src_globalnews_bc"]);
+    expect(custom.approval_daily_limit).toBe(50);
+    expect(custom.approval_tone).toBe("serious");
+    expect(custom.approval_emoji).toBe("none");
+    expect(custom.approval_include_source_url).toBe(true);
+    expect(custom.approval_topic_tag).toBe("溫哥華溫哥華溫哥華");
+    expect(custom.approval_custom_instruction).toBe("優先寫重點數據");
+
+    // 3. Batch planner strips EVENT_SOURCE_IDS and caps by remaining daily quota and per-run maxBatch
+    const plan = resolveApprovalBatchPlan({
+      sourceIds: [
+        "src_cfia_recalls",
+        "src_destination_vancouver",
+        "src_vancity_events",
+        "src_globalnews_bc",
+      ],
+      dailyLimit: 10,
+      todayGeneratedCount: 9,
+      maxBatch: 2,
+    });
+    expect(plan.eligibleSourceIds).toEqual(["src_cfia_recalls", "src_globalnews_bc"]);
+    expect(plan.remainingDaily).toBe(1);
+    expect(plan.batchSize).toBe(1);
+
+    const exhausted = resolveApprovalBatchPlan({
+      sourceIds: ["src_cfia_recalls"],
+      dailyLimit: 10,
+      todayGeneratedCount: 10,
+      maxBatch: 2,
+    });
+    expect(exhausted.remainingDaily).toBe(0);
+    expect(exhausted.batchSize).toBe(0);
+
+    // 4. Channel inference matches source categories accurately
+    const channels = [
+      { id: "ch_life", name: "生活台", slug: "lifestyle" },
+      { id: "ch_news", name: "時事台", slug: "news" },
+      { id: "ch_food", name: "飲食台", slug: "food" },
+      { id: "ch_shop", name: "購物台", slug: "shopping" },
+    ] as Channel[];
+    expect(inferChannelForSourceCategory("時事", channels)?.id).toBe("ch_news");
+    expect(inferChannelForSourceCategory("餐飲", channels)?.id).toBe("ch_food");
+    expect(inferChannelForSourceCategory("購物", channels)?.id).toBe("ch_shop");
+    expect(inferChannelForSourceCategory("交通", channels)?.id).toBe("ch_life");
   });
 });

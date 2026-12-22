@@ -2,6 +2,7 @@ import type {
   AmazonDeal,
   AmazonDealOptions,
   AnalyticsSummary,
+  ApprovalItem,
   Channel,
   DataSource,
   EmojiLevel,
@@ -66,6 +67,15 @@ export interface FeedResponse {
   limit: number;
   offset: number;
   retentionDays: number;
+}
+
+export interface ApprovalsResponse {
+  items: ApprovalItem[];
+  total: number;
+  todayGeneratedCount: number;
+  dailyLimit: number;
+  autoEnabled: boolean;
+  todayDate: string;
 }
 
 export interface EventsResponse {
@@ -228,6 +238,54 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Approval Queue (Tab 1.2)
+  getApprovals: (params?: { sourceId?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.sourceId) qs.set("sourceId", params.sourceId);
+    if (params?.search) qs.set("search", params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<ApprovalsResponse>(`/api/approvals${suffix}`);
+  },
+  generateApprovalsNow: () =>
+    request<{
+      ok: boolean;
+      todayDate: string;
+      generatedCount: number;
+      todayGeneratedCount: number;
+      dailyLimit: number;
+      remainingDaily: number;
+      skippedReason?: string;
+      errors: string[];
+      items: ApprovalItem[];
+    }>("/api/approvals/generate-now", { method: "POST" }),
+  updateApproval: (
+    id: string,
+    payload: Partial<{
+      channel_id: string | null;
+      content: string;
+      topic_tag: string | null;
+      source_url: string | null;
+      include_source_url: boolean;
+      tone: PostTone;
+      emoji_level: EmojiLevel;
+      media_type: "TEXT" | "IMAGE";
+      image_url: string | null;
+    }>
+  ) =>
+    request<{ ok: boolean; item: ApprovalItem }>(`/api/approvals/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  rejectApproval: (id: string) =>
+    request<{ ok: boolean; rejectedId: string }>(
+      `/api/approvals/${encodeURIComponent(id)}/reject`,
+      { method: "POST" }
+    ),
+  rejectAllApprovals: () =>
+    request<{ ok: boolean; rejectedCount: number }>("/api/approvals/reject-all", {
+      method: "POST",
+    }),
+
   // Events Calendar (Tab 1.5)
   getEvents: (params?: { month?: string; sourceId?: string; search?: string }) => {
     const qs = new URLSearchParams();
@@ -328,6 +386,7 @@ export const api = {
   publishDirectPost: (payload: {
     content: string;
     channel_id: string | null;
+    approval_id?: string | null;
     feed_item_id: string | null;
     flipp_flyer_id?: string | null;
     amazon_deal_id?: string | null;
@@ -346,6 +405,7 @@ export const api = {
       publishedFeedItemIds?: string[];
       publishedFlyerIds?: string[];
       publishedAmazonDealIds?: string[];
+      publishedApprovalIds?: string[];
     }>("/api/posts/publish", {
       method: "POST",
       body: JSON.stringify(payload),

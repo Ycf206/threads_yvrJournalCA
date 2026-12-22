@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import {
   BarChart3,
   CalendarDays,
+  ClipboardCheck,
   FileText,
   Lock,
   LogOut,
@@ -15,6 +16,8 @@ import {
 } from "lucide-react";
 import type {
   AmazonDeal,
+  ApprovalAutomationSettings,
+  ApprovalItem,
   Channel,
   DataSource,
   FlippFlyer,
@@ -37,6 +40,9 @@ const AmazonEditorModal = lazy(() =>
 );
 const EventsTab = lazy(() =>
   import("./tabs/EventsTab").then((m) => ({ default: m.EventsTab }))
+);
+const ApprovalTab = lazy(() =>
+  import("./tabs/ApprovalTab").then((m) => ({ default: m.ApprovalTab }))
 );
 const SourcesTab = lazy(() =>
   import("./tabs/SourcesTab").then((m) => ({ default: m.SourcesTab }))
@@ -62,6 +68,7 @@ const LogsTab = lazy(() =>
 
 type TabId =
   | "feed"
+  | "approval"
   | "events"
   | "sources"
   | "amazon"
@@ -101,6 +108,20 @@ export function App() {
   }>({
     seq: 0,
     ids: [],
+  });
+  const [removedApprovalNotice, setRemovedApprovalNotice] = useState<{
+    seq: number;
+    ids: string[];
+  }>({
+    seq: 0,
+    ids: [],
+  });
+  const [updatedApprovalNotice, setUpdatedApprovalNotice] = useState<{
+    seq: number;
+    item: ApprovalItem | null;
+  }>({
+    seq: 0,
+    item: null,
   });
 
   const handleInitialFeedConsumed = useCallback(() => {
@@ -201,6 +222,7 @@ export function App() {
     if (tabId === activeTab) {
       if (
         tabId === "feed" ||
+        tabId === "approval" ||
         tabId === "events" ||
         tabId === "amazon" ||
         tabId === "flyer" ||
@@ -304,6 +326,41 @@ export function App() {
     );
   }, []);
 
+  const handleApprovalSettingsSaved = useCallback((next: ApprovalAutomationSettings) => {
+    setStatus((prev) => (prev ? { ...prev, approvalSettings: next } : prev));
+  }, []);
+
+  const handleApprovalCountsChanged = useCallback(
+    ({ pendingCount, todayGeneratedCount }: { pendingCount: number; todayGeneratedCount: number }) => {
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              pendingApprovalsCount: pendingCount,
+              todayApprovalGeneratedCount: todayGeneratedCount,
+            }
+          : prev
+      );
+    },
+    []
+  );
+
+  const handlePublishedFromApproval = useCallback(
+    (info: { publishedFeedItemIds: string[]; publishedApprovalIds: string[] }) => {
+      if (info.publishedFeedItemIds.length > 0) {
+        setRemovedFeedNotice((prev) => ({ seq: prev.seq + 1, ids: info.publishedFeedItemIds }));
+      }
+      if (info.publishedApprovalIds.length > 0) {
+        setRemovedApprovalNotice((prev) => ({
+          seq: prev.seq + 1,
+          ids: info.publishedApprovalIds,
+        }));
+      }
+      void loadBootstrap({ silent: true });
+      setRefreshSignal((s) => s + 1);
+    },
+    [loadBootstrap]
+  );
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -377,8 +434,14 @@ export function App() {
     );
   }
 
-  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
+    {
+      id: "approval",
+      label: "審批",
+      icon: <ClipboardCheck className="h-4 w-4" />,
+      badge: status?.pendingApprovalsCount ?? 0,
+    },
     { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
@@ -450,6 +513,15 @@ export function App() {
                 >
                   {tab.icon}
                   <span>{tab.label}</span>
+                  {Boolean(tab.badge && tab.badge > 0) && (
+                    <span
+                      className={`inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none ${
+                        active ? "bg-indigo-600 text-white" : "bg-indigo-100 text-indigo-700"
+                      }`}
+                    >
+                      {tab.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -474,13 +546,17 @@ export function App() {
                   channels={channels}
                   sources={sources}
                   defaultTone={status.geminiDefaultTone}
+                  geminiModel={status.geminiModel}
                   initialUsePastPosts={status.geminiUsePastPosts}
                   initialPastPostsLimit={status.geminiPastPostsLimit}
                   initialWritingRules={status.geminiWritingRules}
+                  approvalSettings={status.approvalSettings}
+                  todayApprovalGeneratedCount={status.todayApprovalGeneratedCount}
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
                   onStyleSettingsSaved={handleFeedStyleSaved}
+                  onApprovalSettingsSaved={handleApprovalSettingsSaved}
                   onDataMutated={handleDataMutated}
                   notify={notify}
                 />
@@ -495,6 +571,24 @@ export function App() {
                   </div>
                 }
               >
+                {activeTab === "approval" && (
+                  <ApprovalTab
+                    channels={channels}
+                    sources={sources}
+                    geminiModel={status.geminiModel}
+                    approvalSettings={status.approvalSettings}
+                    todayApprovalGeneratedCount={status.todayApprovalGeneratedCount}
+                    refreshSignal={refreshSignal}
+                    removedApprovalNotice={removedApprovalNotice}
+                    updatedApprovalNotice={updatedApprovalNotice}
+                    onOpenPostComposer={openPostComposer}
+                    onApprovalSettingsSaved={handleApprovalSettingsSaved}
+                    onCountsChanged={handleApprovalCountsChanged}
+                    onPublishedFromApproval={handlePublishedFromApproval}
+                    notify={notify}
+                  />
+                )}
+
                 {activeTab === "events" && (
                   <EventsTab
                     channels={channels}
@@ -590,7 +684,7 @@ export function App() {
           }
         >
           <PostEditorModal
-            key={editorDraft?.feed_item_id ?? "manual"}
+            key={editorDraft?.approval_id ?? editorDraft?.feed_item_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
             defaultTone={status.geminiDefaultTone}
@@ -598,10 +692,17 @@ export function App() {
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             onClose={() => setEditorOpen(false)}
+            onApprovalUpdated={(item) => {
+              setUpdatedApprovalNotice((prev) => ({ seq: prev.seq + 1, item }));
+            }}
             onPublished={(info) => {
               const ids = info?.publishedFeedItemIds ?? [];
               if (ids.length > 0) {
                 setRemovedFeedNotice((prev) => ({ seq: prev.seq + 1, ids }));
+              }
+              const aprIds = info?.publishedApprovalIds ?? [];
+              if (aprIds.length > 0) {
+                setRemovedApprovalNotice((prev) => ({ seq: prev.seq + 1, ids: aprIds }));
               }
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);

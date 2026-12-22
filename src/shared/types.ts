@@ -336,6 +336,7 @@ export interface Post {
 
 /** Transient draft object passed to PostEditorModal before publishing directly to Threads */
 export interface PostComposeDraft {
+  approval_id?: string | null;
   feed_item_id: string | null;
   feed_title: string | null;
   feed_url?: string | null;
@@ -351,6 +352,44 @@ export interface PostComposeDraft {
   include_source_url: boolean;
   pastPostsUsed?: number;
   articleEnriched?: boolean;
+}
+
+export interface ApprovalAutomationSettings {
+  enabled: boolean;
+  sourceIds: string[];
+  dailyLimit: number;
+  tone: PostTone;
+  emojiLevel: EmojiLevel;
+  includeSourceUrl: boolean;
+  topicTag: string;
+  customInstruction: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  feed_item_id: string;
+  source_id: string;
+  source_name: string;
+  feed_title: string;
+  feed_url: string;
+  channel_id: string | null;
+  channel_name?: string | null;
+  tone: PostTone;
+  emoji_level: EmojiLevel;
+  content: string;
+  media_type: "TEXT" | "IMAGE";
+  image_url: string | null;
+  topic_tag: string;
+  source_url: string | null;
+  include_source_url: number;
+  status: "pending" | "published" | "rejected";
+  generated_date: string;
+  model: string | null;
+  past_posts_used: number;
+  article_enriched: number;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
 }
 
 export interface FlippFlyerItem {
@@ -454,6 +493,9 @@ export interface SystemStatus {
   eventWritingRules: string[];
   flyerStyleReference: string;
   flyerWritingRules: string[];
+  approvalSettings: ApprovalAutomationSettings;
+  pendingApprovalsCount: number;
+  todayApprovalGeneratedCount: number;
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;
