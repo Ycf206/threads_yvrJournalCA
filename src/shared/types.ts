@@ -457,6 +457,47 @@ export interface GeminiFileSearchLiveCheck extends GeminiFileSearchStatus {
   message: string;
 }
 
+export type AmazonCreatorsAuthVersion = "3.1" | "2.1";
+export type AmazonCreatorsOperation = "getItems" | "searchItems";
+
+export interface AmazonCreatorsItemSummary {
+  asin: string;
+  parentAsin: string | null;
+  title: string;
+  brand: string | null;
+  detailPageUrl: string | null;
+  imageUrl: string | null;
+  priceDisplay: string | null;
+  priceAmount: number | null;
+  currency: string | null;
+  savingBasisDisplay: string | null;
+  savingsAmountDisplay: string | null;
+  savingsPercent: number | null;
+  availability: string | null;
+  dealBadge: string | null;
+  merchantName: string | null;
+  isBuyBoxWinner: boolean | null;
+  features: string[];
+}
+
+export interface AmazonCreatorsTestResult {
+  ok: boolean;
+  marketplace: string;
+  partnerTag: string | null;
+  authVersion: AmazonCreatorsAuthVersion | null;
+  operation: AmazonCreatorsOperation;
+  query: string;
+  latencyMs: number;
+  tokenExpiresIn: number | null;
+  httpStatus: number | null;
+  itemCount: number;
+  totalResultCount?: number | null;
+  items: AmazonCreatorsItemSummary[];
+  errors?: unknown[];
+  rawResponse: unknown;
+  error?: string;
+}
+
 export interface SystemStatus {
   crawlerEnabled: boolean;
   logRetentionDays: number;
@@ -487,6 +528,11 @@ export interface SystemStatus {
     threadsUserIdConfigured: boolean;
     adminPasswordConfigured: boolean;
     r2UploadsConfigured: boolean;
+    amazonCreatorsConfigured: boolean;
+    amazonCredentialIdConfigured: boolean;
+    amazonCredentialSecretConfigured: boolean;
+    amazonPartnerTagConfigured: boolean;
+    amazonPartnerTag: string | null;
   };
   threadsToken: {
     source: "d1_refreshed" | "env_seed" | "missing";

@@ -55,6 +55,7 @@ import {
   listTodayAmazonDeals,
   syncAmazonDeals,
 } from "./services/amazonDeals";
+import { testAmazonCreatorsConnection } from "./services/amazonCreators";
 import {
   pruneExpiredApprovals,
   runAutoApprovalGeneration,
@@ -415,6 +416,15 @@ async function buildSystemStatusFromData(
       r2UploadsConfigured: Boolean(
         env.UPLOADS_BUCKET && normalizeR2PublicBaseUrl(env.R2_PUBLIC_BASE_URL)
       ),
+      amazonCredentialIdConfigured: Boolean(env.AMAZON_CREDENTIAL_ID?.trim()),
+      amazonCredentialSecretConfigured: Boolean(env.AMAZON_CREDENTIAL_SECRET?.trim()),
+      amazonPartnerTagConfigured: Boolean(env.AMAZON_PARTNER_TAG?.trim()),
+      amazonCreatorsConfigured: Boolean(
+        env.AMAZON_CREDENTIAL_ID?.trim() &&
+          env.AMAZON_CREDENTIAL_SECRET?.trim() &&
+          env.AMAZON_PARTNER_TAG?.trim()
+      ),
+      amazonPartnerTag: env.AMAZON_PARTNER_TAG?.trim() || null,
     },
     threadsToken: {
       source: tokenInfo.source,
@@ -910,6 +920,44 @@ app.post("/api/connections/test/:service", async (c) => {
       await writeLog(c.env.DB, "error", "threads", `Threads API 連線測試失敗：${error}`);
       return c.json({ ok: false, error }, 400);
     }
+  }
+
+  if (service === "amazon-creators") {
+    const body = (await c.req.json().catch(() => ({}))) as {
+      query?: string;
+      operation?: "auto" | "getItems" | "searchItems";
+      itemCount?: number;
+    };
+    const result = await testAmazonCreatorsConnection(c.env, {
+      query: typeof body.query === "string" ? body.query : undefined,
+      operation:
+        body.operation === "getItems" ||
+        body.operation === "searchItems" ||
+        body.operation === "auto"
+          ? body.operation
+          : "auto",
+      itemCount: typeof body.itemCount === "number" ? body.itemCount : 3,
+    });
+
+    await writeLog(
+      c.env.DB,
+      result.ok ? "success" : "error",
+      "amazon",
+      result.ok
+        ? `Amazon Creators API (${result.operation} · v${result.authVersion ?? "?"}) 測試成功：回傳 ${result.itemCount} 筆商品（${result.latencyMs}ms）`
+        : `Amazon Creators API 測試失敗：${result.error ?? "未知錯誤"}`,
+      {
+        operation: result.operation,
+        query: result.query,
+        marketplace: result.marketplace,
+        authVersion: result.authVersion,
+        httpStatus: result.httpStatus,
+        itemCount: result.itemCount,
+        latencyMs: result.latencyMs,
+      }
+    );
+
+    return c.json(result, result.ok ? 200 : 400);
   }
 
   return c.json({ error: "未知服務名稱" }, 400);

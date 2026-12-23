@@ -10,4 +10,7 @@ export interface WorkerEnv extends Env {
   CF_ACCESS_AUD?: string;
   CF_ACCESS_ALLOWED_EMAIL?: string;
   R2_PUBLIC_BASE_URL?: string;
+  AMAZON_CREDENTIAL_ID?: string;
+  AMAZON_CREDENTIAL_SECRET?: string;
+  AMAZON_PARTNER_TAG?: string;
 }

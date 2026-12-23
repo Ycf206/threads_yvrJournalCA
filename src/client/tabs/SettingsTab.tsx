@@ -28,6 +28,7 @@ import {
   type ThinkingLevel,
 } from "../../shared/types";
 import { api } from "../api";
+import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
 import { FileSearchStatusCard } from "../components/FileSearchStatusCard";
 import { formatVancouverTime } from "../utils";
 
@@ -596,7 +597,14 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
             )}
           </section>
 
-          {/* Card 3: Database & Schedule */}
+          {/* Card 3: Amazon Creators API */}
+          <AmazonCreatorsCard
+            secrets={status.secrets}
+            onRefresh={onRefresh}
+            notify={notify}
+          />
+
+          {/* Card 4: Database & Schedule */}
           <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">

@@ -30,6 +30,17 @@ import {
   parseCamelRssXml,
 } from "../services/amazonDeals";
 import {
+  AMAZON_CA_MARKETPLACE,
+  buildCreatorsCatalogRequest,
+  clearAmazonCreatorsTokenCache,
+  CREATORS_COGNITO_TOKEN_URL_NA,
+  CREATORS_LWA_TOKEN_URL_NA,
+  extractAmazonAsinFromInput,
+  extractAmazonAsinsFromInput,
+  normalizeCreatorsItemSummary,
+  testAmazonCreatorsConnection,
+} from "../services/amazonCreators";
+import {
   inferChannelForSourceCategory,
   resolveApprovalBatchPlan,
 } from "../services/approval";
@@ -2650,6 +2661,223 @@ describe("Thread chain & first-reply link helpers", () => {
       expect(deleteQueries[0].binds).toEqual(["2026-12-23"]);
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+
+  it("parses Amazon Creators API ASINs, URLs, keywords, and normalizes offersV2 items", () => {
+    expect(extractAmazonAsinFromInput("b09b2sbhqk")).toBe("B09B2SBHQK");
+    expect(
+      extractAmazonAsinFromInput("https://www.amazon.ca/Sony-Headphones/dp/B09XS7JWHH?th=1")
+    ).toBe("B09XS7JWHH");
+    expect(
+      extractAmazonAsinFromInput("https://ca.camelcamelcamel.com/product/B0C1234567")
+    ).toBe("B0C1234567");
+    expect(extractAmazonAsinsFromInput("B09B2SBHQK, B09XS7JWHH")).toEqual([
+      "B09B2SBHQK",
+      "B09XS7JWHH",
+    ]);
+    // 10-letter English word with no digits must NOT be treated as an ASIN
+    expect(extractAmazonAsinFromInput("headphones")).toBeNull();
+
+    const getReq = buildCreatorsCatalogRequest({
+      partnerTag: "yvrjournal-20",
+      query: "https://www.amazon.ca/dp/B09XS7JWHH",
+    });
+    expect(getReq.operation).toBe("getItems");
+    expect(getReq.url).toBe("https://creatorsapi.amazon/catalog/v1/getItems");
+    expect(getReq.body.itemIds).toEqual(["B09XS7JWHH"]);
+    expect(getReq.body.marketplace).toBe(AMAZON_CA_MARKETPLACE);
+    expect(getReq.body.partnerTag).toBe("yvrjournal-20");
+
+    const searchReq = buildCreatorsCatalogRequest({
+      partnerTag: "yvrjournal-20",
+      query: "headphones",
+      itemCount: 3,
+    });
+    expect(searchReq.operation).toBe("searchItems");
+    expect(searchReq.url).toBe("https://creatorsapi.amazon/catalog/v1/searchItems");
+    expect(searchReq.body.keywords).toBe("headphones");
+    expect(searchReq.body.itemCount).toBe(3);
+
+    const summary = normalizeCreatorsItemSummary({
+      asin: "B09XS7JWHH",
+      parentASIN: "B09PARENT1",
+      detailPageURL: "https://www.amazon.ca/dp/B09XS7JWHH?tag=yvrjournal-20",
+      images: {
+        primary: {
+          large: { url: "https://m.media-amazon.com/images/I/test.jpg" },
+        },
+      },
+      itemInfo: {
+        title: { displayValue: "Sony WH-1000XM5 Wireless Headphones" },
+        byLineInfo: { brand: { displayValue: "Sony" } },
+        features: { displayValues: ["30-hour battery", "Industry-leading ANC"] },
+      },
+      offersV2: {
+        listings: [
+          {
+            isBuyBoxWinner: true,
+            availability: { message: "In Stock", type: "IN_STOCK" },
+            dealDetails: { badge: "Limited time deal" },
+            merchantInfo: { name: "Amazon.ca" },
+            price: {
+              money: { amount: 348.0, currency: "CAD", displayAmount: "$348.00" },
+              savingBasis: { money: { amount: 499.99, currency: "CAD", displayAmount: "$499.99" } },
+              savings: {
+                money: { amount: 151.99, currency: "CAD", displayAmount: "$151.99" },
+                percentage: 30,
+              },
+            },
+          },
+        ],
+      },
+    });
+    expect(summary).toMatchObject({
+      asin: "B09XS7JWHH",
+      parentAsin: "B09PARENT1",
+      title: "Sony WH-1000XM5 Wireless Headphones",
+      brand: "Sony",
+      priceDisplay: "$348.00",
+      priceAmount: 348,
+      currency: "CAD",
+      savingBasisDisplay: "$499.99",
+      savingsPercent: 30,
+      dealBadge: "Limited time deal",
+      availability: "In Stock",
+      merchantName: "Amazon.ca",
+      isBuyBoxWinner: true,
+    });
+  });
+
+  it("tests Amazon Creators API with v3.1 LwA auth and falls back to v2.1 Cognito on invalid_client", async () => {
+    clearAmazonCreatorsTokenCache();
+
+    // Missing secrets fails fast without calling fetch
+    const missingRes = await testAmazonCreatorsConnection({} as unknown as Parameters<typeof testAmazonCreatorsConnection>[0]);
+    expect(missingRes.ok).toBe(false);
+    expect(missingRes.error).toContain("AMAZON_CREDENTIAL_ID");
+    expect(missingRes.error).toContain("AMAZON_CREDENTIAL_SECRET");
+    expect(missingRes.error).toContain("AMAZON_PARTNER_TAG");
+
+    // v3.1 LwA happy path (GetItems)
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: "lwa-token-123",
+            token_type: "bearer",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            itemsResult: {
+              items: [
+                {
+                  asin: "B09XS7JWHH",
+                  detailPageURL: "https://www.amazon.ca/dp/B09XS7JWHH?tag=yvr-20",
+                  itemInfo: { title: { displayValue: "Sony WH-1000XM5" } },
+                  offersV2: {
+                    listings: [
+                      {
+                        isBuyBoxWinner: true,
+                        price: { money: { amount: 348, currency: "CAD", displayAmount: "$348.00" } },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    try {
+      const env = {
+        AMAZON_CREDENTIAL_ID: "amzn1.application-oa2-client.test",
+        AMAZON_CREDENTIAL_SECRET: "secret-value",
+        AMAZON_PARTNER_TAG: "yvr-20",
+      } as unknown as Parameters<typeof testAmazonCreatorsConnection>[0];
+
+      const res = await testAmazonCreatorsConnection(env, { query: "B09XS7JWHH" });
+      expect(res.ok).toBe(true);
+      expect(res.authVersion).toBe("3.1");
+      expect(res.operation).toBe("getItems");
+      expect(res.itemCount).toBe(1);
+      expect(res.items[0].priceDisplay).toBe("$348.00");
+
+      expect(fetchSpy.mock.calls[0][0]).toBe(CREATORS_LWA_TOKEN_URL_NA);
+      const catalogInit = fetchSpy.mock.calls[1][1] as RequestInit;
+      const catalogHeaders = catalogInit.headers as Record<string, string>;
+      expect(catalogHeaders.Authorization).toBe("Bearer lwa-token-123");
+      expect(catalogHeaders["x-marketplace"]).toBe("www.amazon.ca");
+    } finally {
+      fetchSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
+    }
+
+    // v2.1 Cognito fallback when v3.1 rejects client_id
+    const fallbackSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "invalid_client" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: "cognito-token-456",
+            token_type: "Bearer",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            searchResult: {
+              totalResultCount: 42,
+              items: [
+                {
+                  asin: "B08N5WRWNW",
+                  itemInfo: { title: { displayValue: "Echo Dot" } },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    try {
+      const env = {
+        AMAZON_CREDENTIAL_ID: "legacy-cognito-id",
+        AMAZON_CREDENTIAL_SECRET: "legacy-secret",
+        AMAZON_PARTNER_TAG: "yvr-20",
+      } as unknown as Parameters<typeof testAmazonCreatorsConnection>[0];
+
+      const res = await testAmazonCreatorsConnection(env, { query: "Echo Dot" });
+      expect(res.ok).toBe(true);
+      expect(res.authVersion).toBe("2.1");
+      expect(res.operation).toBe("searchItems");
+      expect(res.totalResultCount).toBe(42);
+      expect(res.itemCount).toBe(1);
+
+      expect(fallbackSpy.mock.calls[1][0]).toBe(CREATORS_COGNITO_TOKEN_URL_NA);
+      const catalogInit = fallbackSpy.mock.calls[2][1] as RequestInit;
+      const catalogHeaders = catalogInit.headers as Record<string, string>;
+      expect(catalogHeaders.Authorization).toBe("Bearer cognito-token-456, Version 2.1");
+    } finally {
+      fallbackSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
     }
   });
 });

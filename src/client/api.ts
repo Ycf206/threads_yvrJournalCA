@@ -1,4 +1,6 @@
 import type {
+  AmazonCreatorsOperation,
+  AmazonCreatorsTestResult,
   AmazonDeal,
   AmazonDealOptions,
   AnalyticsSummary,
@@ -135,6 +137,15 @@ export const api = {
       `/api/connections/test/${service}`,
       { method: "POST" }
     ),
+  testAmazonCreators: (payload?: {
+    query?: string;
+    operation?: "auto" | AmazonCreatorsOperation;
+    itemCount?: number;
+  }) =>
+    request<AmazonCreatorsTestResult>("/api/connections/test/amazon-creators", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
   refreshThreadsToken: () =>
     request<{ ok: boolean; refreshed: boolean; reason: string; expiresAt: string | null }>(
       "/api/threads/refresh-token",
