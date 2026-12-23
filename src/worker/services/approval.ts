@@ -302,6 +302,10 @@ export async function runAutoApprovalGeneration(
         preloadedSettings: settings,
       });
 
+      const fileSearchIndicator = generated.fileSearchUsed
+        ? Math.max(1, generated.fileSearchChunks)
+        : 0;
+
       const approvalId = `apr_${crypto.randomUUID()}`;
       const ts = new Date().toISOString();
       const writeBatch: D1PreparedStatement[] = [
@@ -330,7 +334,7 @@ export async function runAutoApprovalGeneration(
             linkInFirstReply ? 1 : 0,
             todayDate,
             generated.model,
-            generated.pastPostsUsed,
+            fileSearchIndicator,
             articleEnriched ? 1 : 0,
             ts,
             ts
@@ -367,7 +371,7 @@ export async function runAutoApprovalGeneration(
         status: "pending",
         generated_date: todayDate,
         model: generated.model,
-        past_posts_used: generated.pastPostsUsed,
+        past_posts_used: fileSearchIndicator,
         article_enriched: articleEnriched ? 1 : 0,
         created_at: ts,
         updated_at: ts,

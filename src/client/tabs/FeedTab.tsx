@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import {
   EVENT_SOURCE_IDS,
-  PAST_POSTS_LIMIT_OPTIONS,
   type ApprovalAutomationSettings,
   type Channel,
   type DataSource,
@@ -79,18 +78,22 @@ interface FeedTabProps {
   channels: Channel[];
   sources: DataSource[];
   geminiModel: string;
-  initialUsePastPosts: boolean;
-  initialPastPostsLimit: number;
   initialWritingRules: string[];
+  geminiFileSearch: {
+    storeName: string | null;
+    syncedAt: string | null;
+    indexedPostCount: number;
+  };
   approvalSettings: ApprovalAutomationSettings;
   todayApprovalGeneratedCount: number;
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
-  onStyleSettingsSaved: (next: {
-    usePastPosts: boolean;
-    pastPostsLimit: number;
-    writingRules: string[];
+  onStyleSettingsSaved: (next: { writingRules: string[] }) => void;
+  onGeminiFileSearchSynced: (next: {
+    storeName: string | null;
+    syncedAt: string | null;
+    indexedPostCount: number;
   }) => void;
   onApprovalSettingsSaved: (next: ApprovalAutomationSettings) => void;
   onDataMutated: () => void;
@@ -104,15 +107,15 @@ export const FeedTab = memo(function FeedTab({
   channels,
   sources,
   geminiModel,
-  initialUsePastPosts,
-  initialPastPostsLimit,
   initialWritingRules,
+  geminiFileSearch,
   approvalSettings,
   todayApprovalGeneratedCount,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
   onStyleSettingsSaved,
+  onGeminiFileSearchSynced,
   onApprovalSettingsSaved,
   onDataMutated,
   notify,
@@ -147,13 +150,12 @@ export const FeedTab = memo(function FeedTab({
   const [archivedItems, setArchivedItems] = useState<FeedItem[]>([]);
   const [loadingArchived, setLoadingArchived] = useState(false);
   const [archivedSearch, setArchivedSearch] = useState("");
-  const [usePastPostsDraft, setUsePastPostsDraft] = useState(initialUsePastPosts);
-  const [pastPostsLimitDraft, setPastPostsLimitDraft] = useState(initialPastPostsLimit);
   const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
   const [newRuleText, setNewRuleText] = useState("");
   const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
   const [editingRuleText, setEditingRuleText] = useState("");
   const [savingStyle, setSavingStyle] = useState(false);
+  const [syncingFileSearch, setSyncingFileSearch] = useState(false);
   const rulesListRef = useRef<HTMLDivElement | null>(null);
 
   const fetchSeqRef = useRef(0);
@@ -179,20 +181,42 @@ export const FeedTab = memo(function FeedTab({
 
   useEffect(() => {
     if (!styleModalOpen) {
-      setUsePastPostsDraft(initialUsePastPosts);
-      setPastPostsLimitDraft(initialPastPostsLimit);
       setRulesDraft(initialWritingRules);
     }
-  }, [initialUsePastPosts, initialPastPostsLimit, initialWritingRules, styleModalOpen]);
+  }, [initialWritingRules, styleModalOpen]);
 
   function openStyleModal() {
-    setUsePastPostsDraft(initialUsePastPosts);
-    setPastPostsLimitDraft(initialPastPostsLimit);
     setRulesDraft(initialWritingRules);
     setNewRuleText("");
     setEditingRuleIdx(null);
     setEditingRuleText("");
     setStyleModalOpen(true);
+  }
+
+  async function handleSyncFileSearchCorpus() {
+    setSyncingFileSearch(true);
+    try {
+      const res = await api.syncGeminiFileSearch();
+      if (res.skippedReason === "empty") {
+        notify("info", "尚無可索引的已發佈帖文，請先同步 Threads 歷史帖文");
+      } else {
+        onGeminiFileSearchSynced({
+          storeName: res.storeName,
+          syncedAt: res.syncedAt,
+          indexedPostCount: res.postCount,
+        });
+        notify(
+          "success",
+          `已同步 ${res.postCount} 篇過往帖文至 Gemini File Search 語料庫${
+            res.indexingPending ? "（背景索引中）" : ""
+          }`
+        );
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "同步 Gemini File Search 語料庫失敗");
+    } finally {
+      setSyncingFileSearch(false);
+    }
   }
 
   function handleAddFeedRule(e: React.FormEvent) {
@@ -245,16 +269,12 @@ export const FeedTab = memo(function FeedTab({
     setSavingStyle(true);
     try {
       await api.updateSettings({
-        geminiUsePastPosts: usePastPostsDraft,
-        geminiPastPostsLimit: pastPostsLimitDraft,
         geminiWritingRules: finalRules,
       });
       setRulesDraft(finalRules);
       setNewRuleText("");
       setEditingRuleIdx(null);
       onStyleSettingsSaved({
-        usePastPosts: usePastPostsDraft,
-        pastPostsLimit: pastPostsLimitDraft,
         writingRules: finalRules,
       });
       notify("success", "已儲存資訊帖文生成風格設定");
@@ -457,7 +477,7 @@ export const FeedTab = memo(function FeedTab({
       });
       const metaBits: string[] = [];
       if (res.articleEnriched) metaBits.push("已讀取原文");
-      if (res.pastPostsUsed > 0) metaBits.push(`參考 ${res.pastPostsUsed} 篇過往帖文`);
+      if (res.fileSearchUsed) metaBits.push("Gemini 語料庫");
       notify(
         "success",
         metaBits.length > 0
@@ -939,33 +959,34 @@ export const FeedTab = memo(function FeedTab({
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3">
-              {/* Feed-only Past Threads Posts Reference Toggle */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-                <label className="inline-flex items-center gap-2 font-medium text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={usePastPostsDraft}
-                    onChange={(e) => setUsePastPostsDraft(e.target.checked)}
-                    className="rounded border-slate-300"
-                  />
-                  參考過往 Threads 帖文風格
-                </label>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-slate-500">參考篇數</span>
-                  <select
-                    aria-label="參考篇數"
-                    disabled={!usePastPostsDraft}
-                    value={pastPostsLimitDraft}
-                    onChange={(e) => setPastPostsLimitDraft(Number(e.target.value))}
-                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:opacity-50"
-                  >
-                    {PAST_POSTS_LIMIT_OPTIONS.map((n) => (
-                      <option key={n} value={n}>
-                        {n} 篇
-                      </option>
-                    ))}
-                  </select>
+              {/* Always-on Gemini File Search Corpus Status & Manual Sync */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-xs">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-semibold text-slate-800">
+                    Gemini File Search 過往帖文語料庫
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    {geminiFileSearch.indexedPostCount > 0 ? (
+                      <>
+                        已索引 <span className="font-semibold text-indigo-700">{geminiFileSearch.indexedPostCount}</span> 篇歷史帖文
+                        {geminiFileSearch.syncedAt
+                          ? ` · 更新於 ${formatVancouverTime(geminiFileSearch.syncedAt)}`
+                          : ""}
+                      </>
+                    ) : (
+                      "尚未同步（首次生成資訊帖文時會自動建立語料庫）"
+                    )}
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  disabled={syncingFileSearch}
+                  onClick={() => void handleSyncFileSearchCorpus()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingFileSearch ? "animate-spin" : ""}`} />
+                  {syncingFileSearch ? "同步中..." : "立即同步"}
+                </button>
               </div>
 
               {/* Dedicated Feed Writing Rules List */}

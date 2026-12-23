@@ -16,10 +16,13 @@ export interface SettingsMap {
   threads_sync_limit: number;
   gemini_model: string;
   gemini_thinking_level: ThinkingLevel;
-  gemini_use_past_posts: boolean;
-  gemini_past_posts_limit: number;
   gemini_default_max_length: number;
   gemini_writing_rules: string[];
+  gemini_file_search_store_name: string | null;
+  gemini_file_search_doc_name: string | null;
+  gemini_file_search_corpus_hash: string | null;
+  gemini_file_search_synced_at: string | null;
+  gemini_file_search_post_count: number;
   amazon_style_reference: string;
   amazon_writing_rules: string[];
   event_style_reference: string;
@@ -153,11 +156,6 @@ export function parseSettingsRows(
       raw.get("gemini_thinking_level") || env.GEMINI_DEFAULT_THINKING_LEVEL,
       "low"
     ),
-    gemini_use_past_posts: (raw.get("gemini_use_past_posts") ?? "true") === "true",
-    gemini_past_posts_limit: Math.max(
-      10,
-      Math.min(100, Number(raw.get("gemini_past_posts_limit") ?? "10") || 10)
-    ),
     gemini_default_max_length: Math.max(
       120,
       Math.min(490, Number(raw.get("gemini_default_max_length") ?? "450") || 450)
@@ -165,6 +163,14 @@ export function parseSettingsRows(
     gemini_writing_rules: parseWritingRules(
       raw.get("gemini_writing_rules"),
       raw.get("gemini_default_instruction")
+    ),
+    gemini_file_search_store_name: raw.get("gemini_file_search_store_name")?.trim() || null,
+    gemini_file_search_doc_name: raw.get("gemini_file_search_doc_name")?.trim() || null,
+    gemini_file_search_corpus_hash: raw.get("gemini_file_search_corpus_hash")?.trim() || null,
+    gemini_file_search_synced_at: raw.get("gemini_file_search_synced_at")?.trim() || null,
+    gemini_file_search_post_count: Math.max(
+      0,
+      Number(raw.get("gemini_file_search_post_count") ?? "0") || 0
     ),
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),

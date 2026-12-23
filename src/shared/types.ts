@@ -32,8 +32,6 @@ export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string
   { days: 3, label: "最近 3 天" },
 ];
 
-export const PAST_POSTS_LIMIT_OPTIONS: readonly number[] = [10, 20, 30, 50, 100];
-
 export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [20, 50, 100];
 
 export const DEFAULT_WRITING_RULES: readonly string[] = [
@@ -316,7 +314,7 @@ export interface PostComposeDraft {
   source_url: string | null;
   include_source_url: boolean;
   link_in_first_reply?: boolean;
-  pastPostsUsed?: number;
+  fileSearchUsed?: boolean;
   articleEnriched?: boolean;
 }
 
@@ -445,10 +443,13 @@ export interface SystemStatus {
   threadsSyncLimit: number;
   geminiModel: string;
   geminiThinkingLevel: ThinkingLevel;
-  geminiUsePastPosts: boolean;
-  geminiPastPostsLimit: number;
   geminiDefaultMaxLength: number;
   geminiWritingRules: string[];
+  geminiFileSearch: {
+    storeName: string | null;
+    syncedAt: string | null;
+    indexedPostCount: number;
+  };
   publishedPostsCount: number;
   amazonStyleReference: string;
   amazonWritingRules: string[];

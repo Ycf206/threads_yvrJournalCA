@@ -60,6 +60,7 @@ import {
   runAutoApprovalGeneration,
 } from "./services/approval";
 import { computeDedupeKeys } from "./services/dedupe";
+import { syncPastPostsToGeminiFileSearch } from "./services/geminiFileSearch";
 import {
   dedupeAndMergeEvents,
   findCrossSourceDuplicateEvents,
@@ -371,10 +372,13 @@ async function buildSystemStatusFromData(
     threadsSyncLimit: settings.threads_sync_limit,
     geminiModel: settings.gemini_model,
     geminiThinkingLevel: settings.gemini_thinking_level,
-    geminiUsePastPosts: settings.gemini_use_past_posts,
-    geminiPastPostsLimit: settings.gemini_past_posts_limit,
     geminiDefaultMaxLength: settings.gemini_default_max_length,
     geminiWritingRules: settings.gemini_writing_rules,
+    geminiFileSearch: {
+      storeName: settings.gemini_file_search_store_name,
+      syncedAt: settings.gemini_file_search_synced_at,
+      indexedPostCount: settings.gemini_file_search_post_count,
+    },
     publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
     amazonWritingRules: settings.amazon_writing_rules,
@@ -699,8 +703,6 @@ app.put("/api/settings", async (c) => {
     threadsSyncLimit: number;
     geminiModel: string;
     geminiThinkingLevel: string;
-    geminiUsePastPosts: boolean;
-    geminiPastPostsLimit: number;
     geminiDefaultMaxLength: number;
     geminiWritingRules: string[];
     amazonStyleReference: string;
@@ -752,13 +754,6 @@ app.put("/api/settings", async (c) => {
     ["minimal", "low", "medium", "high", "xhigh"].includes(body.geminiThinkingLevel.toLowerCase())
   ) {
     updates.push(["gemini_thinking_level", body.geminiThinkingLevel.toLowerCase()]);
-  }
-  if (typeof body.geminiUsePastPosts === "boolean") {
-    updates.push(["gemini_use_past_posts", String(body.geminiUsePastPosts)]);
-  }
-  if (typeof body.geminiPastPostsLimit === "number") {
-    const capped = Math.max(10, Math.min(100, Math.floor(body.geminiPastPostsLimit)));
-    updates.push(["gemini_past_posts_limit", String(capped)]);
   }
   if (typeof body.geminiDefaultMaxLength === "number") {
     const capped = Math.max(120, Math.min(490, Math.floor(body.geminiDefaultMaxLength)));
@@ -1739,7 +1734,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       topic_tag: DEFAULT_TOPIC_TAG,
       source_url: item.affiliate_url || officialWebsite || item.url,
       include_source_url: includeSourceUrl,
-      pastPostsUsed: generated.pastPostsUsed,
+      fileSearchUsed: generated.fileSearchUsed,
       articleEnriched,
     };
 
@@ -1747,7 +1742,8 @@ app.post("/api/feed/:id/generate", async (c) => {
       ok: true,
       draft,
       model: generated.model,
-      pastPostsUsed: generated.pastPostsUsed,
+      fileSearchUsed: generated.fileSearchUsed,
+      fileSearchChunks: generated.fileSearchChunks,
       articleEnriched,
       cleanedReferenceImages,
     });
@@ -3098,7 +3094,8 @@ app.post("/api/posts/generate-manual", async (c) => {
       ok: true,
       content: generated.content,
       model: generated.model,
-      pastPostsUsed: generated.pastPostsUsed,
+      fileSearchUsed: generated.fileSearchUsed,
+      fileSearchChunks: generated.fileSearchChunks,
       cleanedReferenceImages,
     });
   } catch (err) {
@@ -3106,6 +3103,17 @@ app.post("/api/posts/generate-manual", async (c) => {
       { error: err instanceof Error ? err.message : String(err) },
       400
     );
+  }
+});
+
+app.post("/api/gemini/file-search/sync", async (c) => {
+  try {
+    const result = await syncPastPostsToGeminiFileSearch(c.env.DB, c.env, { force: true });
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    await writeLog(c.env.DB, "error", "gemini", `手動同步 Gemini File Search 語料庫失敗：${message}`);
+    return c.json({ error: message }, 400);
   }
 });
 
@@ -3777,7 +3785,6 @@ app.post("/api/flyers/:id/generate", async (c) => {
       content: generated.content,
       channelId: channel?.id ?? null,
       model: generated.model,
-      pastPostsUsed: generated.pastPostsUsed,
     });
   } catch (err) {
     return c.json(
@@ -4765,6 +4772,20 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
         "warn",
         "threads",
         `每日排程同步數據失敗：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  // 5. Sync all published Threads posts into Gemini File Search corpus (hash-checked; no-op when unchanged)
+  if (env.GEMINI_API_KEY?.trim()) {
+    try {
+      await syncPastPostsToGeminiFileSearch(env.DB, env, { force: false });
+    } catch (err) {
+      await writeLog(
+        env.DB,
+        "warn",
+        "gemini",
+        `每日排程同步 Gemini File Search 語料庫失敗：${err instanceof Error ? err.message : String(err)}`
       );
     }
   }

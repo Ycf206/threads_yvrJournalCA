@@ -213,7 +213,8 @@ export const api = {
       ok: boolean;
       draft: PostComposeDraft;
       model: string;
-      pastPostsUsed: number;
+      fileSearchUsed: boolean;
+      fileSearchChunks?: number;
       articleEnriched?: boolean;
       cleanedReferenceImages?: number;
     }>(
@@ -236,12 +237,25 @@ export const api = {
       ok: boolean;
       content: string;
       model: string;
-      pastPostsUsed: number;
+      fileSearchUsed: boolean;
+      fileSearchChunks?: number;
       cleanedReferenceImages?: number;
     }>("/api/posts/generate-manual", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  syncGeminiFileSearch: () =>
+    request<{
+      ok: boolean;
+      synced: boolean;
+      skippedReason?: "empty" | "unchanged";
+      storeName: string | null;
+      documentName: string | null;
+      postCount: number;
+      byteSize: number;
+      syncedAt: string | null;
+      indexingPending?: boolean;
+    }>("/api/gemini/file-search/sync", { method: "POST" }),
 
   // Approval Queue (Tab 1.2)
   getApprovals: (params?: { sourceId?: string; search?: string }) => {
@@ -565,7 +579,6 @@ export const api = {
       content: string;
       channelId: string | null;
       model: string;
-      pastPostsUsed: number;
     }>(`/api/flyers/${encodeURIComponent(id)}/generate`, {
       method: "POST",
       body: JSON.stringify(payload),

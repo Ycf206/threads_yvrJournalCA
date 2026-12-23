@@ -281,7 +281,7 @@ export const ApprovalTab = memo(function ApprovalTab({
         source_url: item.source_url,
         include_source_url: mode !== "none",
         link_in_first_reply: mode === "first_reply",
-        pastPostsUsed: item.past_posts_used,
+        fileSearchUsed: item.past_posts_used > 0,
         articleEnriched: Boolean(item.article_enriched),
       };
       setEditingId(null);

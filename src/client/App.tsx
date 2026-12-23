@@ -292,15 +292,24 @@ export function App() {
     setRefreshSignal((s) => s + 1);
   }, [loadBootstrap]);
 
-  const handleFeedStyleSaved = useCallback(
-    (next: { usePastPosts: boolean; pastPostsLimit: number; writingRules: string[] }) => {
+  const handleFeedStyleSaved = useCallback((next: { writingRules: string[] }) => {
+    setStatus((prev) =>
+      prev
+        ? {
+            ...prev,
+            geminiWritingRules: next.writingRules,
+          }
+        : prev
+    );
+  }, []);
+
+  const handleGeminiFileSearchSynced = useCallback(
+    (next: { storeName: string | null; syncedAt: string | null; indexedPostCount: number }) => {
       setStatus((prev) =>
         prev
           ? {
               ...prev,
-              geminiUsePastPosts: next.usePastPosts,
-              geminiPastPostsLimit: next.pastPostsLimit,
-              geminiWritingRules: next.writingRules,
+              geminiFileSearch: next,
             }
           : prev
       );
@@ -710,15 +719,15 @@ export function App() {
                   channels={channels}
                   sources={sources}
                   geminiModel={status.geminiModel}
-                  initialUsePastPosts={status.geminiUsePastPosts}
-                  initialPastPostsLimit={status.geminiPastPostsLimit}
                   initialWritingRules={status.geminiWritingRules}
+                  geminiFileSearch={status.geminiFileSearch}
                   approvalSettings={status.approvalSettings}
                   todayApprovalGeneratedCount={status.todayApprovalGeneratedCount}
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
                   onStyleSettingsSaved={handleFeedStyleSaved}
+                  onGeminiFileSearchSynced={handleGeminiFileSearchSynced}
                   onApprovalSettingsSaved={handleApprovalSettingsSaved}
                   onDataMutated={handleDataMutated}
                   notify={notify}

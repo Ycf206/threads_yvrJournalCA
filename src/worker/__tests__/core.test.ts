@@ -87,9 +87,9 @@ import {
   formatPeriodOmittingCurrentYear,
   resolveValidThinkingLevel,
   sanitizeFlyerBullets,
-  selectPastThreadsSamples,
   trimContentToCompleteBoundary,
 } from "../services/gemini";
+import { buildPastPostsFileSearchCorpus } from "../services/geminiFileSearch";
 import { getLogRetentionCutoffIso } from "../lib/logger";
 import { parseSettingsRows } from "../lib/settings";
 import {
@@ -499,21 +499,22 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(Object.keys(pruned)).toEqual(["2026-12-07:2026-12-13", "2026-12-01:2026-12-13"]);
   });
 
-  it("builds Gemini system prompt prioritizing past-post formatting with Feed writing rules list", () => {
+  it("builds Gemini system prompt with File Search RAG guidance and Feed writing rules list", () => {
     const prompt = buildGeminiSystemInstruction({
       maxBodyLength: 400,
       channel: { id: "ch_news", name: "時事台" } as Channel,
-      pastPosts: ["省政府今日公布最新交通撥款方案。"],
+      useFileSearch: true,
       writingRules: ["必須使用流暢自然的繁體中文書面語撰寫", "金額統一以加幣標示"],
     });
     expect(prompt).toContain("事實與數據準確性");
-    expect(prompt).toContain("帳號語感與排版風格參考");
+    expect(prompt).toContain("Gemini File Search 語料庫");
+    expect(prompt).toContain("時事台");
     expect(prompt).toContain("【資訊帖文生成風格清單");
     expect(prompt).toContain("繁體中文書面語");
     expect(prompt).toContain("金額統一以加幣標示");
     expect(prompt).not.toContain("本次語氣");
     expect(prompt).not.toContain("【表情符號】");
-    expect(prompt).toContain("省政府今日公布最新交通撥款方案");
+    expect(prompt).not.toContain("過往帖文範例");
     expect(prompt).not.toContain('{"content"');
   });
 
@@ -924,65 +925,99 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     );
   });
 
-  it("selects clean past Threads samples prioritizing matching channel and deprioritizing Paid link posts for non-shopping channels", () => {
-    const channelRows = [
+  it("builds structured Markdown corpus for Gemini File Search and parses File Search settings cleanly", () => {
+    const channelMap = new Map<string, string>([
+      ["ch_news", "時事台"],
+      ["ch_food", "飲食台"],
+      ["ch_shop", "購物台"],
+    ]);
+
+    const rows = [
       {
         id: "p1",
         channel_id: "ch_news",
         content: "【時事台】BC 省政府今日宣布新增溫哥華架空列車班次，尖峰時段候車時間縮短。\n\nhttps://news.gov.bc.ca/1",
+        published_at: "2026-12-20T18:00:00.000Z",
+      },
+      {
+        id: "p1", // duplicate id
+        channel_id: "ch_news",
+        content: "【時事台】BC 省政府今日宣布新增溫哥華架空列車班次，尖峰時段候車時間縮短。",
+        published_at: "2026-12-20T18:00:00.000Z",
       },
       {
         id: "p_short",
         channel_id: "ch_news",
         content: "【時事台】快看 https://example.com/tiny",
+        published_at: "2026-12-19T18:00:00.000Z",
       },
-    ];
-    const recentRows = [
       {
-        id: "p1", // duplicate id should be skipped
+        id: "p2",
+        channel_id: "ch_food",
+        content: "【飲食台】列治文最新日式拉麵店本週開幕，招牌豚骨湯頭濃郁不膩口，推薦晚間提早排隊。",
+        published_at: "2026-12-19T12:00:00.000Z",
+      },
+      {
+        id: "p3",
+        channel_id: null,
+        content: "【氣象台】大溫哥華今晚起受太平洋鋒面影響，預期迎來豪雨及強風特報，外出請留意路況。",
+        published_at: "2026-12-18T12:00:00.000Z",
+      },
+      {
+        id: "p4",
         channel_id: "ch_news",
-        content: "【時事台】BC 省政府今日宣布新增溫哥華架空列車班次，尖峰時段候車時間縮短。\n\nhttps://news.gov.bc.ca/1",
+        content: "溫哥華國際機場宣布冬季假期安檢提速措施，旅客可提前於網上預約通關時段節省等候時間。",
+        published_at: "2026-12-17T12:00:00.000Z",
+      },
+      {
+        id: "p5",
+        channel_id: "ch_news",
+        content: "大溫運聯 TransLink 公布新年夜免費乘車安排，當日下午五時起全線巴士及天車免費搭乘。",
+        published_at: "2026-12-16T12:00:00.000Z",
       },
       {
         id: "p_paid",
-        channel_id: "ch_shopping",
+        channel_id: "ch_shop",
         content: "【購物台】Sony 無線耳機限時特價低至 7 折，續航力長達 30 小時！\n\nPaid link: https://amzn.to/abc",
-      },
-      {
-        id: "p_life",
-        channel_id: "ch_lifestyle",
-        content: "【生活台】溫哥華本週末市中心有免費冬季燈飾展，建議搭乘天車前往較方便。",
+        published_at: "2026-12-15T12:00:00.000Z",
       },
     ];
 
-    const newsSamples = selectPastThreadsSamples(channelRows, recentRows, {
-      limit: 10,
-      allowPaidLinkPriority: false,
-    });
-    // Strips 【XX台】 and URLs, skips short post (<15 chars after strip), puts non-Paid-link posts ahead of Paid link
-    expect(newsSamples).toHaveLength(3);
-    expect(newsSamples[0]).toBe("BC 省政府今日宣布新增溫哥華架空列車班次，尖峰時段候車時間縮短。");
-    expect(newsSamples[1]).toBe("溫哥華本週末市中心有免費冬季燈飾展，建議搭乘天車前往較方便。");
-    expect(newsSamples[2]).toBe("Sony 無線耳機限時特價低至 7 折，續航力長達 30 小時！");
+    const corpus = buildPastPostsFileSearchCorpus(rows, channelMap);
+    // 5 non-affiliate editorial posts kept; Paid link excluded when >= 5 editorial posts exist
+    expect(corpus.postCount).toBe(5);
+    expect(corpus.byteSize).toBeGreaterThan(100);
+    expect(corpus.markdown).toContain("## 分台：時事台｜日期：2026-12-20");
+    expect(corpus.markdown).toContain("## 分台：飲食台｜日期：2026-12-19");
+    expect(corpus.markdown).toContain("## 分台：氣象台｜日期：2026-12-18");
+    expect(corpus.markdown).toContain("BC 省政府今日宣布新增溫哥華架空列車班次");
+    expect(corpus.markdown).not.toContain("https://news.gov.bc.ca/1");
+    expect(corpus.markdown).not.toContain("Paid link:");
+    expect(corpus.markdown).not.toContain("Sony 無線耳機");
 
-    // Shopping channel keeps Paid link samples in natural recency order
-    const shopSamples = selectPastThreadsSamples([], recentRows, {
-      limit: 10,
-      allowPaidLinkPriority: true,
-    });
-    expect(shopSamples[1]).toBe("Sony 無線耳機限時特價低至 7 折，續航力長達 30 小時！");
+    // When fewer than 5 editorial posts exist, Paid link posts are retained cleanly without URLs
+    const smallCorpus = buildPastPostsFileSearchCorpus([rows[0], rows[7]], channelMap);
+    expect(smallCorpus.postCount).toBe(2);
+    expect(smallCorpus.markdown).toContain("Sony 無線耳機限時特價低至 7 折");
+    expect(smallCorpus.markdown).not.toContain("https://amzn.to/abc");
 
-    // parseSettingsRows parses D1 settings consistently with defaults & clamps
+    // parseSettingsRows parses File Search metadata cleanly
     const parsed = parseSettingsRows(
       [
-        { key: "gemini_use_past_posts", value: "true" },
-        { key: "gemini_past_posts_limit", value: "25" },
+        { key: "gemini_file_search_store_name", value: "fileSearchStores/yvr-posts-abc" },
+        { key: "gemini_file_search_doc_name", value: "fileSearchStores/yvr-posts-abc/documents/doc1" },
+        { key: "gemini_file_search_corpus_hash", value: "deadbeef" },
+        { key: "gemini_file_search_synced_at", value: "2026-12-23T12:00:00.000Z" },
+        { key: "gemini_file_search_post_count", value: "128" },
         { key: "max_sources_per_cron", value: "6" },
       ],
       {}
     );
-    expect(parsed.gemini_use_past_posts).toBe(true);
-    expect(parsed.gemini_past_posts_limit).toBe(25);
+    expect(parsed.gemini_file_search_store_name).toBe("fileSearchStores/yvr-posts-abc");
+    expect(parsed.gemini_file_search_doc_name).toBe("fileSearchStores/yvr-posts-abc/documents/doc1");
+    expect(parsed.gemini_file_search_corpus_hash).toBe("deadbeef");
+    expect(parsed.gemini_file_search_synced_at).toBe("2026-12-23T12:00:00.000Z");
+    expect(parsed.gemini_file_search_post_count).toBe(128);
     expect(parsed.max_sources_per_cron).toBe(6);
   });
 
@@ -1125,7 +1160,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const sysPrompt = buildGeminiSystemInstruction({
       maxBodyLength: 420,
       channel: null,
-      pastPosts: ["溫哥華這週週末有個不錯的小活動。"],
+      useFileSearch: true,
       hasCustomInstruction: true,
       hasCurrentDraft: true,
     });
@@ -1341,7 +1376,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const feedSys = buildGeminiSystemInstruction({
       maxBodyLength: 400,
       channel: null,
-      pastPosts: [],
       currentYear: 2026,
     });
     expect(feedSys).toContain("今年為 2026 年");
@@ -1544,7 +1578,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const eventSys = buildGeminiSystemInstruction({
       maxBodyLength: 400,
       channel: null,
-      pastPosts: [],
       isEvent: true,
       currentYear: 2026,
     });
@@ -1791,7 +1824,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const prompt = buildGeminiSystemInstruction({
       maxBodyLength: 400,
       channel: { id: "ch_event", name: "活動台" } as Channel,
-      pastPosts: ["這段過往帖文絕對不應該出現在活動提示詞中"],
+      useFileSearch: true,
       writingRules: ["這條一般設定規則絕對不應該混入活動提示詞"],
       eventStyleReference: custom.event_style_reference,
       eventWritingRules: ["開頭先用一句亮點介紹，再用條列寫出日期、時間、地點"],
@@ -1805,7 +1838,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(prompt).toContain("完整保留年份");
     expect(prompt).not.toContain("不要加上年份");
     expect(prompt).not.toContain("今年日期不加年份");
-    expect(prompt).not.toContain("這段過往帖文絕對不應該出現在活動提示詞中");
+    expect(prompt).not.toContain("File Search");
     expect(prompt).not.toContain("這條一般設定規則絕對不應該混入活動提示詞");
     expect(prompt).not.toContain("過往帖文範例");
 
