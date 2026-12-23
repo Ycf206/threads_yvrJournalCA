@@ -23,12 +23,10 @@ import {
   type Channel,
   type DataSource,
   type FeedItem,
-  type GeminiFileSearchStatus,
   type PostComposeDraft,
 } from "../../shared/types";
 import { api, ApiError, type FeedResponse } from "../api";
 import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
-import { FileSearchStatusCard } from "../components/FileSearchStatusCard";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
@@ -81,14 +79,12 @@ interface FeedTabProps {
   sources: DataSource[];
   geminiModel: string;
   initialWritingRules: string[];
-  geminiFileSearch: GeminiFileSearchStatus;
   approvalSettings: ApprovalAutomationSettings;
   todayApprovalGeneratedCount: number;
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onStyleSettingsSaved: (next: { writingRules: string[] }) => void;
-  onGeminiFileSearchSynced: (next: GeminiFileSearchStatus) => void;
   onApprovalSettingsSaved: (next: ApprovalAutomationSettings) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -102,14 +98,12 @@ export const FeedTab = memo(function FeedTab({
   sources,
   geminiModel,
   initialWritingRules,
-  geminiFileSearch,
   approvalSettings,
   todayApprovalGeneratedCount,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
   onStyleSettingsSaved,
-  onGeminiFileSearchSynced,
   onApprovalSettingsSaved,
   onDataMutated,
   notify,
@@ -934,13 +928,6 @@ export const FeedTab = memo(function FeedTab({
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3">
-              {/* Always-on Gemini File Search Corpus Connection Status & Actions */}
-              <FileSearchStatusCard
-                status={geminiFileSearch}
-                onStatusUpdated={onGeminiFileSearchSynced}
-                notify={notify}
-              />
-
               {/* Dedicated Feed Writing Rules List */}
               <div className="min-w-0 space-y-2">
                 <div className="flex items-center justify-between gap-2">

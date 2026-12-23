@@ -303,20 +303,6 @@ export function App() {
     );
   }, []);
 
-  const handleGeminiFileSearchSynced = useCallback(
-    (next: SystemStatus["geminiFileSearch"]) => {
-      setStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              geminiFileSearch: next,
-            }
-          : prev
-      );
-    },
-    []
-  );
-
   const handleAmazonStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
     setStatus((prev) =>
       prev
@@ -584,7 +570,7 @@ export function App() {
               </a>
             </div>
 
-            {/* Top-right: Global Quick Compose (+ 發文) + Logout */}
+            {/* Top-right: Global Quick Compose (+) + Logout */}
             <div className="flex items-center gap-1.5 shrink-0">
               {status && (
                 <button
@@ -592,10 +578,9 @@ export function App() {
                   onClick={() => openPostComposer(null)}
                   title="快速手動撰寫新帖文"
                   aria-label="快速手動撰寫新帖文"
-                  className="inline-flex h-8 items-center gap-1 rounded-xl bg-slate-900 px-2.5 sm:px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white shadow-2xs transition hover:bg-slate-800"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>發文</span>
+                  <Plus className="h-4 w-4" />
                 </button>
               )}
               {authProtected && (
@@ -720,14 +705,12 @@ export function App() {
                   sources={sources}
                   geminiModel={status.geminiModel}
                   initialWritingRules={status.geminiWritingRules}
-                  geminiFileSearch={status.geminiFileSearch}
                   approvalSettings={status.approvalSettings}
                   todayApprovalGeneratedCount={status.todayApprovalGeneratedCount}
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
                   onStyleSettingsSaved={handleFeedStyleSaved}
-                  onGeminiFileSearchSynced={handleGeminiFileSearchSynced}
                   onApprovalSettingsSaved={handleApprovalSettingsSaved}
                   onDataMutated={handleDataMutated}
                   notify={notify}

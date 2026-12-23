@@ -2272,7 +2272,8 @@ export async function crawlSingleSource(
            WHERE (is_deleted = 1 OR status = 'published')
              AND is_event = 1
              AND COALESCE(NULLIF(event_end_date, ''), NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10)) >= ?
-           LIMIT 250`
+           ORDER BY COALESCE(deleted_at, fetched_at) DESC
+           LIMIT 500`
         )
         .bind(todayDateStr)
         .all<EventDedupeLike>();
@@ -2620,14 +2621,28 @@ export async function pruneExpiredFeedItems(
            AND fetched_at < ?`
       )
       .bind(activeCutoffIso),
-    // Permanently delete archived (soft-deleted / published) restorable items older than 1 day (keep today only)
+    // Permanently delete archived (soft-deleted / published) items:
+    // - Regular feed items (is_event = 0): purge after 1 day (keep today only)
+    // - Events (is_event = 1): keep tombstone until event end date passes (< todayStr) so scheduled
+    //   event crawls never re-insert a previously deleted or published upcoming/multi-day event
     db
       .prepare(
         `DELETE FROM feed_items
          WHERE (is_deleted = 1 OR status = 'published')
-           AND COALESCE(deleted_at, fetched_at) < ?`
+           AND (
+             (is_event = 0 AND COALESCE(deleted_at, fetched_at) < ?)
+             OR (
+               is_event = 1
+               AND (
+                 (COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+                  AND COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?)
+                 OR (COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NULL
+                  AND COALESCE(deleted_at, fetched_at) < ?)
+               )
+             )
+           )`
       )
-      .bind(activeCutoffIso),
+      .bind(activeCutoffIso, todayStr, activeCutoffIso),
   ]);
 
   return {

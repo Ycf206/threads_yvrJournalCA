@@ -483,9 +483,20 @@ function buildFeedQueryPlan(
       .prepare(
         `DELETE FROM feed_items
          WHERE (is_deleted = 1 OR status = 'published')
-           AND COALESCE(deleted_at, fetched_at) < ?`
+           AND (
+             (is_event = 0 AND COALESCE(deleted_at, fetched_at) < ?)
+             OR (
+               is_event = 1
+               AND (
+                 (COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
+                  AND COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?)
+                 OR (COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NULL
+                  AND COALESCE(deleted_at, fetched_at) < ?)
+               )
+             )
+           )`
       )
-      .bind(cutoffIso),
+      .bind(cutoffIso, todayStr, cutoffIso),
   ];
 
   const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
@@ -2043,7 +2054,8 @@ app.get("/api/events", async (c) => {
          AND ${effStartExpr} <= ?
          AND ${effEndExpr} >= ?
          AND ${effEndExpr} >= ?
-       LIMIT 250`
+       ORDER BY COALESCE(f.deleted_at, f.fetched_at) DESC
+       LIMIT 500`
     ).bind(...EVENT_SOURCE_IDS, monthEnd, monthStart, todayDate),
   ]);
 
@@ -2072,15 +2084,13 @@ app.get("/api/events", async (c) => {
     ((syncMetaBatch.results[0] as { last_synced_at?: string | null } | undefined)
       ?.last_synced_at ?? null);
 
-  // Opportunistically clean up ended events in the background so expired rows never linger in D1
+  // Opportunistically clean up ended events (both active and tombstones) once their end date has passed
   scheduleBackgroundPurge(
     c,
     [
       c.env.DB.prepare(
         `DELETE FROM feed_items
-         WHERE is_deleted = 0
-           AND status != 'published'
-           AND is_event = 1
+         WHERE is_event = 1
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) IS NOT NULL
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?`
       ).bind(todayDate),

@@ -53,6 +53,7 @@ import {
   parseTranslinkBannerJson,
   parseVancityEventsJson,
   parseVancityEventsSitemapXml,
+  pruneExpiredFeedItems,
   resolveUrl,
 } from "../services/crawler";
 import { app } from "../index";
@@ -2555,6 +2556,34 @@ describe("Thread chain & first-reply link helpers", () => {
     expect(htmlWithImg).toContain("最舊發佈（由舊到新）");
     expect(htmlWithImg).toContain("https://example.com/photo.jpg");
     expect(htmlWithImg).not.toContain("https://www.threads.com/@yvr_journal.ca/post/ABC123");
+  });
+
+  it("preserves deleted/published event tombstones until event end date passes while purging regular archived feed items after 1 day", async () => {
+    const captured: Array<{ sql: string; binds: unknown[] }> = [];
+    const fakeDb = {
+      prepare(sql: string) {
+        return {
+          bind(...binds: unknown[]) {
+            return { sql, binds };
+          },
+        };
+      },
+      async batch(stmts: Array<{ sql: string; binds: unknown[] }>) {
+        captured.push(...stmts);
+        return stmts.map(() => ({ meta: { changes: 0 } }));
+      },
+    } as unknown as D1Database;
+
+    const now = new Date("2026-12-23T12:00:00.000Z");
+    await pruneExpiredFeedItems(fakeDb, 1, now);
+
+    const tombStmt = captured.find((s) => s.sql.includes("is_deleted = 1 OR status = 'published'"));
+    expect(tombStmt).toBeDefined();
+    expect(tombStmt!.sql).toContain("is_event = 0 AND COALESCE(deleted_at, fetched_at) < ?");
+    expect(tombStmt!.sql).toContain("is_event = 1");
+    expect(tombStmt!.sql).toContain("COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?");
+    const expectedCutoff = getVancouverRetentionCutoffIso(1, now);
+    expect(tombStmt!.binds).toEqual([expectedCutoff, "2026-12-23", expectedCutoff]);
   });
 });
 

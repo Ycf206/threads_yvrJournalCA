@@ -975,29 +975,6 @@ export const ApprovalTab = memo(function ApprovalTab({
                       </button>
                     )}
                     <span
-                      title={
-                        item.past_posts_used > 0
-                          ? "生成時已連接 Gemini File Search 過往帖文語料庫"
-                          : "此草稿生成時未連上 Gemini File Search 語料庫"
-                      }
-                      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        item.past_posts_used > 0
-                          ? "bg-emerald-50 text-emerald-700"
-                          : "bg-amber-50 text-amber-700"
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          item.past_posts_used > 0 ? "bg-emerald-500" : "bg-amber-500"
-                        }`}
-                      />
-                      {item.past_posts_used > 1
-                        ? `語料庫·${item.past_posts_used}段`
-                        : item.past_posts_used === 1
-                          ? "語料庫已連"
-                          : "未連語料庫"}
-                    </span>
-                    <span
                       className={`font-mono text-[10px] ${
                         isOverLimit
                           ? "font-bold text-rose-600"
