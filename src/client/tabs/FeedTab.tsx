@@ -1128,8 +1128,8 @@ export const FeedTab = memo(function FeedTab({
 
       <RestoreArchivedModal
         open={restoreOpen}
-        title="還原資訊項目（近 7 天已發佈／已刪除）"
-        emptyText="近 7 天內沒有已發佈或已刪除的資訊項目"
+        title="還原今日資訊（已發佈／已刪除）"
+        emptyText="今日沒有已發佈或已刪除的資訊項目"
         loading={loadingArchived}
         search={archivedSearch}
         onSearchChange={setArchivedSearch}

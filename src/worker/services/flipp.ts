@@ -299,7 +299,7 @@ export const FLIPP_UPCOMING_SEEDED_KEY = "flipp_upcoming_seeded_v1";
  * - Always imports both today's newly updated flyers (`valid_from = today`) AND upcoming flyers
  *   (`valid_from > today`), skipping unchanged ongoing flyers after initial seed.
  * - Never overwrites or resurrects already stored, published, or deleted flyers.
- * - Prunes expired flyers (`valid_to < today`, retaining deleted/published tombstones for 14 days).
+ * - Prunes expired flyers (`valid_to < today`) and permanently deletes archived (deleted/published) flyers older than 1 day.
  */
 export async function syncFlippFlyers(
   db: D1Database,
@@ -308,7 +308,7 @@ export async function syncFlippFlyers(
   const now = options?.now ?? new Date();
   const nowIso = now.toISOString();
   const todayDate = getVancouverDateString(now);
-  const tombstoneCutoffIso = getVancouverRetentionCutoffIso(14, now);
+  const archivedCutoffIso = getVancouverRetentionCutoffIso(1, now);
 
   const seedFlagRow = await db
     .prepare(`SELECT value FROM system_settings WHERE key = ?`)
@@ -383,7 +383,7 @@ export async function syncFlippFlyers(
     }
   }
 
-  // Prune expired active flyers immediately; prune expired deleted/published tombstones after 14 days
+  // Prune expired active flyers immediately; permanently delete archived (deleted/published) flyers older than 1 day
   const pruneRes = await db.batch([
     db
       .prepare(
@@ -397,10 +397,9 @@ export async function syncFlippFlyers(
       .prepare(
         `DELETE FROM flipp_flyers
          WHERE (is_deleted = 1 OR status = 'published')
-           AND valid_to < ?
            AND COALESCE(deleted_at, updated_at, fetched_at) < ?`
       )
-      .bind(todayDate, tombstoneCutoffIso),
+      .bind(archivedCutoffIso),
   ]);
   const prunedExpired = Number(pruneRes[0]?.meta?.changes ?? 0);
 

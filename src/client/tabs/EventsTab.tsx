@@ -1958,8 +1958,8 @@ export const EventsTab = memo(function EventsTab({
 
       <RestoreArchivedModal
         open={restoreOpen}
-        title="還原活動項目（已發佈／已刪除）"
-        emptyText="目前沒有可還原的已發佈或已刪除活動"
+        title="還原今日活動（已發佈／已刪除）"
+        emptyText="今日沒有可還原的已發佈或已刪除活動"
         loading={loadingArchived}
         search={archivedSearch}
         onSearchChange={setArchivedSearch}

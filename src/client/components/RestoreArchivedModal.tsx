@@ -85,12 +85,9 @@ export function RestoreArchivedModal({
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-700">
               <History className="h-4 w-4" />
             </div>
-            <div className="min-w-0">
-              <h2 className="truncate text-sm sm:text-base font-bold text-slate-900">{title}</h2>
-              <p className="text-[11px] text-slate-500">
-                還原已發佈或已刪除的項目回到清單，或直接重新生成帖文
-              </p>
-            </div>
+            <h2 className="min-w-0 truncate text-sm sm:text-base font-bold text-slate-900">
+              {title}
+            </h2>
           </div>
           <button
             type="button"
@@ -142,7 +139,7 @@ export function RestoreArchivedModal({
               return (
                 <div
                   key={item.id}
-                  className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 hover:bg-slate-50/70"
+                  className="flex items-start justify-between gap-2.5 px-4 py-3 sm:items-center sm:px-5 hover:bg-slate-50/70"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -188,32 +185,34 @@ export function RestoreArchivedModal({
                     )}
                   </div>
 
-                  <div className="flex shrink-0 items-center justify-end gap-1.5 pt-0.5 sm:pt-0">
+                  <div className="flex shrink-0 items-center gap-1.5 pt-0.5 sm:pt-0">
                     <button
                       type="button"
                       disabled={Boolean(busyId)}
                       onClick={() => void runAction(item.id, "restore")}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                      title="還原至清單"
+                      aria-label="還原至清單"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                     >
                       {isBusy && busyMode === "restore" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <RotateCcw className="h-3.5 w-3.5" />
+                        <RotateCcw className="h-4 w-4" />
                       )}
-                      還原
                     </button>
                     <button
                       type="button"
                       disabled={Boolean(busyId)}
                       onClick={() => void runAction(item.id, "regenerate")}
-                      className="inline-flex items-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                      title="還原並重新生成帖文"
+                      aria-label="還原並重新生成帖文"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
                     >
                       {isBusy && busyMode === "regenerate" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
+                        <Sparkles className="h-4 w-4" />
                       )}
-                      還原並重寫
                     </button>
                   </div>
                 </div>

@@ -964,8 +964,8 @@ export const FlyerTab = memo(function FlyerTab({
 
       <RestoreArchivedModal
         open={restoreOpen}
-        title="還原 Flipp 傳單（已發佈／已刪除）"
-        emptyText="目前沒有可還原的已發佈或已刪除傳單"
+        title="還原今日 Flipp 傳單（已發佈／已刪除）"
+        emptyText="今日沒有可還原的已發佈或已刪除傳單"
         loading={loadingArchived}
         search={archivedSearch}
         onSearchChange={setArchivedSearch}

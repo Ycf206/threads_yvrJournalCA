@@ -2570,7 +2570,7 @@ export async function crawlSingleSource(
  * - Regular non-event items older than `feed_retention_days` (preserving future-dated items)
  * - Events whose end date has passed before today (翌日自動刪除，當日活動仍顯示於月曆), while retaining
  *   unpublished & undeleted today/ongoing/future events across days
- * - Old soft-deleted tombstones after a short dedupe buffer
+ * - Archived (soft-deleted / published) items older than 1 day (today-only retention)
  */
 export async function pruneExpiredFeedItems(
   db: D1Database,
@@ -2580,8 +2580,6 @@ export async function pruneExpiredFeedItems(
   const safeDays = Math.max(1, Math.min(1, Math.floor(retentionDays || 1)));
   const todayStr = getVancouverDateString(now);
   const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays, now);
-  const tombstoneBufferDays = 14;
-  const tombstoneCutoffIso = getVancouverRetentionCutoffIso(tombstoneBufferDays, now);
 
   const [regularRes, endedEventsRes, datelessEventsRes, tombRes] = await db.batch([
     db
@@ -2622,22 +2620,14 @@ export async function pruneExpiredFeedItems(
            AND fetched_at < ?`
       )
       .bind(activeCutoffIso),
-    // Retain regular deleted/published tombstones for 14 days, and NEVER prune deleted/published event tombstones
-    // until AFTER the event's end date has passed (prevents deleted or published items from resurrecting!)
+    // Permanently delete archived (soft-deleted / published) restorable items older than 1 day (keep today only)
     db
       .prepare(
         `DELETE FROM feed_items
          WHERE (is_deleted = 1 OR status = 'published')
-           AND (
-             (is_event = 0 AND COALESCE(deleted_at, fetched_at) < ?)
-             OR (
-               is_event = 1
-               AND COALESCE(NULLIF(event_end_date, ''), event_start_date, substr(COALESCE(deleted_at, fetched_at), 1, 10)) < ?
-               AND COALESCE(deleted_at, fetched_at) < ?
-             )
-           )`
+           AND COALESCE(deleted_at, fetched_at) < ?`
       )
-      .bind(tombstoneCutoffIso, todayStr, tombstoneCutoffIso),
+      .bind(activeCutoffIso),
   ]);
 
   return {

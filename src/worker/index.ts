@@ -471,6 +471,13 @@ function buildFeedQueryPlan(
            AND COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?`
       )
       .bind(todayStr),
+    db
+      .prepare(
+        `DELETE FROM feed_items
+         WHERE (is_deleted = 1 OR status = 'published')
+           AND COALESCE(deleted_at, fetched_at) < ?`
+      )
+      .bind(cutoffIso),
   ];
 
   const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
@@ -1224,16 +1231,20 @@ async function restoreFeedItemWithSiblings(
   return { item: restored, restoredIds, isEvent: isEventItem };
 }
 
-// List recently published or soft-deleted feed/event items so the user can restore & regenerate them
+// List today's published or soft-deleted feed/event items (1-day retention) so the user can restore & regenerate them
 app.get("/api/feed/archived", async (c) => {
   const scope = c.req.query("scope")?.trim() === "events" ? "events" : "feed";
   const search = c.req.query("search")?.trim() || "";
   const limit = Math.min(60, Math.max(5, Number(c.req.query("limit") ?? 30) || 30));
   const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
   const todayDate = getVancouverDateString();
+  const cutoffIso = getVancouverRetentionCutoffIso(1);
 
-  const where: string[] = ["(f.is_deleted = 1 OR f.status = 'published')"];
-  const params: unknown[] = [];
+  const where: string[] = [
+    "(f.is_deleted = 1 OR f.status = 'published')",
+    "COALESCE(f.deleted_at, f.fetched_at) >= ?",
+  ];
+  const params: unknown[] = [cutoffIso];
 
   if (scope === "events") {
     where.push(`(f.is_event = 1 OR f.source_id IN (${eventSourcePlaceholders}))`);
@@ -1245,9 +1256,6 @@ app.get("/api/feed/archived", async (c) => {
     where.push("f.is_event = 0");
     where.push(`f.source_id NOT IN (${eventSourcePlaceholders})`);
     params.push(...EVENT_SOURCE_IDS);
-    const cutoffIso = getVancouverRetentionCutoffIso(7);
-    where.push("COALESCE(f.deleted_at, f.published_at, f.fetched_at) >= ?");
-    params.push(cutoffIso);
   }
 
   if (search) {
@@ -3507,12 +3515,14 @@ app.get("/api/flyers/archived", async (c) => {
   const search = c.req.query("search")?.trim() || "";
   const limit = Math.min(60, Math.max(5, Number(c.req.query("limit") ?? 30) || 30));
   const todayDate = getVancouverDateString();
+  const cutoffIso = getVancouverRetentionCutoffIso(1);
 
   const where: string[] = [
     "(is_deleted = 1 OR status = 'published')",
     "valid_to >= ?",
+    "COALESCE(deleted_at, updated_at, fetched_at) >= ?",
   ];
-  const params: unknown[] = [todayDate];
+  const params: unknown[] = [todayDate, cutoffIso];
 
   if (search) {
     where.push("(merchant LIKE ? OR name LIKE ?)");
@@ -4481,7 +4491,7 @@ app.delete("/api/logs", async (c) => {
 async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   const settings = await getAllSettings(env.DB, env);
 
-  // 1. Prune past-day regular items, ended events, and stale tombstones (fixed today-only)
+  // 1. Prune past-day regular items, ended events, and archived restorable items older than 1 day
   try {
     const prunedFeed = await pruneExpiredFeedItems(env.DB, 1);
     if (prunedFeed.deletedItems > 0 || prunedFeed.deletedTombstones > 0) {
@@ -4489,13 +4499,50 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
         env.DB,
         "info",
         "crawler",
-        `排程清理過去資訊 ${prunedFeed.deletedItems} 則與過期去重記錄 ${prunedFeed.deletedTombstones} 筆（僅保留當日）`
+        `排程清理過去資訊 ${prunedFeed.deletedItems} 則與過期可還原項目 ${prunedFeed.deletedTombstones} 筆（僅保留當日）`
       );
     }
   } catch (err) {
     console.error(
       JSON.stringify({
         message: "daily feed pruning failed",
+        error: err instanceof Error ? err.message : String(err),
+      })
+    );
+  }
+
+  // 1.2 Unconditionally permanently delete archived Flipp flyers & Amazon deals older than 1 day
+  // (runs even if external Flipp/Amazon sync fails)
+  try {
+    const now = new Date();
+    const todayDate = getVancouverDateString(now);
+    const archivedCutoffIso = getVancouverRetentionCutoffIso(1, now);
+    const [flyerArchivedRes, amazonArchivedRes] = await env.DB.batch([
+      env.DB.prepare(
+        `DELETE FROM flipp_flyers
+         WHERE (is_deleted = 1 OR status = 'published')
+           AND COALESCE(deleted_at, updated_at, fetched_at) < ?`
+      ).bind(archivedCutoffIso),
+      env.DB.prepare(
+        `DELETE FROM amazon_deals
+         WHERE (is_deleted = 1 OR status = 'published')
+           AND (fetched_date < ? OR COALESCE(deleted_at, fetched_at) < ?)`
+      ).bind(todayDate, archivedCutoffIso),
+    ]);
+    const purgedFlyers = Number(flyerArchivedRes?.meta?.changes ?? 0);
+    const purgedDeals = Number(amazonArchivedRes?.meta?.changes ?? 0);
+    if (purgedFlyers > 0 || purgedDeals > 0) {
+      await writeLog(
+        env.DB,
+        "info",
+        "system",
+        `每日排程永久刪除超過 1 天的可還原項目：Flipp 傳單 ${purgedFlyers} 筆、Amazon 優惠 ${purgedDeals} 筆`
+      );
+    }
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        message: "daily archived items purge failed",
         error: err instanceof Error ? err.message : String(err),
       })
     );
