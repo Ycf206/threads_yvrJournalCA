@@ -1,38 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  CornerDownRight,
   Eraser,
   ExternalLink,
   Flame,
-  Globe,
-  Image as ImageIcon,
   Link2,
   Loader2,
   RotateCcw,
   Send,
   ShoppingBag,
   Sparkles,
-  Trash2,
   TrendingDown,
   X,
 } from "lucide-react";
-import {
-  DEFAULT_TOPIC_TAG,
-  type AmazonDeal,
-  type Channel,
-  type LinkPreviewData,
-} from "../../shared/types";
+import { DEFAULT_TOPIC_TAG, type AmazonDeal, type Channel } from "../../shared/types";
 import { api } from "../api";
+import { buildPreviewContent, extractFirstHttpUrl } from "../utils";
+import { CharCapacityBar } from "./composer/CharCapacityBar";
+import { ComposerMediaManager } from "./composer/ComposerMediaManager";
+import { ThreadsPreviewCard, type PreviewReplyItem } from "./composer/ThreadsPreviewCard";
 import {
-  MAX_THREADS_CAROUSEL_IMAGES,
-  prepareImageForThreads,
-  type ComposerImageItem,
-} from "../imageUpload";
-import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
+  cleanupTempUploadKeys,
+  useComposerMedia,
+  useContentHistory,
+  useIsDesktop,
+} from "./composer/useComposerMedia";
+import { useLinkPreview } from "./composer/useLinkPreview";
 
 interface AmazonEditorModalProps {
   deal: AmazonDeal | null;
@@ -82,54 +74,15 @@ export function AmazonEditorModal({
   const [couponSavings, setCouponSavings] = useState("");
 
   const [content, setContent] = useState("");
-  const [images, setImages] = useState<ComposerImageItem[]>([]);
-  const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
-  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
-
-  const [uploadingCount, setUploadingCount] = useState(0);
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
-  const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
-  const [linkPreviewState, setLinkPreviewState] = useState<{
-    requestedUrl: string;
-    data: LinkPreviewData;
-  } | null>(null);
-  const [loadingLinkPreview, setLoadingLinkPreview] = useState(false);
-  const [linkPreviewImgFailed, setLinkPreviewImgFailed] = useState(false);
-  const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
-
-  const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
-  const imagesRef = useRef<ComposerImageItem[]>([]);
-  const publishedRef = useRef(false);
-  imagesRef.current = images;
-
+  const isDesktop = useIsDesktop();
   const selectedChannel = useMemo(() => findShoppingChannel(channels), [channels]);
+  const history = useContentHistory("", 5);
+  const media = useComposerMedia({ r2UploadsConfigured, notify });
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !publishing && !generating) {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [publishing, generating, onClose]);
-
-  // Clean up any temporary R2 images if user closes without publishing
-  useEffect(() => {
-    return () => {
-      if (publishedRef.current) return;
-      for (const img of imagesRef.current) {
-        if (img.r2Key) {
-          void api.deleteUploadedImage({ key: img.r2Key }).catch(() => undefined);
-        }
-      }
-    };
-  }, []);
-
-  const uploadingImage = uploadingCount > 0;
   const cleanPaidLink = paidLink.trim().replace(/^Paid\s+link\s*:\s*/i, "").trim();
   const effectiveLinkInFirstReply = Boolean(cleanPaidLink && linkInFirstReply);
   const appendPaidLinkToBody = Boolean(cleanPaidLink && !linkInFirstReply);
@@ -145,209 +98,39 @@ export function AmazonEditorModal({
     });
   }, [content, selectedChannel?.name, cleanPaidLink, appendPaidLinkToBody]);
 
-  const previewSegments = useMemo(
-    () => (finalPreviewText ? splitTextWithHttpUrls(finalPreviewText) : []),
-    [finalPreviewText]
-  );
-
+  const deferredPreviewText = useDeferredValue(finalPreviewText);
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
 
-  const effectiveMediaType: "TEXT" | "IMAGE" = images.length > 0 ? "IMAGE" : "TEXT";
+  const effectiveMediaType: "TEXT" | "IMAGE" = media.images.length > 0 ? "IMAGE" : "TEXT";
   const firstUrlInText = useMemo(
-    () => extractFirstHttpUrl(finalPreviewText),
-    [finalPreviewText]
+    () => extractFirstHttpUrl(deferredPreviewText),
+    [deferredPreviewText]
   );
-  const detectedLinkUrl = effectiveMediaType === "TEXT" ? firstUrlInText : null;
-  const isLinkDismissed = Boolean(detectedLinkUrl && dismissedLinkUrls[detectedLinkUrl]);
-  const activeLinkAttachment =
-    effectiveMediaType === "TEXT" && detectedLinkUrl && !isLinkDismissed
-      ? detectedLinkUrl
-      : null;
 
-  const activeLinkPreview =
-    activeLinkAttachment && linkPreviewState?.requestedUrl === activeLinkAttachment
-      ? linkPreviewState.data
-      : null;
+  const linkPreview = useLinkPreview({
+    detectedUrl: firstUrlInText,
+    enabled: effectiveMediaType === "TEXT",
+    fallbackTitle: productTitle.trim() || undefined,
+  });
 
-  useEffect(() => {
-    if (!activeLinkAttachment) {
-      setLoadingLinkPreview(false);
-      return;
-    }
-
-    const cached = previewCacheRef.current.get(activeLinkAttachment);
-    if (cached) {
-      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: cached });
-      setLinkPreviewImgFailed(false);
-      setLinkPreviewFaviconFailed(false);
-      setLoadingLinkPreview(false);
-      return;
-    }
-
-    let cancelled = false;
-    setLoadingLinkPreview(true);
-
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.getLinkPreview(activeLinkAttachment);
-        if (cancelled) return;
-        previewCacheRef.current.set(activeLinkAttachment, res.preview);
-        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: res.preview });
-        setLinkPreviewImgFailed(false);
-        setLinkPreviewFaviconFailed(false);
-      } catch {
-        if (cancelled) return;
-        try {
-          const parsed = new URL(activeLinkAttachment);
-          const domain = parsed.hostname.replace(/^www\./i, "");
-          const fallback: LinkPreviewData = {
-            url: activeLinkAttachment,
-            domain,
-            title: productTitle.trim() || domain,
-            description: null,
-            imageUrl: null,
-            siteName: domain,
-            faviconUrl: `${parsed.origin}/favicon.ico`,
-          };
-          setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: fallback });
-          setLinkPreviewImgFailed(false);
-          setLinkPreviewFaviconFailed(false);
-        } catch {
-          setLinkPreviewState(null);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingLinkPreview(false);
-        }
-      }
-    }, 350);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [activeLinkAttachment, productTitle]);
-
-  function cleanupTempUploadKeys(keys: Array<string | null | undefined>) {
-    for (const key of keys) {
-      if (!key) continue;
-      void api.deleteUploadedImage({ key }).catch(() => undefined);
-    }
-  }
-
-  async function handleImageFilesSelected(fileList: FileList | File[] | null | undefined) {
-    if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
-    if (files.length === 0) {
-      notify("error", "請選擇圖片檔案（JPG、PNG、WebP 等）");
-      return;
-    }
-    if (!r2UploadsConfigured) {
-      notify("error", "尚未偵測到 R2_PUBLIC_BASE_URL，請確認 GitHub Secret 已同步部署");
-      return;
-    }
-
-    const remainingSlots = MAX_THREADS_CAROUSEL_IMAGES - images.length;
-    if (remainingSlots <= 0) {
-      notify("error", `單則 Threads 帖文最多可附帶 ${MAX_THREADS_CAROUSEL_IMAGES} 張圖片`);
-      return;
-    }
-
-    const toUpload = files.slice(0, remainingSlots);
-    if (files.length > remainingSlots) {
-      notify("info", `已達 ${MAX_THREADS_CAROUSEL_IMAGES} 張上限，本次僅上傳前 ${toUpload.length} 張`);
-    }
-
-    setUploadingCount((c) => c + toUpload.length);
-    const added: ComposerImageItem[] = [];
-    let failedCount = 0;
-
-    try {
-      for (const file of toUpload) {
-        try {
-          const { blob, filename } = await prepareImageForThreads(file);
-          const uploaded = await api.uploadImage(blob, filename);
-          added.push({
-            id: crypto.randomUUID(),
-            url: uploaded.url,
-            r2Key: uploaded.key,
-            sizeKb: Math.max(1, Math.round(uploaded.sizeBytes / 1024)),
-          });
-        } catch (err) {
-          failedCount++;
-          notify("error", err instanceof Error ? err.message : "部分圖片上傳失敗");
-        } finally {
-          setUploadingCount((c) => Math.max(0, c - 1));
-        }
-      }
-
-      if (added.length > 0) {
-        setImages((prev) => [...prev, ...added].slice(0, MAX_THREADS_CAROUSEL_IMAGES));
-        setImgDimensions(null);
-        const totalKb = added.reduce((s, a) => s + (a.sizeKb ?? 0), 0);
-        notify(
-          "success",
-          added.length === 1
-            ? `已新增 1 張圖片至 R2（${totalKb} KB）`
-            : `已新增 ${added.length} 張圖片至 R2（共 ${totalKb} KB）${failedCount > 0 ? `，${failedCount} 張失敗` : ""}`
-        );
-      }
-    } finally {
-      // Done
-    }
-  }
-
-  function handleRemoveImage(id: string) {
-    const target = images.find((img) => img.id === id);
-    if (target?.r2Key) {
-      cleanupTempUploadKeys([target.r2Key]);
-    }
-    setImages((prev) => prev.filter((img) => img.id !== id));
-    setFailedImageIds((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    setImgDimensions(null);
-  }
-
-  function handleMoveImage(index: number, delta: -1 | 1) {
-    const targetIdx = index + delta;
-    if (targetIdx < 0 || targetIdx >= images.length) return;
-    setImages((prev) => {
-      const copy = [...prev];
-      const [item] = copy.splice(index, 1);
-      copy.splice(targetIdx, 0, item);
-      return copy;
-    });
-  }
-
-  function handleClearAllImages() {
-    cleanupTempUploadKeys(images.map((img) => img.r2Key));
-    setImages([]);
-    setFailedImageIds({});
-    setImgDimensions(null);
-  }
-
-  function handlePaste(e: React.ClipboardEvent) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const pastedFiles: File[] = [];
-    for (const item of items) {
-      if (item.type.startsWith("image/")) {
-        const pastedFile = item.getAsFile();
-        if (pastedFile) pastedFiles.push(pastedFile);
-      }
-    }
-    if (pastedFiles.length > 0) {
-      e.preventDefault();
-      void handleImageFilesSelected(pastedFiles);
-    }
-  }
+  const previewReplyItems = useMemo<PreviewReplyItem[]>(
+    () =>
+      effectiveLinkInFirstReply
+        ? [
+            {
+              key: "first-reply-paid-link",
+              label: "首則留言連結",
+              text: `Paid link: ${cleanPaidLink}`,
+              isLinkReply: true,
+            },
+          ]
+        : [],
+    [effectiveLinkInFirstReply, cleanPaidLink]
+  );
 
   function handleResetForm() {
-    cleanupTempUploadKeys(images.map((img) => img.r2Key));
+    media.handleClearAllImages();
     setPaidLink("");
     setLinkInFirstReply(false);
     setProductTitle(deal?.title ?? "");
@@ -358,10 +141,8 @@ export function AmazonEditorModal({
     setUseCoupon(false);
     setCouponSavings("");
     setContent("");
-    setImages([]);
-    setFailedImageIds({});
-    setImgDimensions(null);
-    setDismissedLinkUrls({});
+    history.resetHistory("");
+    linkPreview.resetDismissed();
   }
 
   async function handleGenerate() {
@@ -379,7 +160,6 @@ export function AmazonEditorModal({
         productInfo: productInfo.trim(),
         paidLink: cleanPaidLink,
         channelId: selectedChannel?.id ?? null,
-        emojiLevel: "light",
         dealOptions: hasDealOptions
           ? {
               usePromoCode,
@@ -390,6 +170,7 @@ export function AmazonEditorModal({
             }
           : undefined,
       });
+      history.recordVersion(content, res.content);
       setContent(res.content);
       notify("success", `已透過 ${res.model} 生成 Amazon 帖文`);
     } catch (err) {
@@ -399,7 +180,8 @@ export function AmazonEditorModal({
     }
   }
 
-  async function handlePublish() {
+  const handlePublish = useCallback(async () => {
+    if (publishing || media.uploadingImage) return;
     if (!content.trim()) {
       notify("error", "請先生成或輸入帖文內容");
       return;
@@ -411,8 +193,8 @@ export function AmazonEditorModal({
 
     setPublishing(true);
     try {
-      const finalMediaType = images.length > 0 ? "IMAGE" : "TEXT";
-      const finalUrls = finalMediaType === "IMAGE" ? images.map((img) => img.url) : [];
+      const finalMediaType = media.images.length > 0 ? "IMAGE" : "TEXT";
+      const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
 
       const res = await api.publishDirectPost({
         content,
@@ -422,7 +204,7 @@ export function AmazonEditorModal({
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
         image_urls: finalUrls,
-        link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
+        link_attachment: finalMediaType === "TEXT" ? linkPreview.activeLinkAttachment : null,
         topic_tag: DEFAULT_TOPIC_TAG,
         source_url: cleanPaidLink || null,
         include_source_url: appendPaidLinkToBody,
@@ -430,12 +212,12 @@ export function AmazonEditorModal({
         source_url_prefix: cleanPaidLink ? "Paid link: " : null,
       });
 
+      media.markCommitted();
       if (finalMediaType !== "IMAGE") {
-        cleanupTempUploadKeys(images.map((img) => img.r2Key));
+        cleanupTempUploadKeys(media.images.map((img) => img.r2Key));
       }
+      media.setImages([]);
 
-      publishedRef.current = true;
-      imagesRef.current = [];
       const replyErrors = res.replyErrors ?? [];
       if (replyErrors.length > 0) {
         notify("error", `主帖已發佈，但首則留言連結發佈失敗：${replyErrors[0]}`);
@@ -457,12 +239,47 @@ export function AmazonEditorModal({
     } finally {
       setPublishing(false);
     }
-  }
+  }, [
+    publishing,
+    media,
+    content,
+    isOverLimit,
+    charCount,
+    selectedChannel?.id,
+    deal,
+    linkPreview.activeLinkAttachment,
+    cleanPaidLink,
+    appendPaidLinkToBody,
+    effectiveLinkInFirstReply,
+    notify,
+    onPublished,
+    onClose,
+  ]);
+
+  // Keyboard shortcuts: Esc to close, Cmd/Ctrl+Enter to publish
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !publishing && !generating) {
+        onClose();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !generating) {
+        e.preventDefault();
+        void handlePublish();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [publishing, generating, onClose, handlePublish]);
+
+  const shouldRenderPreview = isDesktop || mobilePane === "preview";
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4"
-      onPaste={handlePaste}
+      onPaste={(e) => {
+        media.handlePasteImages(e);
+      }}
     >
       <div className="flex max-h-[95dvh] sm:max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
         {/* Modal Header */}
@@ -532,7 +349,7 @@ export function AmazonEditorModal({
                 mobilePane === "preview" ? "hidden lg:block" : ""
               }`}
             >
-              {/* Quick Deal Reference Strip (when launched from a CamelCamelCamel item) */}
+              {/* Quick Deal Reference Strip */}
               {deal && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -558,9 +375,7 @@ export function AmazonEditorModal({
                       </span>
                     )}
                     {deal.asin && (
-                      <span className="font-mono text-[10px] text-slate-500">
-                        {deal.asin}
-                      </span>
+                      <span className="font-mono text-[10px] text-slate-500">{deal.asin}</span>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -590,7 +405,7 @@ export function AmazonEditorModal({
                 </div>
               )}
 
-              {/* Paid Link (Top priority for fast Amazon Associate pasting) */}
+              {/* Paid Link */}
               <div>
                 <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                   <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
@@ -811,22 +626,24 @@ export function AmazonEditorModal({
                 </div>
               </div>
 
-              {/* Post Content + Direct Gemini Generate Icon Button */}
-              <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
-                  <label className="text-xs font-medium text-slate-600">帖文正文</label>
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`text-xs font-mono ${
-                        isOverLimit
-                          ? "font-semibold text-rose-600"
-                          : charCount > 450
-                            ? "text-amber-600"
-                            : "text-slate-400"
-                      }`}
-                    >
-                      {charCount} / 500
-                    </span>
+              {/* Post Content + Capacity Bar + Version History + Direct Gemini Generate Button */}
+              <div className="space-y-1.5">
+                <CharCapacityBar
+                  label="帖文正文"
+                  charCount={charCount}
+                  versionCount={history.versionCount}
+                  versionIndex={history.versionIndex}
+                  canStepPrev={history.canStepPrev}
+                  canStepNext={history.canStepNext}
+                  onStepPrev={() => {
+                    const prev = history.stepPrev();
+                    if (prev !== null) setContent(prev);
+                  }}
+                  onStepNext={() => {
+                    const next = history.stepNext();
+                    if (next !== null) setContent(next);
+                  }}
+                  rightSlot={
                     <button
                       type="button"
                       disabled={generating || (!productTitle.trim() && !productInfo.trim())}
@@ -841,8 +658,8 @@ export function AmazonEditorModal({
                         <Sparkles className="h-3.5 w-3.5" />
                       )}
                     </button>
-                  </div>
-                </div>
+                  }
+                />
                 <textarea
                   rows={6}
                   value={content}
@@ -857,423 +674,84 @@ export function AmazonEditorModal({
               </div>
 
               {/* Compact attached-image strip (only shown if user pasted screenshots) */}
-              {images.length > 0 && (
-                <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-700">
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                      <span>
-                        已附帶 {images.length} 張圖片
-                        {images.length >= 2 ? "（多圖輪播）" : ""}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleClearAllImages}
-                      title="清除全部圖片"
-                      aria-label="清除全部圖片"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div className="flex gap-2 overflow-x-auto pb-0.5">
-                    {images.map((img, idx) => (
-                      <div
-                        key={img.id}
-                        className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
-                      >
-                        <img
-                          src={img.url}
-                          alt={`圖片 ${idx + 1}`}
-                          className="h-full w-full object-cover"
-                        />
-                        <span className="absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                          {idx + 1}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveImage(img.id)}
-                          title="移除此圖片"
-                          aria-label={`移除第 ${idx + 1} 張圖片`}
-                          className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                        {images.length > 1 && (
-                          <div className="absolute inset-x-1 bottom-1 flex items-center justify-between">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => handleMoveImage(idx, -1)}
-                              title="向左移動"
-                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
-                            >
-                              <ChevronLeft className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={idx === images.length - 1}
-                              onClick={() => handleMoveImage(idx, 1)}
-                              title="向右移動"
-                              className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
-                            >
-                              <ChevronRight className="h-3 w-3" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+              <ComposerMediaManager
+                variant="compactStrip"
+                images={media.images}
+                uploadingImage={media.uploadingImage}
+                uploadingCount={media.uploadingCount}
+                r2UploadsConfigured={r2UploadsConfigured}
+                onSelectFiles={media.handleImageFilesSelected}
+                onRemoveImage={media.handleRemoveImage}
+                onMoveImage={media.handleMoveImage}
+                onClearAllImages={media.handleClearAllImages}
+              />
             </div>
 
-            {/* Right Column: Live Threads Preview */}
-            <div
-              className={`min-w-0 lg:col-span-5 ${
-                mobilePane === "edit" ? "hidden lg:block" : ""
-              }`}
-            >
-              <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 sm:p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
-                  <span>Threads 即時預覽</span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {effectiveLinkInFirstReply && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                        <CornerDownRight className="h-3 w-3" /> 首則留言附連結
-                      </span>
-                    )}
-                    {activeLinkAttachment && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
-                        <Link2 className="h-3 w-3" /> 附連結卡片
-                      </span>
-                    )}
-                    {effectiveMediaType === "IMAGE" && images.length >= 2 && !firstUrlInText && (
-                      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                        <ImageIcon className="h-3 w-3" /> 多圖輪播 ({images.length})
-                      </span>
-                    )}
-                    {effectiveMediaType === "IMAGE" && firstUrlInText && (
-                      <button
-                        type="button"
-                        onClick={handleClearAllImages}
-                        title="移除圖片並改用連結卡片"
-                        aria-label="移除圖片並改用連結卡片"
-                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
-                      >
-                        <Link2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
-                  <div className="flex items-stretch gap-2.5 sm:gap-3">
-                    <div className="flex shrink-0 flex-col items-center">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
-                        YVR
-                      </div>
-                      {effectiveLinkInFirstReply && (
-                        <div className="mt-1.5 w-0.5 flex-1 rounded-full bg-slate-200" />
-                      )}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="shrink-0 text-xs font-semibold text-slate-900">
-                          {username ? `@${username}` : "@yvr_journal.ca"}
-                        </span>
-                        <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-                          {DEFAULT_TOPIC_TAG}
-                        </span>
-                        <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-slate-400">
-                          剛剛
-                        </span>
-                      </div>
-
-                      <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
-                        {finalPreviewText ? (
-                          previewSegments.map((seg, idx) =>
-                            seg.isUrl ? (
-                              <span key={idx} className="break-all text-sky-600">
-                                {seg.text}
-                              </span>
-                            ) : (
-                              <span key={idx}>{seg.text}</span>
-                            )
-                          )
-                        ) : (
-                          <span className="text-slate-400">
-                            輸入產品內容與付款連結後，帖文預覽將即時顯示於此...
-                          </span>
-                        )}
-                      </p>
-
-                      {effectiveMediaType === "TEXT" && activeLinkAttachment && (
-                        <div className="mt-3">
-                          {loadingLinkPreview || !activeLinkPreview ? (
-                            <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  detectedLinkUrl &&
-                                  setDismissedLinkUrls((prev) => ({
-                                    ...prev,
-                                    [detectedLinkUrl]: true,
-                                  }))
-                                }
-                                title="移除連結預覽卡片"
-                                aria-label="移除連結預覽卡片"
-                                className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                              <div className="h-32 w-full animate-pulse bg-slate-100" />
-                              <div className="space-y-1.5 border-t border-slate-100 px-3 py-2.5">
-                                <div className="h-3 w-28 animate-pulse rounded bg-slate-200" />
-                                <div className="h-3.5 w-4/5 animate-pulse rounded bg-slate-200" />
-                              </div>
-                            </div>
-                          ) : (
-                            (() => {
-                              const fallbackDomain = (() => {
-                                try {
-                                  return new URL(activeLinkAttachment).hostname.replace(/^www\./i, "");
-                                } catch {
-                                  return activeLinkAttachment;
-                                }
-                              })();
-                              const cardDomain = activeLinkPreview.domain || fallbackDomain;
-                              const cardTitle = activeLinkPreview.title || fallbackDomain;
-                              const cardImage =
-                                !linkPreviewImgFailed && activeLinkPreview.imageUrl
-                                  ? activeLinkPreview.imageUrl
-                                  : null;
-                              const cardFavicon =
-                                !linkPreviewFaviconFailed && activeLinkPreview.faviconUrl
-                                  ? activeLinkPreview.faviconUrl
-                                  : null;
-
-                              return (
-                                <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-                                  {cardImage && (
-                                    <div className="relative bg-slate-100">
-                                      <img
-                                        key={cardImage}
-                                        src={cardImage}
-                                        alt={cardTitle}
-                                        className="max-h-48 w-full object-cover"
-                                        onError={() => setLinkPreviewImgFailed(true)}
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          detectedLinkUrl &&
-                                          setDismissedLinkUrls((prev) => ({
-                                            ...prev,
-                                            [detectedLinkUrl]: true,
-                                          }))
-                                        }
-                                        title="移除連結預覽卡片"
-                                        aria-label="移除連結預覽卡片"
-                                        className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
-                                      >
-                                        <X className="h-3.5 w-3.5" />
-                                      </button>
-                                    </div>
-                                  )}
-                                  <div
-                                    className={`px-3 py-2.5 ${cardImage ? "border-t border-slate-100" : ""}`}
-                                  >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
-                                        {cardFavicon ? (
-                                          <img
-                                            src={cardFavicon}
-                                            alt=""
-                                            className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
-                                            onError={() => setLinkPreviewFaviconFailed(true)}
-                                          />
-                                        ) : (
-                                          <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                                        )}
-                                        <span className="truncate">{cardDomain}</span>
-                                      </div>
-                                      {!cardImage && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            detectedLinkUrl &&
-                                            setDismissedLinkUrls((prev) => ({
-                                              ...prev,
-                                              [detectedLinkUrl]: true,
-                                            }))
-                                          }
-                                          title="移除連結預覽卡片"
-                                          aria-label="移除連結預覽卡片"
-                                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800"
-                                        >
-                                          <X className="h-3.5 w-3.5" />
-                                        </button>
-                                      )}
-                                    </div>
-                                    <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-slate-900">
-                                      {cardTitle}
-                                    </p>
-                                  </div>
-                                </div>
-                              );
-                            })()
-                          )}
-                        </div>
-                      )}
-
-                      {effectiveMediaType === "TEXT" && isLinkDismissed && (
-                        <div className="mt-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              detectedLinkUrl &&
-                              setDismissedLinkUrls((prev) => {
-                                const next = { ...prev };
-                                delete next[detectedLinkUrl];
-                                return next;
-                              })
-                            }
-                            title="恢復連結預覽卡片"
-                            aria-label="恢復連結預覽卡片"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
-                          >
-                            <Link2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      )}
-
-                      {effectiveMediaType === "IMAGE" && images.length === 1 && (
-                        <div className="mt-3 space-y-1">
-                          {failedImageIds[images[0].id] ? (
-                            <div className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs text-amber-800">
-                              <AlertTriangle className="h-4 w-4 shrink-0" />
-                              <span>無法載入此圖片預覽，請確認公開網址正確或重新上傳圖片</span>
-                            </div>
-                          ) : (
-                            <div className="flex items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                              <img
-                                key={images[0].id}
-                                src={images[0].url}
-                                alt="預覽圖片"
-                                className="max-h-56 w-auto max-w-full object-contain"
-                                onLoad={(e) => {
-                                  const img = e.currentTarget;
-                                  setImgDimensions({
-                                    w: img.naturalWidth,
-                                    h: img.naturalHeight,
-                                  });
-                                }}
-                                onError={() => {
-                                  setFailedImageIds((p) => ({ ...p, [images[0].id]: true }));
-                                  setImgDimensions(null);
-                                }}
-                              />
-                            </div>
-                          )}
-                          {imgDimensions && !failedImageIds[images[0].id] && (
-                            <div className="flex items-center justify-between text-[10px] text-slate-500">
-                              <span className="font-mono">
-                                原圖尺寸：{imgDimensions.w} × {imgDimensions.h} px
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {effectiveMediaType === "IMAGE" && images.length >= 2 && (
-                        <div className="mt-3 flex gap-2 overflow-x-auto pb-1 snap-x">
-                          {images.map((img, idx) => (
-                            <div
-                              key={img.id}
-                              className="relative h-40 w-36 sm:h-44 sm:w-40 shrink-0 snap-start overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
-                            >
-                              {failedImageIds[img.id] ? (
-                                <div className="flex h-full items-center justify-center p-2 text-center text-[11px] text-amber-700">
-                                  無法載入圖片 #{idx + 1}
-                                </div>
-                              ) : (
-                                <img
-                                  src={img.url}
-                                  alt={`預覽圖片 ${idx + 1}`}
-                                  className="h-full w-full object-cover"
-                                  onError={() =>
-                                    setFailedImageIds((p) => ({ ...p, [img.id]: true }))
-                                  }
-                                />
-                              )}
-                              <span className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
-                                {idx + 1}/{images.length}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-
-                      <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
-                        <span>♡ 0</span>
-                        <span>💬 {effectiveLinkInFirstReply ? 1 : 0}</span>
-                        <span>🔁 0</span>
-                        <span>↗</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {effectiveLinkInFirstReply && (
-                    <div className="mt-2 flex items-start gap-2.5 sm:gap-3">
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white">
-                        <Link2 className="h-3.5 w-3.5" />
-                      </div>
-                      <div className="min-w-0 flex-1 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-slate-800">
-                            {username ? `@${username}` : "@yvr_journal.ca"}
-                          </span>
-                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                            首則留言連結
-                          </span>
-                        </div>
-                        <p className="mt-1 break-all text-xs leading-relaxed text-slate-700">
-                          Paid link: <span className="text-sky-600">{cleanPaidLink}</span>
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
+            {/* Right Column: Live Threads Preview (skipped on mobile edit pane) */}
+            {shouldRenderPreview && (
+              <div className="min-w-0 lg:col-span-5">
+                <ThreadsPreviewCard
+                  username={username}
+                  topicTag={DEFAULT_TOPIC_TAG}
+                  previewText={deferredPreviewText}
+                  emptyPlaceholder="輸入產品內容與付款連結後，帖文預覽將即時顯示於此..."
+                  effectiveMediaType={effectiveMediaType}
+                  images={media.images}
+                  failedImageIds={media.failedImageIds}
+                  imgDimensions={media.imgDimensions}
+                  onImageLoaded={media.setImgDimensions}
+                  onImageError={(id) => {
+                    media.markImageFailed(id);
+                    media.setImgDimensions(null);
+                  }}
+                  firstUrlInText={firstUrlInText}
+                  activeLinkAttachment={linkPreview.activeLinkAttachment}
+                  activeLinkPreview={linkPreview.activeLinkPreview}
+                  loadingLinkPreview={linkPreview.loadingLinkPreview}
+                  isLinkDismissed={linkPreview.isLinkDismissed}
+                  linkPreviewImgFailed={linkPreview.linkPreviewImgFailed}
+                  linkPreviewFaviconFailed={linkPreview.linkPreviewFaviconFailed}
+                  onLinkPreviewImgError={() => linkPreview.setLinkPreviewImgFailed(true)}
+                  onLinkPreviewFaviconError={() => linkPreview.setLinkPreviewFaviconFailed(true)}
+                  onDismissLinkPreview={linkPreview.dismissLinkPreview}
+                  onRestoreLinkPreview={linkPreview.restoreLinkPreview}
+                  onSwitchToLinkCard={media.handleClearAllImages}
+                  switchToLinkCardTooltip="移除圖片並改用連結卡片"
+                  replyItems={previewReplyItems}
+                />
               </div>
-            </div>
+            )}
           </div>
         </div>
 
         {/* Modal Sticky Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
-          <button
-            type="button"
-            disabled={publishing}
-            onClick={onClose}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={publishing || uploadingImage || isOverLimit || !content.trim()}
-            onClick={() => void handlePublish()}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {publishing ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )}
-            {effectiveLinkInFirstReply ? "發佈＋首則留言連結" : "發佈至 Threads"}
-          </button>
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
+          <span className="hidden sm:inline text-[11px] text-slate-400">
+            Cmd/Ctrl+Enter 快速發佈 · 可直接貼上商品截圖
+          </span>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              disabled={publishing}
+              onClick={onClose}
+              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={publishing || media.uploadingImage || isOverLimit || !content.trim()}
+              onClick={() => void handlePublish()}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {publishing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              {effectiveLinkInFirstReply ? "發佈＋首則留言連結" : "發佈至 Threads"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

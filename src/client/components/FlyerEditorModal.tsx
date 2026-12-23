@@ -1,17 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
   Award,
   Calendar,
-  Check,
   ChevronDown,
-  Copy,
-  CornerDownRight,
   DollarSign,
   Eraser,
-  ExternalLink,
-  Globe,
-  Link2,
   ListChecks,
   Loader2,
   Percent,
@@ -21,20 +15,23 @@ import {
   Shuffle,
   Sparkles,
   Store,
-  Tag,
   Wand2,
   X,
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
-  PRESET_TOPIC_TAGS,
   type Channel,
   type FlippFlyer,
   type FlippFlyerItem,
-  type LinkPreviewData,
 } from "../../shared/types";
 import { api } from "../api";
-import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
+import { buildPreviewContent, extractFirstHttpUrl } from "../utils";
+import { CharCapacityBar } from "./composer/CharCapacityBar";
+import { ComposerLinkBar } from "./composer/ComposerLinkBar";
+import { ThreadsPreviewCard, type PreviewReplyItem } from "./composer/ThreadsPreviewCard";
+import { TopicTagCombobox } from "./composer/TopicTagCombobox";
+import { useContentHistory, useIsDesktop } from "./composer/useComposerMedia";
+import { useLinkPreview } from "./composer/useLinkPreview";
 
 type QuickPickMode = "cover" | "discount" | "lowest_price" | "random";
 type ProductSortKey =
@@ -48,6 +45,8 @@ type ProductSortKey =
 const DEFAULT_QUICK_PICK_COUNT = 5;
 const MIN_QUICK_PICK_COUNT = 1;
 const MAX_QUICK_PICK_COUNT = 20;
+const INITIAL_VISIBLE_ITEMS = 40;
+const VISIBLE_ITEMS_STEP = 40;
 const QUICK_PICK_STORAGE_KEY = "yvr_flyer_quick_pick_count";
 const ITEM_SORT_STORAGE_KEY = "yvr_flyer_items_sort";
 const VALID_ITEM_SORT_KEYS: readonly ProductSortKey[] = [
@@ -139,7 +138,6 @@ function compareCoverPriority(a: FlippFlyerItem, b: FlippFlyerItem): number {
   if (hasPriceA !== hasPriceB) return hasPriceB - hasPriceA;
   const la = a.pageLeft ?? Number.MAX_SAFE_INTEGER;
   const lb = b.pageLeft ?? Number.MAX_SAFE_INTEGER;
-  // Group items on the same page (within 600px horizontal band) by largest hero box area
   const pageDiff = Math.floor(la / 600) - Math.floor(lb / 600);
   if (pageDiff !== 0) return pageDiff;
   const areaDiff = (b.area ?? 0) - (a.area ?? 0);
@@ -155,7 +153,6 @@ function compareDiscountDesc(a: FlippFlyerItem, b: FlippFlyerItem): number {
 }
 
 function getPriceAscBucket(priceNum: number | null | undefined): number {
-  // Prefer items >= $0.25 ahead of sub-25¢ photo print noise while keeping $0.49/$0.88 produce deals first
   if (typeof priceNum === "number" && priceNum >= 0.25) return 0;
   if (typeof priceNum === "number" && priceNum > 0) return 1;
   return 2;
@@ -204,7 +201,6 @@ function pickQuickFlyerItems(
     return copy.slice(0, count);
   }
 
-  // "cover": front-page hero deals matching the "cover" sort order 1-to-1
   return [...pool].sort(compareCoverPriority).slice(0, count);
 }
 
@@ -226,6 +222,8 @@ export function FlyerEditorModal({
   notify,
 }: FlyerEditorModalProps) {
   const shoppingChannel = useMemo(() => resolveShoppingChannel(channels), [channels]);
+  const isDesktop = useIsDesktop();
+  const history = useContentHistory("", 5);
 
   const [merchant, setMerchant] = useState(flyer.merchant);
   const [startDate, setStartDate] = useState(() => toIsoDateInput(flyer.valid_from));
@@ -236,9 +234,11 @@ export function FlyerEditorModal({
   const [items, setItems] = useState<FlippFlyerItem[]>([]);
   const [loadingItems, setLoadingItems] = useState(true);
   const [itemSearch, setItemSearch] = useState("");
+  const deferredSearch = useDeferredValue(itemSearch);
   const [itemSort, setItemSort] = useState<ProductSortKey>(() => readStoredItemSort());
   const [showSelectedOnly, setShowSelectedOnly] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_ITEMS);
   const [quickPickOpen, setQuickPickOpen] = useState(false);
   const [quickPickCountInput, setQuickPickCountInput] = useState<string>(() =>
     readStoredQuickPickCount()
@@ -249,33 +249,20 @@ export function FlyerEditorModal({
   const [includeSourceUrl, setIncludeSourceUrl] = useState(true);
   const [linkInFirstReply, setLinkInFirstReply] = useState(false);
   const [topicTag, setTopicTag] = useState(DEFAULT_TOPIC_TAG);
-  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
 
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
-  const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
-  const [linkPreviewState, setLinkPreviewState] = useState<{
-    requestedUrl: string;
-    data: LinkPreviewData;
-  } | null>(null);
-  const [loadingLinkPreview, setLoadingLinkPreview] = useState(false);
-  const [linkPreviewImgFailed, setLinkPreviewImgFailed] = useState(false);
-  const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
-
-  const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
-  const copyTimerRef = useRef<number | null>(null);
   const quickPickMenuRef = useRef<HTMLDivElement | null>(null);
   const listScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Load full flyer product checklist on mount
   async function loadFlyerItems(refresh = false) {
     setLoadingItems(true);
     try {
       const res = await api.getFlyerItems(flyer.id, { refresh });
       setItems(res.items);
+      setVisibleCount(INITIAL_VISIBLE_ITEMS);
       if (refresh) {
         notify("success", `已重新載入 ${res.items.length} 項產品`);
       }
@@ -288,13 +275,13 @@ export function FlyerEditorModal({
 
   useEffect(() => {
     void loadFlyerItems(false);
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flyer.id]);
+
+  // Reset progressive list window when search/sort/filter changes
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_ITEMS);
+  }, [deferredSearch, itemSort, showSelectedOnly]);
 
   // Close quick-pick popover on outside click
   useEffect(() => {
@@ -311,22 +298,6 @@ export function FlyerEditorModal({
     return () => document.removeEventListener("mousedown", handlePointerDown);
   }, [quickPickOpen]);
 
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (quickPickOpen) {
-          setQuickPickOpen(false);
-          return;
-        }
-        if (!topicMenuOpen && !publishing && !generating) {
-          onClose();
-        }
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [quickPickOpen, topicMenuOpen, publishing, generating, onClose]);
-
   const trimmedSourceUrl = sourceUrl.trim();
   const effectiveLinkInFirstReply = Boolean(
     includeSourceUrl && linkInFirstReply && trimmedSourceUrl
@@ -334,85 +305,48 @@ export function FlyerEditorModal({
   const appendLinkToMainBody = Boolean(
     includeSourceUrl && !linkInFirstReply && trimmedSourceUrl
   );
-  const finalPreviewText = buildPreviewContent({
-    body: content,
-    channelName: shoppingChannel?.name ?? null,
-    includeSourceUrl: appendLinkToMainBody,
-    sourceUrl: trimmedSourceUrl || null,
-  });
 
+  const finalPreviewText = useMemo(
+    () =>
+      buildPreviewContent({
+        body: content,
+        channelName: shoppingChannel?.name ?? null,
+        includeSourceUrl: appendLinkToMainBody,
+        sourceUrl: trimmedSourceUrl || null,
+      }),
+    [content, shoppingChannel?.name, appendLinkToMainBody, trimmedSourceUrl]
+  );
+
+  const deferredPreviewText = useDeferredValue(finalPreviewText);
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
 
-  const detectedLinkUrl = extractFirstHttpUrl(finalPreviewText);
-  const isLinkDismissed = Boolean(detectedLinkUrl && dismissedLinkUrls[detectedLinkUrl]);
-  const activeLinkAttachment =
-    detectedLinkUrl && !isLinkDismissed ? detectedLinkUrl : null;
-  const activeLinkPreview =
-    activeLinkAttachment && linkPreviewState?.requestedUrl === activeLinkAttachment
-      ? linkPreviewState.data
-      : null;
+  const firstUrlInText = useMemo(
+    () => extractFirstHttpUrl(deferredPreviewText),
+    [deferredPreviewText]
+  );
 
-  useEffect(() => {
-    if (!activeLinkAttachment) {
-      setLoadingLinkPreview(false);
-      return;
-    }
+  const linkPreview = useLinkPreview({
+    detectedUrl: firstUrlInText,
+    enabled: true,
+    fallbackTitle: `${merchant.trim() || flyer.merchant} · ${flyer.name}`,
+    fallbackImageUrl: flyer.thumbnail_url,
+  });
 
-    const cached = previewCacheRef.current.get(activeLinkAttachment);
-    if (cached) {
-      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: cached });
-      setLinkPreviewImgFailed(false);
-      setLinkPreviewFaviconFailed(false);
-      setLoadingLinkPreview(false);
-      return;
-    }
-
-    let cancelled = false;
-    setLoadingLinkPreview(true);
-
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.getLinkPreview(activeLinkAttachment);
-        if (cancelled) return;
-        previewCacheRef.current.set(activeLinkAttachment, res.preview);
-        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: res.preview });
-        setLinkPreviewImgFailed(false);
-        setLinkPreviewFaviconFailed(false);
-      } catch {
-        if (cancelled) return;
-        try {
-          const parsed = new URL(activeLinkAttachment);
-          const domain = parsed.hostname.replace(/^www\./i, "");
-          setLinkPreviewState({
-            requestedUrl: activeLinkAttachment,
-            data: {
-              url: activeLinkAttachment,
-              domain,
-              title: `${merchant.trim() || flyer.merchant} · ${flyer.name}`,
-              description: null,
-              imageUrl: flyer.thumbnail_url,
-              siteName: domain,
-              faviconUrl: `${parsed.origin}/favicon.ico`,
+  const previewReplyItems = useMemo<PreviewReplyItem[]>(
+    () =>
+      effectiveLinkInFirstReply
+        ? [
+            {
+              key: "first-reply-flyer-link",
+              label: "首則留言連結",
+              text: `🔗 ${trimmedSourceUrl}`,
+              isLinkReply: true,
             },
-          });
-          setLinkPreviewImgFailed(false);
-          setLinkPreviewFaviconFailed(false);
-        } catch {
-          setLinkPreviewState(null);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingLinkPreview(false);
-        }
-      }
-    }, 350);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [activeLinkAttachment, flyer.merchant, flyer.name, flyer.thumbnail_url, merchant]);
+          ]
+        : [],
+    [effectiveLinkInFirstReply, trimmedSourceUrl]
+  );
 
   const discountItemCount = useMemo(
     () => items.filter((i) => typeof i.discountPct === "number" && i.discountPct > 0).length,
@@ -435,15 +369,9 @@ export function FlyerEditorModal({
   const sortedItems = useMemo(() => {
     const copy = [...items];
     copy.sort((a, b) => {
-      if (itemSort === "cover") {
-        return compareCoverPriority(a, b);
-      }
-      if (itemSort === "discount_desc") {
-        return compareDiscountDesc(a, b);
-      }
-      if (itemSort === "price_asc") {
-        return comparePriceAsc(a, b);
-      }
+      if (itemSort === "cover") return compareCoverPriority(a, b);
+      if (itemSort === "discount_desc") return compareDiscountDesc(a, b);
+      if (itemSort === "price_asc") return comparePriceAsc(a, b);
       if (itemSort === "price_desc") {
         const pa = typeof a.priceNum === "number" && a.priceNum > 0 ? a.priceNum : -1;
         const pb = typeof b.priceNum === "number" && b.priceNum > 0 ? b.priceNum : -1;
@@ -462,7 +390,7 @@ export function FlyerEditorModal({
   }, [items, itemSort, selectedIds]);
 
   const filteredItems = useMemo(() => {
-    const q = itemSearch.trim().toLowerCase();
+    const q = deferredSearch.trim().toLowerCase();
     return sortedItems.filter((item) => {
       if (showSelectedOnly && !selectedIds.has(item.id)) return false;
       if (!q) return true;
@@ -473,12 +401,26 @@ export function FlyerEditorModal({
         (item.saleStory ?? "").toLowerCase().includes(q)
       );
     });
-  }, [sortedItems, itemSearch, showSelectedOnly, selectedIds]);
+  }, [sortedItems, deferredSearch, showSelectedOnly, selectedIds]);
+
+  const visibleItems = useMemo(
+    () => filteredItems.slice(0, visibleCount),
+    [filteredItems, visibleCount]
+  );
+  const remainingHiddenCount = Math.max(0, filteredItems.length - visibleItems.length);
 
   const selectedItemsList = useMemo(
     () => sortedItems.filter((item) => selectedIds.has(item.id)),
     [sortedItems, selectedIds]
   );
+
+  function handleChecklistScroll(e: React.UIEvent<HTMLDivElement>) {
+    if (remainingHiddenCount === 0) return;
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
+      setVisibleCount((c) => Math.min(filteredItems.length, c + VISIBLE_ITEMS_STEP));
+    }
+  }
 
   function toggleItem(id: string) {
     setSelectedIds((prev) => {
@@ -543,32 +485,6 @@ export function FlyerEditorModal({
     setShowSelectedOnly(false);
   }
 
-  async function handleCopySourceUrl() {
-    if (!trimmedSourceUrl) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(trimmedSourceUrl);
-      } else {
-        const textarea = document.createElement("textarea");
-        textarea.value = trimmedSourceUrl;
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        document.body.removeChild(textarea);
-      }
-      setCopiedSourceUrl(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      copyTimerRef.current = window.setTimeout(() => setCopiedSourceUrl(false), 1500);
-      notify("success", "已複製連結");
-    } catch {
-      notify("error", "複製連結失敗，請手動複製");
-    }
-  }
-
   function handleTogglePerPoundNote(checked: boolean) {
     setIncludePerPoundNote(checked);
     setContent((prev) => {
@@ -606,6 +522,7 @@ export function FlyerEditorModal({
         includeSourceUrl: appendLinkToMainBody,
         sourceUrl: trimmedSourceUrl,
       });
+      history.recordVersion(content, res.content);
       setContent(res.content);
       notify(
         "success",
@@ -620,7 +537,8 @@ export function FlyerEditorModal({
     }
   }
 
-  async function handlePublish() {
+  const handlePublish = useCallback(async () => {
+    if (publishing || generating) return;
     if (!content.trim()) {
       notify("error", "請先生成或輸入帖文內容");
       return;
@@ -640,7 +558,7 @@ export function FlyerEditorModal({
         media_type: "TEXT",
         image_url: null,
         image_urls: [],
-        link_attachment: activeLinkAttachment,
+        link_attachment: linkPreview.activeLinkAttachment,
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
         source_url: trimmedSourceUrl || null,
         include_source_url: appendLinkToMainBody,
@@ -664,7 +582,47 @@ export function FlyerEditorModal({
     } finally {
       setPublishing(false);
     }
-  }
+  }, [
+    publishing,
+    generating,
+    content,
+    isOverLimit,
+    charCount,
+    shoppingChannel?.id,
+    flyer.id,
+    linkPreview.activeLinkAttachment,
+    topicTag,
+    trimmedSourceUrl,
+    appendLinkToMainBody,
+    effectiveLinkInFirstReply,
+    notify,
+    onPublished,
+    onClose,
+  ]);
+
+  // Keyboard shortcuts: Esc to close, Cmd/Ctrl+Enter to publish
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (quickPickOpen) {
+          setQuickPickOpen(false);
+          return;
+        }
+        if (!publishing && !generating) {
+          onClose();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !generating) {
+        e.preventDefault();
+        void handlePublish();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [quickPickOpen, publishing, generating, onClose, handlePublish]);
+
+  const shouldRenderPreview = isDesktop || mobilePane === "preview";
 
   return (
     <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-6">
@@ -779,7 +737,7 @@ export function FlyerEditorModal({
               </div>
             </div>
 
-            {/* Product Checklist */}
+            {/* Product Checklist (always expanded; chunked rendering for smooth 100-200+ item scrolling) */}
             <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1026,9 +984,10 @@ export function FlyerEditorModal({
                 </div>
               )}
 
-              {/* Checklist Box */}
+              {/* Chunked Checklist Box */}
               <div
                 ref={listScrollRef}
+                onScroll={handleChecklistScroll}
                 className="max-h-56 overflow-y-auto rounded-xl border border-slate-200/90 bg-white divide-y divide-slate-100"
               >
                 {loadingItems ? (
@@ -1045,60 +1004,75 @@ export function FlyerEditorModal({
                     找不到符合條件的商品
                   </div>
                 ) : (
-                  filteredItems.map((item) => {
-                    const checked = selectedIds.has(item.id);
-                    const hasDiscountOnly =
-                      Boolean(item.discountPct) &&
-                      (item.priceNum === null || item.priceNum === undefined);
-                    return (
-                      <label
-                        key={item.id}
-                        className={`flex items-center gap-2 sm:gap-2.5 px-2.5 py-2 cursor-pointer select-none transition ${
-                          checked ? "bg-indigo-50/70" : "hover:bg-slate-50"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => toggleItem(item.id)}
-                          className="h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                        />
-                        {item.imageUrl && (
-                          <img
-                            src={item.imageUrl}
-                            alt=""
-                            loading="lazy"
-                            className="h-8 w-8 shrink-0 rounded border border-slate-100 bg-white object-contain"
-                            onError={(e) => {
-                              e.currentTarget.style.display = "none";
-                            }}
+                  <>
+                    {visibleItems.map((item) => {
+                      const checked = selectedIds.has(item.id);
+                      const hasDiscountOnly =
+                        Boolean(item.discountPct) &&
+                        (item.priceNum === null || item.priceNum === undefined);
+                      return (
+                        <label
+                          key={item.id}
+                          className={`flex items-center gap-2 sm:gap-2.5 px-2.5 py-2 cursor-pointer select-none transition ${
+                            checked ? "bg-indigo-50/70" : "hover:bg-slate-50"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleItem(item.id)}
+                            className="h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                           />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-medium text-slate-800 leading-snug break-words [overflow-wrap:anywhere]">
-                            {item.name}
-                          </p>
-                          {item.saleStory && (
-                            <p className="text-[10px] text-slate-500 truncate">
-                              {item.saleStory}
-                            </p>
+                          {item.imageUrl && (
+                            <img
+                              src={item.imageUrl}
+                              alt=""
+                              loading="lazy"
+                              className="h-8 w-8 shrink-0 rounded border border-slate-100 bg-white object-contain"
+                              onError={(e) => {
+                                e.currentTarget.style.display = "none";
+                              }}
+                            />
                           )}
-                        </div>
-                        {item.priceDisplay && (
-                          <span
-                            className={`max-w-[44%] sm:max-w-none truncate shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold ${
-                              hasDiscountOnly
-                                ? "bg-emerald-50 border-emerald-200/80 text-emerald-800"
-                                : "bg-amber-50 border-amber-200/70 text-amber-900"
-                            }`}
-                            title={item.priceDisplay}
-                          >
-                            {item.priceDisplay}
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-medium text-slate-800 leading-snug break-words [overflow-wrap:anywhere]">
+                              {item.name}
+                            </p>
+                            {item.saleStory && (
+                              <p className="text-[10px] text-slate-500 truncate">
+                                {item.saleStory}
+                              </p>
+                            )}
+                          </div>
+                          {item.priceDisplay && (
+                            <span
+                              className={`max-w-[44%] sm:max-w-none truncate shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[10px] sm:text-[11px] font-semibold ${
+                                hasDiscountOnly
+                                  ? "bg-emerald-50 border-emerald-200/80 text-emerald-800"
+                                  : "bg-amber-50 border-amber-200/70 text-amber-900"
+                              }`}
+                              title={item.priceDisplay}
+                            >
+                              {item.priceDisplay}
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })}
+                    {remainingHiddenCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisibleCount((c) =>
+                            Math.min(filteredItems.length, c + VISIBLE_ITEMS_STEP)
+                          )
+                        }
+                        className="w-full py-2 text-center text-[11px] font-medium text-indigo-700 hover:bg-indigo-50/70"
+                      >
+                        載入更多商品（尚餘 {remainingHiddenCount} 項）
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -1109,22 +1083,24 @@ export function FlyerEditorModal({
               )}
             </div>
 
-            {/* Post Body Textarea */}
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-medium text-slate-600">帖文內容</label>
-                <span
-                  className={`text-xs font-mono ${
-                    isOverLimit
-                      ? "font-semibold text-rose-600"
-                      : charCount > 450
-                        ? "text-amber-600"
-                        : "text-slate-400"
-                  }`}
-                >
-                  {charCount} / 500
-                </span>
-              </div>
+            {/* Post Body Textarea + Capacity Bar + Version History */}
+            <div className="space-y-1.5">
+              <CharCapacityBar
+                label="帖文內容"
+                charCount={charCount}
+                versionCount={history.versionCount}
+                versionIndex={history.versionIndex}
+                canStepPrev={history.canStepPrev}
+                canStepNext={history.canStepNext}
+                onStepPrev={() => {
+                  const prev = history.stepPrev();
+                  if (prev !== null) setContent(prev);
+                }}
+                onStepNext={() => {
+                  const next = history.stepNext();
+                  if (next !== null) setContent(next);
+                }}
+              />
               <textarea
                 rows={7}
                 value={content}
@@ -1138,442 +1114,76 @@ export function FlyerEditorModal({
               />
             </div>
 
-            {/* Customizable Post URL & 3-way Placement Selector */}
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
-                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                  <span>連結位置</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-                    {(
-                      [
-                        { id: "none", label: "不附連結" },
-                        { id: "body", label: "附於文末" },
-                        { id: "first_reply", label: "首則留言" },
-                      ] as const
-                    ).map((opt) => {
-                      const active =
-                        opt.id === "none"
-                          ? !includeSourceUrl || !trimmedSourceUrl
-                          : opt.id === "body"
-                            ? includeSourceUrl && !linkInFirstReply && Boolean(trimmedSourceUrl)
-                            : includeSourceUrl && linkInFirstReply && Boolean(trimmedSourceUrl);
-                      const disabled = opt.id !== "none" && !trimmedSourceUrl;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => {
-                            if (opt.id === "none") {
-                              setIncludeSourceUrl(false);
-                              setLinkInFirstReply(false);
-                            } else if (opt.id === "body") {
-                              setIncludeSourceUrl(true);
-                              setLinkInFirstReply(false);
-                            } else {
-                              setIncludeSourceUrl(true);
-                              setLinkInFirstReply(true);
-                            }
-                          }}
-                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
-                            active
-                              ? opt.id === "first_reply"
-                                ? "bg-indigo-600 text-white shadow-2xs"
-                                : "bg-slate-900 text-white shadow-2xs"
-                              : "text-slate-600 hover:text-slate-900"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {trimmedSourceUrl && (
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopySourceUrl()}
-                        title={copiedSourceUrl ? "已複製連結" : "複製連結"}
-                        aria-label="複製連結"
-                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                      >
-                        {copiedSourceUrl ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                        <a
-                          href={trimmedSourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="開啟連結"
-                          aria-label="開啟連結"
-                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-              <div className="relative flex items-center">
-                <input
-                  type="url"
-                  value={sourceUrl}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setSourceUrl(nextVal);
-                    const trimmed = nextVal.trim();
-                    if (!trimmed) {
-                      setIncludeSourceUrl(false);
-                    } else if (/^https?:\/\//i.test(trimmed)) {
-                      setIncludeSourceUrl(true);
-                    }
-                  }}
-                  placeholder="https://flipp.com/..."
-                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                />
-                {sourceUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSourceUrl("");
-                      setIncludeSourceUrl(false);
-                      setLinkInFirstReply(false);
-                    }}
-                    title="清除網址"
-                    aria-label="清除網址"
-                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
+            {/* Shared Link Placement Bar */}
+            <ComposerLinkBar
+              url={sourceUrl}
+              onUrlChange={setSourceUrl}
+              includeUrl={includeSourceUrl}
+              onIncludeUrlChange={setIncludeSourceUrl}
+              linkInFirstReply={linkInFirstReply}
+              onLinkInFirstReplyChange={setLinkInFirstReply}
+              placeholder="https://flipp.com/..."
+              notify={notify}
+            />
 
-            {/* Threads Topic Tag */}
-            <div className="relative">
-              <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
-              </label>
-              <div className="relative flex items-center">
-                <input
-                  type="text"
-                  role="combobox"
-                  aria-expanded={topicMenuOpen}
-                  aria-autocomplete="list"
-                  value={topicTag}
-                  onFocus={() => setTopicMenuOpen(true)}
-                  onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                  onChange={(e) => setTopicTag(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Escape") setTopicMenuOpen(false);
-                  }}
-                  placeholder={DEFAULT_TOPIC_TAG}
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-                />
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="展開預設主題標籤"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setTopicMenuOpen((open) => !open);
-                  }}
-                  className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
-              </div>
-              {topicMenuOpen && (
-                <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                  {PRESET_TOPIC_TAGS.map((tag) => {
-                    const active = topicTag.trim() === tag;
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          setTopicTag(tag);
-                          setTopicMenuOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
-                          active
-                            ? "bg-slate-100 font-semibold text-slate-900"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        <span>{tag}</span>
-                        {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+            {/* Shared Topic Tag Combobox */}
+            <TopicTagCombobox value={topicTag} onChange={setTopicTag} />
           </div>
 
-          {/* Right: Live Threads Preview */}
-          <div
-            className={`min-w-0 lg:col-span-5 ${
-              mobilePane === "edit" ? "hidden lg:block" : ""
-            }`}
-          >
-            <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
-                <span>Threads 即時預覽</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {effectiveLinkInFirstReply && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                      <CornerDownRight className="h-3 w-3" /> 首則留言附連結
-                    </span>
-                  )}
-                  {activeLinkAttachment && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
-                      <Link2 className="h-3 w-3" /> 附連結卡片
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-xs">
-                <div className="flex items-stretch gap-3">
-                  <div className="flex shrink-0 flex-col items-center">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
-                      YVR
-                    </div>
-                    {effectiveLinkInFirstReply && (
-                      <div className="mt-1.5 w-0.5 flex-1 rounded-full bg-slate-200" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="shrink-0 text-xs font-semibold text-slate-900">
-                        {username ? `@${username}` : "@yvr_journal.ca"}
-                      </span>
-                      {topicTag.trim() && (
-                        <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-                          {topicTag.trim()}
-                        </span>
-                      )}
-                      <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-slate-400">
-                        剛剛
-                      </span>
-                    </div>
-
-                    <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
-                      {content.trim() ? (
-                        splitTextWithHttpUrls(finalPreviewText).map((seg, idx) =>
-                          seg.isUrl ? (
-                            <span key={idx} className="break-all text-sky-600">
-                              {seg.text}
-                            </span>
-                          ) : (
-                            <span key={idx}>{seg.text}</span>
-                          )
-                        )
-                      ) : (
-                        <span className="text-slate-400">
-                          勾選產品並點擊「生成帖文」後，內容將即時顯示於此...
-                        </span>
-                      )}
-                    </p>
-
-                    {activeLinkAttachment && (
-                      <div className="mt-3">
-                        {loadingLinkPreview || !activeLinkPreview ? (
-                          <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDismissedLinkUrls((p) => ({
-                                  ...p,
-                                  [activeLinkAttachment]: true,
-                                }))
-                              }
-                              title="移除連結預覽卡片"
-                              aria-label="移除連結預覽卡片"
-                              className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                            <div className="h-32 w-full animate-pulse bg-slate-100" />
-                            <div className="space-y-1.5 border-t border-slate-100 px-3 py-2.5">
-                              <div className="h-3 w-28 animate-pulse rounded bg-slate-200" />
-                              <div className="h-3.5 w-4/5 animate-pulse rounded bg-slate-200" />
-                            </div>
-                          </div>
-                        ) : (
-                          (() => {
-                            const cardDomain = activeLinkPreview.domain || "flipp.com";
-                            const cardTitle = activeLinkPreview.title || cardDomain;
-                            const cardImage =
-                              !linkPreviewImgFailed && activeLinkPreview.imageUrl
-                                ? activeLinkPreview.imageUrl
-                                : null;
-                            const cardFavicon =
-                              !linkPreviewFaviconFailed && activeLinkPreview.faviconUrl
-                                ? activeLinkPreview.faviconUrl
-                                : null;
-
-                            return (
-                              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-                                {cardImage && (
-                                  <div className="relative bg-slate-100">
-                                    <img
-                                      key={cardImage}
-                                      src={cardImage}
-                                      alt={cardTitle}
-                                      className="max-h-48 w-full object-cover"
-                                      onError={() => setLinkPreviewImgFailed(true)}
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setDismissedLinkUrls((p) => ({
-                                          ...p,
-                                          [activeLinkAttachment]: true,
-                                        }))
-                                      }
-                                      title="移除連結預覽卡片"
-                                      aria-label="移除連結預覽卡片"
-                                      className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                )}
-                                <div
-                                  className={`px-3 py-2.5 ${cardImage ? "border-t border-slate-100" : ""}`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
-                                      {cardFavicon ? (
-                                        <img
-                                          src={cardFavicon}
-                                          alt=""
-                                          className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
-                                          onError={() => setLinkPreviewFaviconFailed(true)}
-                                        />
-                                      ) : (
-                                        <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                                      )}
-                                      <span className="truncate">{cardDomain}</span>
-                                    </div>
-                                    {!cardImage && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setDismissedLinkUrls((p) => ({
-                                            ...p,
-                                            [activeLinkAttachment]: true,
-                                          }))
-                                        }
-                                        title="移除連結預覽卡片"
-                                        aria-label="移除連結預覽卡片"
-                                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800"
-                                      >
-                                        <X className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                  <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-slate-900">
-                                    {cardTitle}
-                                  </p>
-                                </div>
-                              </div>
-                            );
-                          })()
-                        )}
-                      </div>
-                    )}
-
-                    {isLinkDismissed && detectedLinkUrl && (
-                      <div className="mt-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setDismissedLinkUrls((prev) => {
-                              const next = { ...prev };
-                              delete next[detectedLinkUrl];
-                              return next;
-                            })
-                          }
-                          title="恢復連結預覽卡片"
-                          aria-label="恢復連結預覽卡片"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
-                        >
-                          <Link2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
-                      <span>♡ 0</span>
-                      <span>💬 {effectiveLinkInFirstReply ? 1 : 0}</span>
-                      <span>🔁 0</span>
-                      <span>↗</span>
-                    </div>
-                  </div>
-                </div>
-
-                {effectiveLinkInFirstReply && (
-                  <div className="mt-2 flex items-start gap-3">
-                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white">
-                      <Link2 className="h-3.5 w-3.5" />
-                    </div>
-                    <div className="min-w-0 flex-1 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-slate-800">
-                          {username ? `@${username}` : "@yvr_journal.ca"}
-                        </span>
-                        <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                          首則留言連結
-                        </span>
-                      </div>
-                      <p className="mt-1 break-all text-xs leading-relaxed text-slate-700">
-                        🔗 <span className="text-sky-600">{trimmedSourceUrl}</span>
-                      </p>
-                    </div>
-                  </div>
-                )}
-              </div>
+          {/* Right: Live Threads Preview (skipped on mobile edit pane) */}
+          {shouldRenderPreview && (
+            <div className="min-w-0 lg:col-span-5">
+              <ThreadsPreviewCard
+                username={username}
+                topicTag={topicTag}
+                previewText={content.trim() ? deferredPreviewText : ""}
+                emptyPlaceholder="勾選產品並點擊「生成帖文」後，內容將即時顯示於此..."
+                effectiveMediaType="TEXT"
+                firstUrlInText={firstUrlInText}
+                activeLinkAttachment={linkPreview.activeLinkAttachment}
+                activeLinkPreview={linkPreview.activeLinkPreview}
+                loadingLinkPreview={linkPreview.loadingLinkPreview}
+                isLinkDismissed={linkPreview.isLinkDismissed}
+                linkPreviewImgFailed={linkPreview.linkPreviewImgFailed}
+                linkPreviewFaviconFailed={linkPreview.linkPreviewFaviconFailed}
+                onLinkPreviewImgError={() => linkPreview.setLinkPreviewImgFailed(true)}
+                onLinkPreviewFaviconError={() => linkPreview.setLinkPreviewFaviconFailed(true)}
+                onDismissLinkPreview={linkPreview.dismissLinkPreview}
+                onRestoreLinkPreview={linkPreview.restoreLinkPreview}
+                replyItems={previewReplyItems}
+              />
             </div>
-          </div>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
-          <button
-            type="button"
-            disabled={publishing}
-            onClick={onClose}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            disabled={publishing || generating || isOverLimit || !content.trim()}
-            onClick={() => void handlePublish()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {publishing ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Send className="h-4 w-4" />
-            )}
-            {effectiveLinkInFirstReply ? "發佈＋首則留言連結" : "發佈至 Threads"}
-          </button>
+        <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
+          <span className="hidden sm:inline text-[11px] text-slate-400">
+            Cmd/Ctrl+Enter 快速發佈
+          </span>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              disabled={publishing}
+              onClick={onClose}
+              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={publishing || generating || isOverLimit || !content.trim()}
+              onClick={() => void handlePublish()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {publishing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+              {effectiveLinkInFirstReply ? "發佈＋首則留言連結" : "發佈至 Threads"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

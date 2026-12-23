@@ -116,7 +116,6 @@ import {
   splitInsightsDateChunks,
 } from "../services/threads";
 import {
-  EMOJI_LEVEL_OPTIONS,
   GEMINI_QUICK_REFINE_CHIPS,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
@@ -500,7 +499,6 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
 
   it("builds Gemini system prompt prioritizing past-post formatting with Feed writing rules list", () => {
     const prompt = buildGeminiSystemInstruction({
-      emojiLevel: "light",
       maxBodyLength: 400,
       channel: { id: "ch_news", name: "時事台" } as Channel,
       pastPosts: ["省政府今日公布最新交通撥款方案。"],
@@ -512,6 +510,7 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(prompt).toContain("繁體中文書面語");
     expect(prompt).toContain("金額統一以加幣標示");
     expect(prompt).not.toContain("本次語氣");
+    expect(prompt).not.toContain("【表情符號】");
     expect(prompt).toContain("省政府今日公布最新交通撥款方案");
     expect(prompt).not.toContain('{"content"');
   });
@@ -537,14 +536,13 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
       styleReference: "🔥 今日必搶好物！先寫折後價，再列 3 個重點特色。",
       maxBodyLength: 380,
       channel: { id: "ch_shopping", name: "購物台" } as Channel,
-      emojiLevel: "none",
       amazonWritingRules: ["標題保留英文品牌名稱"],
     });
     expect(prompt).toContain("帖文風格參考");
     expect(prompt).toContain("今日必搶好物");
     expect(prompt).toContain("Paid link:");
     expect(prompt).toContain("購物台");
-    expect(prompt).toContain("嚴禁使用任何 emoji");
+    expect(prompt).not.toContain("【表情符號】");
     expect(prompt).toContain("繁體中文書面語");
     expect(prompt).toContain("標題保留英文品牌名稱");
     expect(prompt).not.toContain("帳號通用寫作規則");
@@ -581,9 +579,8 @@ describe("Threads formatting, Gemini prompt builder & Web Crypto", () => {
     expect(partial.views).toBe(900);
     expect(partial.likes).toBeNull();
 
-    // Sync limit options exclude removed 30; Emoji options keep only none & light
+    // Sync limit options exclude removed 30
     expect(THREADS_SYNC_LIMIT_OPTIONS).toEqual([20, 50, 100]);
-    expect(EMOJI_LEVEL_OPTIONS.map((o) => o.id)).toEqual(["none", "light"]);
   });
 
   it("encrypts and decrypts secrets with AES-GCM and verifies HMAC sessions", async () => {
@@ -1078,7 +1075,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       styleReference: "簡潔分享好物與優惠重點",
       maxBodyLength: 380,
       channel: null,
-      emojiLevel: "light",
     });
     expect(sysPrompt).toContain("原價");
     expect(sysPrompt).toContain("優惠百分比");
@@ -1125,7 +1121,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(GEMINI_QUICK_REFINE_CHIPS.length).toBeGreaterThanOrEqual(4);
 
     const sysPrompt = buildGeminiSystemInstruction({
-      emojiLevel: "light",
       maxBodyLength: 420,
       channel: null,
       pastPosts: ["溫哥華這週週末有個不錯的小活動。"],
@@ -1326,7 +1321,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const flyerSys = buildFlyerGeminiSystemInstruction({
       maxBodyLength: 360,
       channel: { id: "ch_shop", name: "購物台" } as Channel,
-      emojiLevel: "light",
       selectedCount: 2,
       flyerStyleReference: "🍎 紅富士蘋果 $1.99/lb\n🥩 安格斯牛排 $8.88/lb",
       flyerWritingRules: ["品牌保留英文，品名翻譯為繁體中文"],
@@ -1343,7 +1337,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
 
     // Feed prompt keeps current-year rule
     const feedSys = buildGeminiSystemInstruction({
-      emojiLevel: "light",
       maxBodyLength: 400,
       channel: null,
       pastPosts: [],
@@ -1547,7 +1540,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
 
     // Verify event Gemini system + user prompts enforce Date, Time, and Location
     const eventSys = buildGeminiSystemInstruction({
-      emojiLevel: "light",
       maxBodyLength: 400,
       channel: null,
       pastPosts: [],
@@ -1598,7 +1590,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       styleReference: "簡潔條列商品特色與原價／折後價對比",
       maxBodyLength: 380,
       channel: { id: "ch_shop", name: "購物台" } as Channel,
-      emojiLevel: "light",
       amazonWritingRules: defaults.amazon_writing_rules,
     });
     expect(prompt).toContain("簡潔條列商品特色與原價／折後價對比");
@@ -1625,7 +1616,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const flyerPrompt = buildFlyerGeminiSystemInstruction({
       maxBodyLength: 360,
       channel: { id: "ch_shop", name: "購物台" } as Channel,
-      emojiLevel: "light",
       selectedCount: 3,
       flyerStyleReference: clearedFlyer.flyer_style_reference,
       flyerWritingRules: defaults.flyer_writing_rules,
@@ -1797,7 +1787,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(custom.event_writing_rules).toEqual([]);
 
     const prompt = buildGeminiSystemInstruction({
-      emojiLevel: "light",
       maxBodyLength: 400,
       channel: { id: "ch_event", name: "活動台" } as Channel,
       pastPosts: ["這段過往帖文絕對不應該出現在活動提示詞中"],
@@ -2186,7 +2175,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(defaults.approval_auto_enabled).toBe(false);
     expect(defaults.approval_source_ids).toEqual([]);
     expect(defaults.approval_daily_limit).toBe(15);
-    expect(defaults.approval_emoji).toBe("light");
     expect(defaults.approval_include_source_url).toBe(false);
 
     // 2. Custom settings parse & clamp cleanly
@@ -2198,7 +2186,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
           value: JSON.stringify(["src_cfia_recalls", "src_globalnews_bc", "src_cfia_recalls"]),
         },
         { key: "approval_daily_limit", value: "999" },
-        { key: "approval_emoji", value: "none" },
         { key: "approval_include_source_url", value: "true" },
         { key: "approval_topic_tag", value: "溫哥華溫哥華溫哥華" },
         { key: "approval_custom_instruction", value: "  優先寫重點數據  " },
@@ -2208,7 +2195,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(custom.approval_auto_enabled).toBe(true);
     expect(custom.approval_source_ids).toEqual(["src_cfia_recalls", "src_globalnews_bc"]);
     expect(custom.approval_daily_limit).toBe(50);
-    expect(custom.approval_emoji).toBe("none");
     expect(custom.approval_include_source_url).toBe(true);
     expect(custom.approval_topic_tag).toBe("溫哥華溫哥華溫哥華");
     expect(custom.approval_custom_instruction).toBe("優先寫重點數據");

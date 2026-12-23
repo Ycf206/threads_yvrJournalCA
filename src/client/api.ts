@@ -5,7 +5,6 @@ import type {
   ApprovalItem,
   Channel,
   DataSource,
-  EmojiLevel,
   FeedItem,
   FlippFlyer,
   FlippFlyerItem,
@@ -204,7 +203,6 @@ export const api = {
     id: string,
     payload: {
       channelId?: string | null;
-      emojiLevel?: EmojiLevel;
       includeSourceUrl?: boolean;
       customInstruction?: string;
       currentContent?: string;
@@ -229,7 +227,6 @@ export const api = {
     url?: string;
     sourceText?: string;
     channelId?: string | null;
-    emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
     currentContent?: string;
@@ -239,7 +236,6 @@ export const api = {
       ok: boolean;
       content: string;
       model: string;
-      emojiLevel: EmojiLevel;
       pastPostsUsed: number;
       cleanedReferenceImages?: number;
     }>("/api/posts/generate-manual", {
@@ -276,7 +272,6 @@ export const api = {
       source_url: string | null;
       include_source_url: boolean;
       link_in_first_reply: boolean;
-      emoji_level: EmojiLevel;
       media_type: "TEXT" | "IMAGE";
       image_url: string | null;
     }>
@@ -572,7 +567,6 @@ export const api = {
     productInfo: string;
     paidLink: string;
     channelId?: string | null;
-    emojiLevel?: EmojiLevel;
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
   }) =>

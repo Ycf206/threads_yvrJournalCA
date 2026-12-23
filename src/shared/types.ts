@@ -102,8 +102,6 @@ export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
 
 export type PostStatus = "draft" | "published" | "failed";
 
-export type EmojiLevel = "none" | "light" | "moderate" | "high";
-
 export const GEMINI_QUICK_REFINE_CHIPS: ReadonlyArray<{ label: string; instruction: string }> = [
   {
     label: "補原文數據",
@@ -122,18 +120,6 @@ export const GEMINI_QUICK_REFINE_CHIPS: ReadonlyArray<{ label: string; instructi
     label: "吸睛開頭",
     instruction: "請重寫第一句開頭，讓開場更有吸引力與資訊亮點，同時保留核心事實與數據。",
   },
-];
-
-export const EMOJI_LEVEL_LABELS: Record<EmojiLevel, string> = {
-  none: "不使用",
-  light: "少量",
-  moderate: "少量",
-  high: "少量",
-};
-
-export const EMOJI_LEVEL_OPTIONS: ReadonlyArray<{ id: EmojiLevel; label: string }> = [
-  { id: "none", label: "不使用" },
-  { id: "light", label: "少量" },
 ];
 
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
@@ -198,7 +184,6 @@ export interface PostStyle {
   max_length: number;
   include_link: number;
   include_hashtags: number;
-  emoji_level: EmojiLevel;
   is_default: number;
   created_at: string;
   updated_at: string;
@@ -324,7 +309,6 @@ export interface PostComposeDraft {
   feed_url?: string | null;
   is_event?: boolean;
   channel_id: string | null;
-  emoji_level?: EmojiLevel;
   content: string;
   media_type: "TEXT" | "IMAGE";
   image_url: string | null;
@@ -340,7 +324,6 @@ export interface ApprovalAutomationSettings {
   enabled: boolean;
   sourceIds: string[];
   dailyLimit: number;
-  emojiLevel: EmojiLevel;
   includeSourceUrl: boolean;
   linkInFirstReply: boolean;
   topicTag: string;
@@ -356,7 +339,6 @@ export interface ApprovalItem {
   feed_url: string;
   channel_id: string | null;
   channel_name?: string | null;
-  emoji_level: EmojiLevel;
   content: string;
   media_type: "TEXT" | "IMAGE";
   image_url: string | null;
@@ -465,7 +447,6 @@ export interface SystemStatus {
   geminiThinkingLevel: ThinkingLevel;
   geminiUsePastPosts: boolean;
   geminiPastPostsLimit: number;
-  geminiDefaultEmoji: EmojiLevel;
   geminiDefaultMaxLength: number;
   geminiWritingRules: string[];
   publishedPostsCount: number;

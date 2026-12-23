@@ -2,13 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { Bot, Check, ChevronDown, Loader2, Save, X } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
-  EMOJI_LEVEL_OPTIONS,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
   PRESET_TOPIC_TAGS,
   type ApprovalAutomationSettings,
   type DataSource,
-  type EmojiLevel,
 } from "../../shared/types";
 import { api } from "../api";
 
@@ -36,9 +34,6 @@ export function ApprovalSettingsModal({
   const [enabled, setEnabled] = useState(settings.enabled);
   const [selectedSourceIds, setSelectedSourceIds] = useState<string[]>(settings.sourceIds);
   const [dailyLimitInput, setDailyLimitInput] = useState(String(settings.dailyLimit));
-  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
-    settings.emojiLevel === "none" ? "none" : "light"
-  );
   const [includeSourceUrl, setIncludeSourceUrl] = useState(settings.includeSourceUrl);
   const [linkInFirstReply, setLinkInFirstReply] = useState(Boolean(settings.linkInFirstReply));
   const [topicTag, setTopicTag] = useState(settings.topicTag || DEFAULT_TOPIC_TAG);
@@ -62,7 +57,6 @@ export function ApprovalSettingsModal({
     setEnabled(settings.enabled);
     setSelectedSourceIds(settings.sourceIds);
     setDailyLimitInput(String(settings.dailyLimit));
-    setEmojiLevel(settings.emojiLevel === "none" ? "none" : "light");
     setIncludeSourceUrl(settings.includeSourceUrl);
     setLinkInFirstReply(Boolean(settings.linkInFirstReply));
     setTopicTag(settings.topicTag || DEFAULT_TOPIC_TAG);
@@ -98,7 +92,6 @@ export function ApprovalSettingsModal({
         approvalAutoEnabled: enabled,
         approvalSourceIds: cleanedSourceIds,
         approvalDailyLimit: dailyLimit,
-        approvalEmoji: emojiLevel,
         approvalIncludeSourceUrl: includeSourceUrl,
         approvalLinkInFirstReply: effectiveFirstReply,
         approvalTopicTag: cleanedTopicTag,
@@ -109,7 +102,6 @@ export function ApprovalSettingsModal({
         enabled,
         sourceIds: cleanedSourceIds,
         dailyLimit,
-        emojiLevel,
         includeSourceUrl,
         linkInFirstReply: effectiveFirstReply,
         topicTag: cleanedTopicTag,
@@ -263,25 +255,9 @@ export function ApprovalSettingsModal({
             </div>
           </div>
 
-          {/* Row 3: Generation Parameters (Emoji, Topic Tag) */}
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Emoji</label>
-              <select
-                value={emojiLevel}
-                onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
-                className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-              >
-                {EMOJI_LEVEL_OPTIONS.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="relative">
-              <label className="mb-1 block text-xs font-medium text-slate-700">預設主題標籤</label>
+          {/* Row 3: Default Topic Tag */}
+          <div className="relative">
+            <label className="mb-1 block text-xs font-medium text-slate-700">預設主題標籤</label>
               <div className="relative flex items-center">
                 <input
                   type="text"
@@ -335,7 +311,6 @@ export function ApprovalSettingsModal({
                   })}
                 </div>
               )}
-            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">

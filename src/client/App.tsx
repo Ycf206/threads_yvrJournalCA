@@ -534,29 +534,16 @@ export function App() {
     },
     { id: "events", label: "活動", icon: <CalendarDays className="h-5 w-5" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-5 w-5" /> },
+    { id: "flyer", label: "Flyer", icon: <Tag className="h-5 w-5" /> },
   ];
 
   const mobileMoreTabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-    { id: "flyer", label: "Flyer 傳單", icon: <Tag className="h-4 w-4" /> },
     { id: "posts", label: "已發佈帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
     { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "settings", label: "系統設定", icon: <Settings className="h-4 w-4" /> },
     { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
   ];
-
-  const allTabLabelMap: Record<TabId, string> = {
-    feed: "資訊",
-    approval: "審批",
-    events: "活動",
-    amazon: "Amazon",
-    flyer: "Flyer",
-    posts: "帖文",
-    analytics: "數據分析",
-    sources: "資料來源",
-    settings: "設定",
-    logs: "系統日誌",
-  };
 
   const activeAdminTab = adminTabs.find((t) => t.id === activeTab) ?? null;
   const isMobileMoreActive = mobileMoreTabs.some((t) => t.id === activeTab);
@@ -566,7 +553,7 @@ export function App() {
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto max-w-7xl px-3 sm:px-6">
           <div className="flex h-13 sm:h-14 items-center justify-between gap-2">
-            {/* Top-left: Threads logo (returns to Feed) + @yvr_journal.ca + mobile active tab pill */}
+            {/* Top-left: Threads logo (returns to Feed) + @yvr_journal.ca */}
             <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
@@ -586,9 +573,6 @@ export function App() {
               >
                 @yvr_journal.ca
               </a>
-              <span className="md:hidden shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
-                {allTabLabelMap[activeTab]}
-              </span>
             </div>
 
             {/* Top-right: Global Quick Compose (+ 發文) + Logout */}
@@ -857,7 +841,7 @@ export function App() {
         aria-label="手機底部導覽列"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] md:hidden"
       >
-        <div className="grid grid-cols-5 h-14">
+        <div className="grid grid-cols-6 h-14">
           {mobileBottomPrimaryTabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -868,7 +852,7 @@ export function App() {
                   setMobileMoreOpen(false);
                   handleSelectTab(tab.id);
                 }}
-                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-medium transition ${
                   active ? "text-slate-950 font-semibold" : "text-slate-500"
                 }`}
               >
@@ -880,9 +864,9 @@ export function App() {
                     </span>
                   )}
                 </span>
-                <span>{tab.label}</span>
+                <span className="truncate max-w-full">{tab.label}</span>
                 {active && (
-                  <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-slate-900" />
+                  <span className="absolute top-0 inset-x-2 h-0.5 rounded-full bg-slate-900" />
                 )}
               </button>
             );
@@ -892,14 +876,14 @@ export function App() {
             type="button"
             aria-expanded={mobileMoreOpen}
             onClick={() => setMobileMoreOpen((v) => !v)}
-            className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition ${
+            className={`relative flex flex-col items-center justify-center gap-0.5 px-0.5 text-[10px] font-medium transition ${
               isMobileMoreActive || mobileMoreOpen ? "text-slate-950 font-semibold" : "text-slate-500"
             }`}
           >
             <MoreHorizontal className="h-5 w-5" />
             <span>更多</span>
             {isMobileMoreActive && (
-              <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-slate-900" />
+              <span className="absolute top-0 inset-x-2 h-0.5 rounded-full bg-slate-900" />
             )}
           </button>
         </div>
@@ -968,7 +952,6 @@ export function App() {
             key={editorDraft?.approval_id ?? editorDraft?.feed_item_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
-            defaultEmoji={status.geminiDefaultEmoji}
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             onClose={() => setEditorOpen(false)}

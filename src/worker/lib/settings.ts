@@ -5,7 +5,6 @@ import {
   DEFAULT_FLYER_WRITING_RULES,
   DEFAULT_TOPIC_TAG,
   DEFAULT_WRITING_RULES,
-  type EmojiLevel,
   type ThinkingLevel,
 } from "../../shared/types";
 import type { WorkerEnv } from "../types";
@@ -19,7 +18,6 @@ export interface SettingsMap {
   gemini_thinking_level: ThinkingLevel;
   gemini_use_past_posts: boolean;
   gemini_past_posts_limit: number;
-  gemini_default_emoji: EmojiLevel;
   gemini_default_max_length: number;
   gemini_writing_rules: string[];
   amazon_style_reference: string;
@@ -31,7 +29,6 @@ export interface SettingsMap {
   approval_auto_enabled: boolean;
   approval_source_ids: string[];
   approval_daily_limit: number;
-  approval_emoji: EmojiLevel;
   approval_include_source_url: boolean;
   approval_link_in_first_reply: boolean;
   approval_topic_tag: string;
@@ -56,13 +53,6 @@ const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
 function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
   const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
   return VALID_THINKING_LEVELS.includes(lower) ? lower : fallback;
-}
-
-function parseEmoji(raw: string | undefined, fallback: EmojiLevel): EmojiLevel {
-  const lower = (raw ?? "").toLowerCase();
-  if (lower === "none") return "none";
-  if (lower === "light" || lower === "moderate" || lower === "high") return "light";
-  return fallback === "none" ? "none" : "light";
 }
 
 function parseWritingRules(rawJson: string | undefined, legacyInstruction: string | undefined): string[] {
@@ -168,7 +158,6 @@ export function parseSettingsRows(
       10,
       Math.min(100, Number(raw.get("gemini_past_posts_limit") ?? "10") || 10)
     ),
-    gemini_default_emoji: parseEmoji(raw.get("gemini_default_emoji"), "light"),
     gemini_default_max_length: Math.max(
       120,
       Math.min(490, Number(raw.get("gemini_default_max_length") ?? "450") || 450)
@@ -189,7 +178,6 @@ export function parseSettingsRows(
       1,
       Math.min(50, Number(raw.get("approval_daily_limit") ?? "15") || 15)
     ),
-    approval_emoji: parseEmoji(raw.get("approval_emoji"), "light"),
     approval_include_source_url: (raw.get("approval_include_source_url") ?? "false") === "true",
     approval_link_in_first_reply: (raw.get("approval_link_in_first_reply") ?? "false") === "true",
     approval_topic_tag: (raw.get("approval_topic_tag") ?? DEFAULT_TOPIC_TAG).trim() || DEFAULT_TOPIC_TAG,

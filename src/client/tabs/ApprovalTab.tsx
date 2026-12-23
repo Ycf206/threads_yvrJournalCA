@@ -274,7 +274,6 @@ export const ApprovalTab = memo(function ApprovalTab({
         feed_url: item.feed_url,
         is_event: false,
         channel_id: overrides?.channelId !== undefined ? overrides.channelId : item.channel_id,
-        emoji_level: item.emoji_level === "none" ? "none" : "light",
         content: overrides?.content ?? item.content,
         media_type: item.media_type === "IMAGE" && item.image_url ? "IMAGE" : "TEXT",
         image_url: item.image_url,

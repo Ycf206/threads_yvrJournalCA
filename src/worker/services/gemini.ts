@@ -3,7 +3,6 @@ import {
   GEMINI_MODELS,
   type AmazonDealOptions,
   type Channel,
-  type EmojiLevel,
   type FeedItem,
   type FlippFlyerItem,
   type ThinkingLevel,
@@ -21,13 +20,6 @@ const AMAZON_PAID_LINK_TAIL_RE = /\n*\s*Paid\s+link:\s*https?:\/\/\S+\s*$/i;
 const PLAIN_TEXT_OUTPUT_FOOTER =
   "\n請直接輸出最終帖文純文字正文即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。";
 
-const EMOJI_INSTRUCTIONS: Record<EmojiLevel, string> = {
-  none: "嚴禁使用任何 emoji 或表情符號，僅使用純文字與標點符號（即使過往範例含有 emoji 亦須完全省略）。",
-  light: "僅少量點綴，全篇最多使用 1–2 個精準的 emoji。",
-  moderate: "適度使用 emoji，優先遵循參考風格的擺放習慣與視覺節奏。",
-  high: "豐富活潑地使用 emoji 標記重點段落與提升視覺節奏。",
-};
-
 export interface GeminiReferenceImage {
   mimeType: "image/jpeg" | "image/png";
   base64Data: string;
@@ -38,7 +30,6 @@ export interface GeneratedPostResult {
   topicTag: string;
   model: string;
   thinkingLevel: ThinkingLevel;
-  emojiLevel: EmojiLevel;
   pastPostsUsed: number;
 }
 
@@ -529,8 +520,6 @@ async function ensureContentFitsLimit(params: {
 // ========================
 
 export function buildGeminiSystemInstruction(params: {
-  emojiLevel: EmojiLevel;
-  explicitEmojiLevel?: boolean;
   maxBodyLength: number;
   channel: Channel | null;
   pastPosts: string[];
@@ -582,13 +571,7 @@ export function buildGeminiSystemInstruction(params: {
 
     if (eventRef) {
       lines.push(
-        params.explicitEmojiLevel && params.emojiLevel === "none"
-          ? `【表情符號】：${EMOJI_INSTRUCTIONS.none}`
-          : "【風格與符號】：請嚴格跟隨上方「活動帖文風格參考」與下方「活動帖文生成風格清單」的篇幅及符號／Emoji 使用習慣，切勿自行加入與風格參考不符的問候語或格式。"
-      );
-    } else {
-      lines.push(
-        `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.light}`
+        "【風格與符號】：請嚴格跟隨上方「活動帖文風格參考」與下方「活動帖文生成風格清單」的篇幅及符號／Emoji 使用習慣，切勿自行加入與風格參考不符的問候語或格式。"
       );
     }
 
@@ -647,7 +630,6 @@ export function buildGeminiSystemInstruction(params: {
   lines.push(
     buildCurrentYearDateRule(year),
     buildChannelPrefixRule(params.channel),
-    `【表情符號】：${EMOJI_INSTRUCTIONS[params.emojiLevel] ?? EMOJI_INSTRUCTIONS.moderate}`,
     buildLengthBudgetRule(
       params.maxBodyLength,
       "系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元"
@@ -832,7 +814,6 @@ export async function generateThreadsPostWithGemini(
   params: {
     item: FeedItem;
     channel: Channel | null;
-    emojiLevel?: EmojiLevel;
     includeSourceUrl?: boolean;
     customInstruction?: string;
     currentContent?: string;
@@ -844,8 +825,6 @@ export async function generateThreadsPostWithGemini(
 ): Promise<GeneratedPostResult> {
   const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
   const { settings, model, thinkingLevel } = runtime;
-
-  const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const linkToUse = params.item.affiliate_url || params.item.url;
   const includeUrl = params.includeSourceUrl ?? Boolean(params.item.affiliate_url);
@@ -870,8 +849,6 @@ export async function generateThreadsPostWithGemini(
       : [];
 
   const systemInstruction = buildGeminiSystemInstruction({
-    emojiLevel,
-    explicitEmojiLevel: Boolean(params.emojiLevel),
     maxBodyLength,
     channel: params.channel,
     pastPosts,
@@ -950,7 +927,6 @@ export async function generateThreadsPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    emojiLevel,
     pastPostsUsed: pastPosts.length,
   };
 }
@@ -967,7 +943,6 @@ export function buildAmazonGeminiSystemInstruction(params: {
   styleReference: string;
   maxBodyLength: number;
   channel: Channel | null;
-  emojiLevel?: EmojiLevel;
   amazonWritingRules?: string[];
 }): string {
   const lines: string[] = [
@@ -978,16 +953,14 @@ export function buildAmazonGeminiSystemInstruction(params: {
     reference: params.styleReference,
     heading: "【首要任務 — 嚴格依照下方「帖文風格參考」撰寫】",
     intro:
-      "請仔細模仿以下提供的風格參考（包含排版結構、換行分段、開頭格式、符號運用、語氣與收尾方式），切勿套用其他不相關的範本：",
+      "請仔細模仿以下提供的風格參考（包含排版結構、換行分段、開頭格式、符號／Emoji 運用、語氣與收尾方式），切勿套用其他不相關的範本：",
     dividerLabel: "帖文風格參考",
     fallbackStyle:
       "【寫作風格】：請重點突出商品核心賣點、價格或優惠亮點與適用場景，真誠自然不浮誇。",
   });
 
-  const effectiveEmoji: EmojiLevel = params.emojiLevel ?? "moderate";
   lines.push(
     buildChannelPrefixRule(params.channel),
-    `【表情符號】：${EMOJI_INSTRUCTIONS[effectiveEmoji] ?? EMOJI_INSTRUCTIONS.moderate}`,
     buildLengthBudgetRule(
       params.maxBodyLength,
       "系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元"
@@ -1069,7 +1042,6 @@ export async function generateAmazonPostWithGemini(
     productInfo: string;
     paidLink: string;
     channel: Channel | null;
-    emojiLevel?: EmojiLevel;
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
     amazonWritingRules?: string[];
@@ -1078,7 +1050,6 @@ export async function generateAmazonPostWithGemini(
 ): Promise<GeneratedPostResult> {
   const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
   const { settings, model, thinkingLevel } = runtime;
-  const emojiLevel: EmojiLevel = params.emojiLevel || settings.gemini_default_emoji || "moderate";
 
   const cleanPaidLink = params.paidLink.trim();
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
@@ -1095,7 +1066,6 @@ export async function generateAmazonPostWithGemini(
     styleReference: params.styleReference,
     maxBodyLength,
     channel: params.channel,
-    emojiLevel,
     amazonWritingRules: effectiveAmazonRules,
   });
 
@@ -1147,7 +1117,6 @@ export async function generateAmazonPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    emojiLevel,
     pastPostsUsed: 0,
   };
 }
@@ -1219,13 +1188,11 @@ export function sanitizeFlyerBullets(raw: string, merchant: string): string {
 export function buildFlyerGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
-  emojiLevel: EmojiLevel;
   selectedCount: number;
   flyerStyleReference?: string;
   flyerWritingRules?: string[];
 }): string {
   const softTarget = Math.max(60, Math.floor(params.maxBodyLength * 0.88));
-  const useEmoji = params.emojiLevel !== "none";
   const flyerRef = (params.flyerStyleReference ?? "").trim();
 
   const lines: string[] = [
@@ -1251,12 +1218,8 @@ export function buildFlyerGeminiSystemInstruction(params: {
       "【固定產品清單格式（嚴格遵守）】：",
       "1. 使用者已勾選本次要列出的傳單商品，請**完整且只輸出**這些商品的清單，每項獨立一行，嚴禁自行捏造或加入清單以外的商品。",
       flyerRef
-        ? useEmoji
-          ? "2. 請優先依照上方「Flyer 帖文風格參考」與下方「Flyer 帖文生成風格清單」撰寫每行商品；若參考範例未指定行首格式，則每行開頭加上 1 個貼合商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文品名與確切價格或折扣。"
-          : "2. 嚴禁使用任何 Emoji。請依照上方「Flyer 帖文風格參考」與下方「Flyer 帖文生成風格清單」撰寫每行商品（無 Emoji），以「- 」開頭並寫精簡繁體中文品名與確切價格或折扣。"
-        : useEmoji
-          ? "2. 每一行開頭加上 1 個最貼合該商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 等聖誕烘焙用品 50% OFF\n✨ Cricut EasyPress SE 加墊組特價 $109.99"
-          : "2. 嚴禁使用任何 Emoji。每一行以「- 」開頭，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n- Studio Decor 聖誕相框系列 50% OFF\n- Cricut EasyPress SE 加墊組特價 $109.99",
+        ? "2. 請優先依照上方「Flyer 帖文風格參考」與下方「Flyer 帖文生成風格清單」撰寫每行商品；若參考範例未指定行首格式，則每行開頭加上 1 個貼合商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文品名與確切價格或折扣。"
+        : "2. 每一行開頭加上 1 個最貼合該商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 等聖誕烘焙用品 50% OFF\n✨ Cricut EasyPress SE 加墊組特價 $109.99",
       "3. 各行之間單換行即可，不要加入空白行、項目編號、分台【購物台】前綴、商店標題行、優惠期、網址或 #hashtag。",
       `4. 【字數與完整收尾（嚴格遵守）】：產品清單總字數請控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元。請將每項品名精簡扼要，務必每一行皆完整收尾，嚴禁斷尾或使用省略號（...／…）。`
     );
@@ -1326,8 +1289,6 @@ export async function generateFlyerPostWithGemini(
 ): Promise<GeneratedPostResult> {
   const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
   const { settings, model, thinkingLevel } = runtime;
-  const emojiLevel: EmojiLevel =
-    settings.gemini_default_emoji === "none" ? "none" : "light";
 
   const cleanUrl = params.sourceUrl.trim();
   const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
@@ -1355,7 +1316,6 @@ export async function generateFlyerPostWithGemini(
   const systemInstruction = buildFlyerGeminiSystemInstruction({
     maxBodyLength: bulletHardMax,
     channel: params.channel,
-    emojiLevel,
     selectedCount: params.selectedItems.length,
     flyerStyleReference: settings.flyer_style_reference,
     flyerWritingRules: settings.flyer_writing_rules,
@@ -1425,7 +1385,6 @@ export async function generateFlyerPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    emojiLevel,
     pastPostsUsed: 0,
   };
 }

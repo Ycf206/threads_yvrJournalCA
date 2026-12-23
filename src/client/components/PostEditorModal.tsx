@@ -1,57 +1,105 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
-  Check,
-  CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Copy,
   CornerDownRight,
   Eraser,
   ExternalLink,
   FileText,
-  Globe,
   Image as ImageIcon,
   ImagePlus,
   Link2,
   Loader2,
   MessageSquarePlus,
   Plus,
+  RotateCcw,
   Save,
   Send,
   Sparkles,
   Tag,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
-  EMOJI_LEVEL_OPTIONS,
   GEMINI_QUICK_REFINE_CHIPS,
   MAX_THREAD_CHAIN_REPLIES,
-  PRESET_TOPIC_TAGS,
   type ApprovalItem,
   type Channel,
-  type EmojiLevel,
-  type LinkPreviewData,
   type PostComposeDraft,
 } from "../../shared/types";
 import { api } from "../api";
+import { prepareImageForThreads, type ComposerImageItem } from "../imageUpload";
+import { buildPreviewContent, extractFirstHttpUrl } from "../utils";
+import { CharCapacityBar } from "./composer/CharCapacityBar";
+import { ComposerLinkBar } from "./composer/ComposerLinkBar";
+import { ComposerMediaManager } from "./composer/ComposerMediaManager";
+import { ThreadsPreviewCard, type PreviewReplyItem } from "./composer/ThreadsPreviewCard";
+import { TopicTagCombobox } from "./composer/TopicTagCombobox";
 import {
-  MAX_THREADS_CAROUSEL_IMAGES,
-  prepareImageForThreads,
-  type ComposerImageItem,
-} from "../imageUpload";
-import { buildPreviewContent, extractFirstHttpUrl, splitTextWithHttpUrls } from "../utils";
+  cleanupTempUploadKeys,
+  useComposerMedia,
+  useContentHistory,
+  useIsDesktop,
+} from "./composer/useComposerMedia";
+import { useLinkPreview } from "./composer/useLinkPreview";
+
+type ActiveToolPanel = "ai" | "link" | "media" | "thread" | "tag" | null;
+
+const MANUAL_DRAFT_STORAGE_KEY = "yvr_manual_post_draft_v1";
+const MAX_GEMINI_REF_IMAGES = 4;
+
+interface SavedManualDraft {
+  content: string;
+  manualSourceText: string;
+  sourceUrl: string;
+  includeSourceUrl: boolean;
+  linkInFirstReply: boolean;
+  channelId: string;
+  topicTag: string;
+  threadReplies: string[];
+  savedAt: number;
+}
+
+function readSavedManualDraft(): SavedManualDraft | null {
+  try {
+    const raw = window.sessionStorage.getItem(MANUAL_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedManualDraft>;
+    const hasContent =
+      Boolean(parsed.content?.trim()) ||
+      Boolean(parsed.manualSourceText?.trim()) ||
+      Boolean(parsed.threadReplies?.some((t) => t?.trim()));
+    if (!hasContent) return null;
+    return {
+      content: String(parsed.content ?? ""),
+      manualSourceText: String(parsed.manualSourceText ?? ""),
+      sourceUrl: String(parsed.sourceUrl ?? ""),
+      includeSourceUrl: Boolean(parsed.includeSourceUrl),
+      linkInFirstReply: Boolean(parsed.linkInFirstReply),
+      channelId: String(parsed.channelId ?? ""),
+      topicTag: String(parsed.topicTag ?? DEFAULT_TOPIC_TAG),
+      threadReplies: Array.isArray(parsed.threadReplies)
+        ? parsed.threadReplies.map((t) => String(t ?? "")).slice(0, MAX_THREAD_CHAIN_REPLIES)
+        : [],
+      savedAt: Number(parsed.savedAt ?? Date.now()),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearSavedManualDraft(): void {
+  try {
+    window.sessionStorage.removeItem(MANUAL_DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface PostEditorModalProps {
   draft: PostComposeDraft | null; // null = compose manual new Threads post
   channels: Channel[];
-  defaultEmoji: EmojiLevel;
   username: string | null;
   r2UploadsConfigured: boolean;
   onClose: () => void;
@@ -67,7 +115,6 @@ interface PostEditorModalProps {
 export function PostEditorModal({
   draft,
   channels,
-  defaultEmoji,
   username,
   r2UploadsConfigured,
   onClose,
@@ -75,20 +122,15 @@ export function PostEditorModal({
   onApprovalUpdated,
   notify,
 }: PostEditorModalProps) {
+  const isApprovalMode = Boolean(draft?.approval_id);
+  const isFeedMode = Boolean(draft?.feed_item_id);
+  const isEventMode = Boolean(draft?.is_event);
+  const isManualMode = !isFeedMode;
+
   const [content, setContent] = useState(draft?.content ?? "");
   const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
-  const [emojiLevel, setEmojiLevel] = useState<EmojiLevel>(
-    (draft?.emoji_level ?? defaultEmoji) === "none" ? "none" : "light"
-  );
   const [topicTag, setTopicTag] = useState(draft?.topic_tag || DEFAULT_TOPIC_TAG);
-  const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(draft?.media_type ?? "TEXT");
-  const [images, setImages] = useState<ComposerImageItem[]>(() =>
-    draft?.image_url?.trim()
-      ? [{ id: crypto.randomUUID(), url: draft.image_url.trim(), r2Key: null, sizeKb: null }]
-      : []
-  );
-  const [imageUrlInput, setImageUrlInput] = useState("");
   const [sourceUrl, setSourceUrl] = useState(draft?.source_url ?? "");
   const [includeSourceUrl, setIncludeSourceUrl] = useState<boolean>(
     draft?.include_source_url ?? false
@@ -98,96 +140,104 @@ export function PostEditorModal({
   );
   const [threadReplies, setThreadReplies] = useState<Array<{ id: string; text: string }>>([]);
   const [customInstruction, setCustomInstruction] = useState("");
-  const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
-  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
+  const [manualSourceText, setManualSourceText] = useState("");
 
-  const [uploadingCount, setUploadingCount] = useState(0);
+  // Collapsible toolbar panel state: Manual mode starts with AI panel open; Feed/Approval/Event start content-first
+  const [activePanel, setActivePanel] = useState<ActiveToolPanel>(() =>
+    isManualMode ? "ai" : null
+  );
+
+  // Recoverable session draft for manual mode
+  const [recoverableDraft, setRecoverableDraft] = useState<SavedManualDraft | null>(() =>
+    isManualMode ? readSavedManualDraft() : null
+  );
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+
   const [geminiRefImages, setGeminiRefImages] = useState<ComposerImageItem[]>([]);
   const [uploadingRefCount, setUploadingRefCount] = useState(0);
-  const [dragActive, setDragActive] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [activeQuickChip, setActiveQuickChip] = useState<string | null>(null);
-  const [manualSourceText, setManualSourceText] = useState("");
   const [publishing, setPublishing] = useState(false);
   const [savingApproval, setSavingApproval] = useState(false);
-  const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
-  const isApprovalMode = Boolean(draft?.approval_id);
-  const isFeedMode = Boolean(draft?.feed_item_id);
-  const isEventMode = Boolean(draft?.is_event);
-  const uploadingImage = uploadingCount > 0;
-  const uploadingRefImage = uploadingRefCount > 0;
-  const MAX_GEMINI_REF_IMAGES = 4;
-
-  const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
-  const [linkPreviewState, setLinkPreviewState] = useState<{
-    requestedUrl: string;
-    data: LinkPreviewData;
-  } | null>(null);
-  const [loadingLinkPreview, setLoadingLinkPreview] = useState(false);
-  const [linkPreviewImgFailed, setLinkPreviewImgFailed] = useState(false);
-  const [linkPreviewFaviconFailed, setLinkPreviewFaviconFailed] = useState(false);
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
-  const previewCacheRef = useRef<Map<string, LinkPreviewData>>(new Map());
-  const imagesRef = useRef<ComposerImageItem[]>([]);
   const geminiRefImagesRef = useRef<ComposerImageItem[]>([]);
-  const cleanedUpOnExitRef = useRef(false);
-  const copyTimerRef = useRef<number | null>(null);
-  imagesRef.current = images;
   geminiRefImagesRef.current = geminiRefImages;
 
-  // Safety cleanup of any abandoned temporary R2 images & copy timer if modal unmounts unexpectedly
+  const isDesktop = useIsDesktop();
+  const uploadingRefImage = uploadingRefCount > 0;
+
+  const history = useContentHistory(draft?.content ?? "", 5);
+
+  const handleImagesAdded = useCallback(() => {
+    setMediaType("IMAGE");
+    setActivePanel("media");
+  }, []);
+
+  const media = useComposerMedia({
+    initialImageUrl: draft?.image_url,
+    r2UploadsConfigured,
+    onImagesAdded: handleImagesAdded,
+    notify,
+  });
+
+  // Clean up abandoned Gemini reference images on unexpected unmount
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      if (cleanedUpOnExitRef.current) return;
-      const keys = [
-        ...imagesRef.current.map((img) => img.r2Key),
-        ...geminiRefImagesRef.current.map((img) => img.r2Key),
-      ];
-      for (const key of keys) {
-        if (!key) continue;
-        void api.deleteUploadedImage({ key }).catch(() => undefined);
+      if (geminiRefImagesRef.current.length > 0) {
+        cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
       }
     };
   }, []);
 
-  async function handleCopySourceUrl() {
-    if (!trimmedSourceUrl) return;
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(trimmedSourceUrl);
-      } else {
-        const textarea = document.createElement("textarea");
-        textarea.value = trimmedSourceUrl;
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        textarea.select();
-        document.execCommand("copy");
-        document.body.removeChild(textarea);
+  // Auto-save manual compose draft to sessionStorage (debounced 350ms)
+  useEffect(() => {
+    if (!isManualMode) return;
+    const hasData =
+      Boolean(content.trim()) ||
+      Boolean(manualSourceText.trim()) ||
+      threadReplies.some((r) => Boolean(r.text.trim()));
+    const timer = window.setTimeout(() => {
+      if (!hasData) {
+        clearSavedManualDraft();
+        return;
       }
-      setCopiedSourceUrl(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+      try {
+        const payload: SavedManualDraft = {
+          content,
+          manualSourceText,
+          sourceUrl,
+          includeSourceUrl,
+          linkInFirstReply,
+          channelId,
+          topicTag,
+          threadReplies: threadReplies.map((r) => r.text),
+          savedAt: Date.now(),
+        };
+        window.sessionStorage.setItem(MANUAL_DRAFT_STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // Ignore quota errors
       }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedSourceUrl(false);
-      }, 1500);
-      notify("success", "已複製連結");
-    } catch {
-      notify("error", "複製連結失敗，請手動複製");
-    }
-  }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    isManualMode,
+    content,
+    manualSourceText,
+    sourceUrl,
+    includeSourceUrl,
+    linkInFirstReply,
+    channelId,
+    topicTag,
+    threadReplies,
+  ]);
 
-  const selectedChannel = channels.find((c) => c.id === channelId) ?? null;
+  const selectedChannel = useMemo(
+    () => channels.find((c) => c.id === channelId) ?? null,
+    [channels, channelId]
+  );
 
-  // Live preview automatically prepends 【XX台】 and optionally appends custom/source URL at the end
   const trimmedSourceUrl = sourceUrl.trim();
   const effectiveLinkInFirstReply = Boolean(
     includeSourceUrl && linkInFirstReply && trimmedSourceUrl
@@ -195,44 +245,134 @@ export function PostEditorModal({
   const appendLinkToMainBody = Boolean(
     includeSourceUrl && !linkInFirstReply && trimmedSourceUrl
   );
-  const finalPreviewText = buildPreviewContent({
-    body: content,
-    channelName: selectedChannel?.name ?? null,
-    includeSourceUrl: appendLinkToMainBody,
-    sourceUrl: trimmedSourceUrl || null,
-  });
+
+  const finalPreviewText = useMemo(
+    () =>
+      buildPreviewContent({
+        body: content,
+        channelName: selectedChannel?.name ?? null,
+        includeSourceUrl: appendLinkToMainBody,
+        sourceUrl: trimmedSourceUrl || null,
+      }),
+    [content, selectedChannel?.name, appendLinkToMainBody, trimmedSourceUrl]
+  );
+
+  // Defer preview text updates so typing remains 60fps even with long text & link cards
+  const deferredPreviewText = useDeferredValue(finalPreviewText);
 
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
-  const nonEmptyThreadReplies = threadReplies
-    .map((r) => r.text.trim())
-    .filter(Boolean)
-    .slice(0, MAX_THREAD_CHAIN_REPLIES);
+  const nonEmptyThreadReplies = useMemo(
+    () =>
+      threadReplies
+        .map((r) => r.text.trim())
+        .filter(Boolean)
+        .slice(0, MAX_THREAD_CHAIN_REPLIES),
+    [threadReplies]
+  );
   const hasOverLimitReply = threadReplies.some((r) => r.text.trim().length > 500);
-  const previewReplyItems: Array<{
-    key: string;
-    label: string;
-    text: string;
-    isLinkReply: boolean;
-  }> = [
-    ...nonEmptyThreadReplies.map((text, idx) => ({
-      key: `reply-${idx}`,
-      label: `續篇 #${idx + 2}`,
-      text,
-      isLinkReply: false,
-    })),
-    ...(effectiveLinkInFirstReply
-      ? [
-          {
-            key: "first-reply-link",
-            label: nonEmptyThreadReplies.length === 0 ? "首則留言連結" : "串文末則連結",
-            text: `🔗 ${trimmedSourceUrl}`,
-            isLinkReply: true,
-          },
-        ]
-      : []),
-  ];
+
+  const previewReplyItems = useMemo<PreviewReplyItem[]>(
+    () => [
+      ...nonEmptyThreadReplies.map((text, idx) => ({
+        key: `reply-${idx}`,
+        label: `續篇 #${idx + 2}`,
+        text,
+        isLinkReply: false,
+      })),
+      ...(effectiveLinkInFirstReply
+        ? [
+            {
+              key: "first-reply-link",
+              label: nonEmptyThreadReplies.length === 0 ? "首則留言連結" : "串文末則連結",
+              text: `🔗 ${trimmedSourceUrl}`,
+              isLinkReply: true,
+            },
+          ]
+        : []),
+    ],
+    [nonEmptyThreadReplies, effectiveLinkInFirstReply, trimmedSourceUrl]
+  );
   const totalChainPosts = 1 + previewReplyItems.length;
+
+  const effectiveMediaType: "TEXT" | "IMAGE" =
+    mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
+
+  const firstUrlInText = useMemo(
+    () => extractFirstHttpUrl(deferredPreviewText),
+    [deferredPreviewText]
+  );
+
+  const linkPreview = useLinkPreview({
+    detectedUrl: firstUrlInText,
+    enabled: effectiveMediaType === "TEXT",
+    fallbackTitle: draft?.feed_title ?? undefined,
+  });
+
+  const hasUnsavedChanges = useMemo(() => {
+    const hasNewTempImage = media.images.some((img) => Boolean(img.r2Key));
+    const hasReplies = threadReplies.some((r) => Boolean(r.text.trim()));
+    if (isManualMode) {
+      return (
+        Boolean(content.trim()) ||
+        Boolean(manualSourceText.trim()) ||
+        hasNewTempImage ||
+        hasReplies
+      );
+    }
+    return content !== (draft?.content ?? "") || hasNewTempImage || hasReplies;
+  }, [isManualMode, content, manualSourceText, media.images, threadReplies, draft?.content]);
+
+  const forceCloseModal = useCallback(() => {
+    media.markCommitted();
+    cleanupTempUploadKeys([
+      ...media.imagesRef.current.map((img) => img.r2Key),
+      ...geminiRefImagesRef.current.map((img) => img.r2Key),
+    ]);
+    geminiRefImagesRef.current = [];
+    onClose();
+  }, [media, onClose]);
+
+  const requestCloseModal = useCallback(() => {
+    if (publishing || savingApproval) return;
+    if (hasUnsavedChanges && !confirmDiscard) {
+      setConfirmDiscard(true);
+      return;
+    }
+    forceCloseModal();
+  }, [publishing, savingApproval, hasUnsavedChanges, confirmDiscard, forceCloseModal]);
+
+  // Reset inline discard confirmation if user starts typing again
+  useEffect(() => {
+    if (confirmDiscard) setConfirmDiscard(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [content, manualSourceText, threadReplies]);
+
+  function handleRestoreSavedDraft() {
+    if (!recoverableDraft) return;
+    setContent(recoverableDraft.content);
+    setManualSourceText(recoverableDraft.manualSourceText);
+    setSourceUrl(recoverableDraft.sourceUrl);
+    setIncludeSourceUrl(recoverableDraft.includeSourceUrl);
+    setLinkInFirstReply(recoverableDraft.linkInFirstReply);
+    if (recoverableDraft.channelId) setChannelId(recoverableDraft.channelId);
+    if (recoverableDraft.topicTag) setTopicTag(recoverableDraft.topicTag);
+    if (recoverableDraft.threadReplies.length > 0) {
+      setThreadReplies(
+        recoverableDraft.threadReplies.map((text) => ({ id: crypto.randomUUID(), text }))
+      );
+    }
+    if (recoverableDraft.content.trim()) {
+      history.resetHistory(recoverableDraft.content);
+    }
+    setRecoverableDraft(null);
+    notify("info", "已恢復上次未發佈的手動草稿");
+  }
+
+  function handleDismissSavedDraft() {
+    clearSavedManualDraft();
+    setRecoverableDraft(null);
+  }
 
   function handleAddThreadReply() {
     if (threadReplies.length >= MAX_THREAD_CHAIN_REPLIES) return;
@@ -257,133 +397,6 @@ export function PostEditorModal({
       return next;
     });
   }
-
-  const effectiveMediaType: "TEXT" | "IMAGE" =
-    mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
-  const firstUrlInText = extractFirstHttpUrl(finalPreviewText);
-  const detectedLinkUrl = effectiveMediaType === "TEXT" ? firstUrlInText : null;
-  const isLinkDismissed = Boolean(detectedLinkUrl && dismissedLinkUrls[detectedLinkUrl]);
-  const activeLinkAttachment =
-    effectiveMediaType === "TEXT" && detectedLinkUrl && !isLinkDismissed
-      ? detectedLinkUrl
-      : null;
-
-  const activeLinkPreview =
-    activeLinkAttachment && linkPreviewState?.requestedUrl === activeLinkAttachment
-      ? linkPreviewState.data
-      : null;
-
-  useEffect(() => {
-    if (!activeLinkAttachment) {
-      setLoadingLinkPreview(false);
-      return;
-    }
-
-    const cached = previewCacheRef.current.get(activeLinkAttachment);
-    if (cached) {
-      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: cached });
-      setLinkPreviewImgFailed(false);
-      setLinkPreviewFaviconFailed(false);
-      setLoadingLinkPreview(false);
-      return;
-    }
-
-    let cancelled = false;
-    setLoadingLinkPreview(true);
-
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await api.getLinkPreview(activeLinkAttachment);
-        if (cancelled) return;
-        previewCacheRef.current.set(activeLinkAttachment, res.preview);
-        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: res.preview });
-        setLinkPreviewImgFailed(false);
-        setLinkPreviewFaviconFailed(false);
-      } catch {
-        if (cancelled) return;
-        try {
-          const parsed = new URL(activeLinkAttachment);
-          const domain = parsed.hostname.replace(/^www\./i, "");
-          const fallback: LinkPreviewData = {
-            url: activeLinkAttachment,
-            domain,
-            title: domain,
-            description: null,
-            imageUrl: null,
-            siteName: domain,
-            faviconUrl: `${parsed.origin}/favicon.ico`,
-          };
-          setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: fallback });
-          setLinkPreviewImgFailed(false);
-          setLinkPreviewFaviconFailed(false);
-        } catch {
-          setLinkPreviewState(null);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingLinkPreview(false);
-        }
-      }
-    }, 350);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [activeLinkAttachment]);
-
-  function handleDismissLinkPreview() {
-    if (!detectedLinkUrl) return;
-    setDismissedLinkUrls((prev) => ({ ...prev, [detectedLinkUrl]: true }));
-  }
-
-  function handleRestoreLinkPreview() {
-    if (!detectedLinkUrl) return;
-    setDismissedLinkUrls((prev) => {
-      const next = { ...prev };
-      delete next[detectedLinkUrl];
-      return next;
-    });
-  }
-
-  function cleanupTempUploadKeys(keys: Array<string | null | undefined>) {
-    for (const key of keys) {
-      if (!key) continue;
-      void api.deleteUploadedImage({ key }).catch(() => undefined);
-    }
-  }
-
-  function handleCloseModal() {
-    cleanedUpOnExitRef.current = true;
-    // Delete all abandoned temporary R2 images (both post attachments & Gemini reference images)
-    cleanupTempUploadKeys([
-      ...images.map((img) => img.r2Key),
-      ...geminiRefImages.map((img) => img.r2Key),
-    ]);
-    onClose();
-  }
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        !topicMenuOpen &&
-        !publishing &&
-        !regenerating &&
-        !uploadingImage &&
-        !uploadingRefImage
-      ) {
-        cleanedUpOnExitRef.current = true;
-        cleanupTempUploadKeys([
-          ...imagesRef.current.map((img) => img.r2Key),
-          ...geminiRefImagesRef.current.map((img) => img.r2Key),
-        ]);
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [topicMenuOpen, publishing, regenerating, uploadingImage, uploadingRefImage, onClose]);
 
   async function handleRefImageFilesSelected(fileList: FileList | File[] | null | undefined) {
     if (!fileList || fileList.length === 0) return;
@@ -444,143 +457,6 @@ export function PostEditorModal({
     setGeminiRefImages((prev) => prev.filter((img) => img.id !== id));
   }
 
-  async function handleImageFilesSelected(fileList: FileList | File[] | null | undefined) {
-    if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList).filter((f) => f.type.startsWith("image/"));
-    if (files.length === 0) {
-      notify("error", "請選擇圖片檔案（JPG、PNG、WebP 等）");
-      return;
-    }
-    if (!r2UploadsConfigured) {
-      notify("error", "尚未偵測到 R2_PUBLIC_BASE_URL，請確認 GitHub Secret 已同步部署");
-      return;
-    }
-
-    const remainingSlots = MAX_THREADS_CAROUSEL_IMAGES - images.length;
-    if (remainingSlots <= 0) {
-      notify("error", `單則 Threads 帖文最多可附帶 ${MAX_THREADS_CAROUSEL_IMAGES} 張圖片`);
-      return;
-    }
-
-    const toUpload = files.slice(0, remainingSlots);
-    if (files.length > remainingSlots) {
-      notify("info", `已達 ${MAX_THREADS_CAROUSEL_IMAGES} 張上限，本次僅上傳前 ${toUpload.length} 張`);
-    }
-
-    setUploadingCount((c) => c + toUpload.length);
-    const added: ComposerImageItem[] = [];
-    let failedCount = 0;
-
-    try {
-      for (const file of toUpload) {
-        try {
-          const { blob, filename } = await prepareImageForThreads(file);
-          const uploaded = await api.uploadImage(blob, filename);
-          added.push({
-            id: crypto.randomUUID(),
-            url: uploaded.url,
-            r2Key: uploaded.key,
-            sizeKb: Math.max(1, Math.round(uploaded.sizeBytes / 1024)),
-          });
-        } catch (err) {
-          failedCount++;
-          notify("error", err instanceof Error ? err.message : "部分圖片上傳失敗");
-        } finally {
-          setUploadingCount((c) => Math.max(0, c - 1));
-        }
-      }
-
-      if (added.length > 0) {
-        setMediaType("IMAGE");
-        setImages((prev) => [...prev, ...added].slice(0, MAX_THREADS_CAROUSEL_IMAGES));
-        setImgDimensions(null);
-        const totalKb = added.reduce((s, a) => s + (a.sizeKb ?? 0), 0);
-        notify(
-          "success",
-          added.length === 1
-            ? `已新增 1 張圖片至 R2（${totalKb} KB）`
-            : `已新增 ${added.length} 張圖片至 R2（共 ${totalKb} KB）${failedCount > 0 ? `，${failedCount} 張失敗` : ""}`
-        );
-      }
-    } finally {
-      if (fileInputRef.current) {
-        fileInputRef.current.value = "";
-      }
-    }
-  }
-
-  function handleAddImageUrl() {
-    const trimmed = imageUrlInput.trim();
-    if (!trimmed) return;
-    if (!/^https?:\/\//i.test(trimmed)) {
-      notify("error", "請輸入有效的公開圖片網址（https://...）");
-      return;
-    }
-    if (images.length >= MAX_THREADS_CAROUSEL_IMAGES) {
-      notify("error", `單則帖文最多支援 ${MAX_THREADS_CAROUSEL_IMAGES} 張圖片`);
-      return;
-    }
-    if (images.some((img) => img.url === trimmed)) {
-      notify("info", "此圖片網址已在清單中");
-      return;
-    }
-    setMediaType("IMAGE");
-    setImages((prev) => [
-      ...prev,
-      { id: crypto.randomUUID(), url: trimmed, r2Key: null, sizeKb: null },
-    ]);
-    setImageUrlInput("");
-    setImgDimensions(null);
-  }
-
-  function handleRemoveImage(id: string) {
-    const target = images.find((img) => img.id === id);
-    if (target?.r2Key) {
-      cleanupTempUploadKeys([target.r2Key]);
-    }
-    setImages((prev) => prev.filter((img) => img.id !== id));
-    setFailedImageIds((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-    setImgDimensions(null);
-  }
-
-  function handleMoveImage(index: number, delta: -1 | 1) {
-    const targetIdx = index + delta;
-    if (targetIdx < 0 || targetIdx >= images.length) return;
-    setImages((prev) => {
-      const copy = [...prev];
-      const [item] = copy.splice(index, 1);
-      copy.splice(targetIdx, 0, item);
-      return copy;
-    });
-  }
-
-  function handleClearAllImages() {
-    cleanupTempUploadKeys(images.map((img) => img.r2Key));
-    setImages([]);
-    setFailedImageIds({});
-    setImgDimensions(null);
-  }
-
-  function handlePaste(e: React.ClipboardEvent) {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const pastedFiles: File[] = [];
-    for (const item of items) {
-      if (item.type.startsWith("image/")) {
-        const pastedFile = item.getAsFile();
-        if (pastedFile) pastedFiles.push(pastedFile);
-      }
-    }
-    if (pastedFiles.length > 0) {
-      e.preventDefault();
-      void handleImageFilesSelected(pastedFiles);
-    }
-  }
-
   async function handleGenerateManual(overrideInstruction?: string, chipLabel?: string) {
     const targetUrl = sourceUrl.trim();
     const trimmedManual = manualSourceText.trim();
@@ -602,15 +478,16 @@ export function PostEditorModal({
         url: targetUrl || undefined,
         sourceText: trimmedManual || undefined,
         channelId: channelId || null,
-        emojiLevel,
         includeSourceUrl: appendLinkToMainBody,
         customInstruction: trimmedCustom || undefined,
         currentContent: currentDraft || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
+      history.recordVersion(content, res.content);
       setContent(res.content);
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
+        geminiRefImagesRef.current = [];
       }
       const refSuffix =
         (res.cleanedReferenceImages ?? 0) > 0
@@ -645,15 +522,16 @@ export function PostEditorModal({
     try {
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
-        emojiLevel,
         includeSourceUrl: appendLinkToMainBody,
         customInstruction: effectiveInstruction || undefined,
         currentContent: currentDraft || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
+      history.recordVersion(content, res.draft.content);
       setContent(res.draft.content);
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
+        geminiRefImagesRef.current = [];
       }
       const refSuffix =
         (res.cleanedReferenceImages ?? 0) > 0
@@ -673,15 +551,15 @@ export function PostEditorModal({
     }
   }
 
-  async function handleSaveApprovalDraft() {
-    if (!draft?.approval_id) return;
+  const handleSaveApprovalDraft = useCallback(async () => {
+    if (!draft?.approval_id || savingApproval || publishing) return;
     if (!content.trim()) {
       notify("error", "請輸入帖文內容");
       return;
     }
     setSavingApproval(true);
     try {
-      const finalMediaType = mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
+      const finalMediaType = mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
       const res = await api.updateApproval(draft.approval_id, {
         channel_id: channelId || null,
         content,
@@ -689,16 +567,14 @@ export function PostEditorModal({
         source_url: trimmedSourceUrl || null,
         include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
         link_in_first_reply: effectiveLinkInFirstReply,
-        emoji_level: emojiLevel,
         media_type: finalMediaType,
-        image_url: finalMediaType === "IMAGE" ? images[0]?.url ?? null : null,
+        image_url: finalMediaType === "IMAGE" ? media.images[0]?.url ?? null : null,
       });
       if (finalMediaType === "IMAGE") {
-        // Preserve saved image in R2 if kept on the approval draft
-        cleanedUpOnExitRef.current = true;
+        media.markCommitted();
       }
-      if (geminiRefImages.length > 0) {
-        cleanupTempUploadKeys(geminiRefImages.map((img) => img.r2Key));
+      if (geminiRefImagesRef.current.length > 0) {
+        cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
         setGeminiRefImages([]);
         geminiRefImagesRef.current = [];
       }
@@ -710,26 +586,41 @@ export function PostEditorModal({
     } finally {
       setSavingApproval(false);
     }
-  }
+  }, [
+    draft?.approval_id,
+    savingApproval,
+    publishing,
+    content,
+    mediaType,
+    media,
+    channelId,
+    topicTag,
+    trimmedSourceUrl,
+    includeSourceUrl,
+    effectiveLinkInFirstReply,
+    onApprovalUpdated,
+    notify,
+    onClose,
+  ]);
 
-  async function handlePublish() {
+  const handlePublish = useCallback(async () => {
+    if (publishing || savingApproval || media.uploadingImage) return;
     if (!content.trim()) {
       notify("error", "請輸入帖文內容");
       return;
     }
     if (isOverLimit) {
-      notify("error", `最終帖文長度 ${charCount} 字元，不可超過 500 字元`);
+      notify("error", `最終帖文長度 ${charCount} 字元，超過 Threads 500 字元上限`);
       return;
     }
     if (hasOverLimitReply) {
-      notify("error", "有串文續篇超過 500 字元上限，請縮短後再發佈");
+      notify("error", "部分串文續篇超過 Threads 500 字元上限，請先精簡後再發佈");
       return;
     }
-
     setPublishing(true);
     try {
-      const finalMediaType = mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
-      const finalUrls = finalMediaType === "IMAGE" ? images.map((img) => img.url) : [];
+      const finalMediaType = mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
+      const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
       const publishRes = await api.publishDirectPost({
         content,
         channel_id: channelId || null,
@@ -738,25 +629,28 @@ export function PostEditorModal({
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
         image_urls: finalUrls,
-        link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
+        link_attachment: finalMediaType === "TEXT" ? linkPreview.activeLinkAttachment : null,
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
         source_url: trimmedSourceUrl || null,
         include_source_url: appendLinkToMainBody,
         link_in_first_reply: effectiveLinkInFirstReply,
         thread_replies: nonEmptyThreadReplies.length > 0 ? nonEmptyThreadReplies : undefined,
       });
-      // If user uploaded temp R2 images but switched back to TEXT before publishing, clean them up
-      cleanedUpOnExitRef.current = true;
+
+      media.markCommitted();
       if (finalMediaType !== "IMAGE") {
-        cleanupTempUploadKeys(images.map((img) => img.r2Key));
+        cleanupTempUploadKeys(media.images.map((img) => img.r2Key));
       }
-      if (geminiRefImages.length > 0) {
-        cleanupTempUploadKeys(geminiRefImages.map((img) => img.r2Key));
+      if (geminiRefImagesRef.current.length > 0) {
+        cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
         setGeminiRefImages([]);
         geminiRefImagesRef.current = [];
       }
-      setImages([]);
-      imagesRef.current = [];
+      if (isManualMode) {
+        clearSavedManualDraft();
+      }
+      media.setImages([]);
+
       const replyErrors = publishRes.replyErrors ?? [];
       const repliesCount = publishRes.publishedRepliesCount ?? 0;
       if (replyErrors.length > 0) {
@@ -798,23 +692,110 @@ export function PostEditorModal({
     } finally {
       setPublishing(false);
     }
+  }, [
+    publishing,
+    savingApproval,
+    media,
+    content,
+    isOverLimit,
+    charCount,
+    hasOverLimitReply,
+    mediaType,
+    channelId,
+    draft?.approval_id,
+    draft?.feed_item_id,
+    linkPreview.activeLinkAttachment,
+    topicTag,
+    trimmedSourceUrl,
+    appendLinkToMainBody,
+    effectiveLinkInFirstReply,
+    nonEmptyThreadReplies,
+    isManualMode,
+    notify,
+    onPublished,
+    onClose,
+  ]);
+
+  // Global keyboard shortcuts: Esc (safe close), Cmd/Ctrl+S (save approval), Cmd/Ctrl+Enter (publish)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (publishing || regenerating || media.uploadingImage || uploadingRefImage) return;
+        e.preventDefault();
+        requestCloseModal();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && isApprovalMode) {
+        e.preventDefault();
+        void handleSaveApprovalDraft();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        const target = e.target as HTMLElement | null;
+        if (target?.dataset.composerRole === "ai-input") return;
+        e.preventDefault();
+        void handlePublish();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    publishing,
+    regenerating,
+    media.uploadingImage,
+    uploadingRefImage,
+    isApprovalMode,
+    requestCloseModal,
+    handleSaveApprovalDraft,
+    handlePublish,
+  ]);
+
+  function togglePanel(panel: Exclude<ActiveToolPanel, null>) {
+    if (panel === "thread" && activePanel !== "thread" && threadReplies.length === 0) {
+      setThreadReplies([{ id: crypto.randomUUID(), text: "" }]);
+    }
+    setActivePanel((prev) => (prev === panel ? null : panel));
   }
+
+  const canRunGemini = isFeedMode
+    ? true
+    : Boolean(manualSourceText.trim()) || geminiRefImages.length > 0;
+  const generateTooltip = isFeedMode
+    ? "重新生成"
+    : content.trim()
+      ? "以 Gemini 重新生成"
+      : "以 Gemini 生成帖文";
+
+  const linkPillStatus = !trimmedSourceUrl || !includeSourceUrl
+    ? "無"
+    : linkInFirstReply
+      ? "首則"
+      : "文末";
+
+  const shouldRenderPreview = isDesktop || mobilePane === "preview";
 
   return (
     <div
       className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-6"
-      onPaste={handlePaste}
+      onPaste={(e) => {
+        media.handlePasteImages(e);
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) requestCloseModal();
+      }}
     >
       <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 sm:px-5 py-3">
-          <h2 className="min-w-0 truncate text-sm sm:text-base font-semibold text-slate-900">
-            {isApprovalMode
-              ? "編輯審批帖文並發佈"
-              : isFeedMode
-                ? "編輯並發佈 Threads 帖文"
-                : "新增 Threads 帖文"}
-          </h2>
+          <div className="flex min-w-0 items-center gap-2">
+            <h2 className="min-w-0 truncate text-sm sm:text-base font-semibold text-slate-900">
+              {isApprovalMode
+                ? "編輯審批帖文並發佈"
+                : isFeedMode
+                  ? "編輯並發佈 Threads 帖文"
+                  : "新增 Threads 帖文"}
+            </h2>
+          </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <div className="inline-flex lg:hidden rounded-lg border border-slate-200 bg-slate-100 p-0.5">
               <button
@@ -842,7 +823,7 @@ export function PostEditorModal({
             </div>
             <button
               type="button"
-              onClick={handleCloseModal}
+              onClick={requestCloseModal}
               title="關閉"
               aria-label="關閉"
               className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -854,12 +835,13 @@ export function PostEditorModal({
 
         {/* Body */}
         <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto overscroll-contain p-3.5 sm:p-5 lg:grid-cols-12">
-          {/* Left: Editor */}
+          {/* Left: Content-First Editor */}
           <div
-            className={`min-w-0 space-y-3.5 lg:col-span-7 ${
+            className={`min-w-0 space-y-3 lg:col-span-7 ${
               mobilePane === "preview" ? "hidden lg:block" : ""
             }`}
           >
+            {/* Source reference strip (feed / event / approval mode) */}
             {isFeedMode && draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
@@ -895,445 +877,59 @@ export function PostEditorModal({
               </div>
             )}
 
-            {isEventMode ? (
-              /* Event Composer Top Row: 分台 + Threads 主題標籤 + 帖文類型（圖示按鈕） */
-              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.35fr)_auto] items-end gap-2 sm:gap-2.5">
-                <div className="min-w-0">
-                  <label className="mb-1 block truncate text-xs font-medium text-slate-600">
-                    分台
-                  </label>
-                  <select
-                    value={channelId}
-                    onChange={(e) => setChannelId(e.target.value)}
-                    className="h-9 sm:h-[34px] w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 text-xs focus:border-slate-900 focus:outline-none"
+            {/* Recoverable manual draft banner */}
+            {isManualMode && recoverableDraft && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-900">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <RotateCcw className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                  發現上次未發佈的手動草稿
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleRestoreSavedDraft}
+                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
                   >
-                    <option value="">不指定分台</option>
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id}>
-                        {ch.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="relative min-w-0">
-                  <label className="mb-1 flex items-center gap-1 truncate text-xs font-medium text-slate-600">
-                    <Tag className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">Threads 主題標籤</span>
-                  </label>
-                  <div className="relative flex items-center">
-                    <input
-                      type="text"
-                      role="combobox"
-                      aria-expanded={topicMenuOpen}
-                      aria-autocomplete="list"
-                      value={topicTag}
-                      onFocus={() => setTopicMenuOpen(true)}
-                      onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                      onChange={(e) => setTopicTag(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") setTopicMenuOpen(false);
-                      }}
-                      placeholder={DEFAULT_TOPIC_TAG}
-                      className="h-9 sm:h-[34px] w-full rounded-xl border border-slate-300 bg-white pl-2.5 pr-7 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="展開預設主題標籤"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setTopicMenuOpen((open) => !open);
-                      }}
-                      className="absolute right-1 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    >
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
-                      />
-                    </button>
-                  </div>
-                  {topicMenuOpen && (
-                    <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                      {PRESET_TOPIC_TAGS.map((tag) => {
-                        const active = topicTag.trim() === tag;
-                        return (
-                          <button
-                            key={tag}
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setTopicTag(tag);
-                              setTopicMenuOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
-                              active
-                                ? "bg-slate-100 font-semibold text-slate-900"
-                                : "text-slate-700 hover:bg-slate-50"
-                            }`}
-                          >
-                            <span>{tag}</span>
-                            {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="shrink-0">
-                  <label className="mb-1 flex items-center gap-1 whitespace-nowrap text-xs font-medium text-slate-600">
-                    帖文類型
-                  </label>
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setMediaType("TEXT")}
-                      title="純文字"
-                      aria-label="純文字"
-                      aria-pressed={mediaType === "TEXT"}
-                      className={`inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
-                        mediaType === "TEXT"
-                          ? "border-slate-900 bg-slate-900 text-white"
-                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      }`}
-                    >
-                      <FileText className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMediaType("IMAGE")}
-                      title={images.length > 0 ? `附圖片（已加入 ${images.length} 張）` : "附圖片"}
-                      aria-label="附圖片"
-                      aria-pressed={mediaType === "IMAGE"}
-                      className={`relative inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
-                        mediaType === "IMAGE"
-                          ? "border-slate-900 bg-slate-900 text-white"
-                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      }`}
-                    >
-                      <ImageIcon className="h-4 w-4" />
-                      {images.length > 0 && (
-                        <span
-                          className={`absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold ${
-                            mediaType === "IMAGE"
-                              ? "bg-indigo-500 text-white"
-                              : "bg-slate-900 text-white"
-                          }`}
-                        >
-                          {images.length}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">分台</label>
-                  <select
-                    value={channelId}
-                    onChange={(e) => setChannelId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                    恢復草稿
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDismissSavedDraft}
+                    className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
                   >
-                    <option value="">不指定分台</option>
-                    {channels.map((ch) => (
-                      <option key={ch.id} value={ch.id}>
-                        {ch.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">Emoji</label>
-                  <select
-                    value={emojiLevel}
-                    onChange={(e) => setEmojiLevel(e.target.value as EmojiLevel)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-2 sm:px-2.5 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                  >
-                    {EMOJI_LEVEL_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                    清除
+                  </button>
                 </div>
               </div>
             )}
 
-            {/* Unified single Gemini Generate / Regenerate action bar + Gemini reference images (hidden in Event mode) */}
-            {!isEventMode && (() => {
-              const isManualMode = !isFeedMode;
-              const canRunGemini = isFeedMode
-                ? true
-                : Boolean(manualSourceText.trim()) || geminiRefImages.length > 0;
-              const generateTooltip = isFeedMode
-                ? "重新生成"
-                : content.trim()
-                  ? "以 Gemini 重新生成"
-                  : "以 Gemini 生成帖文";
-              return (
-                <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5">
-                  <input
-                    ref={refFileInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => void handleRefImageFilesSelected(e.target.files)}
-                  />
-
-                  {isManualMode ? (
-                    <div className="space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="text-xs font-medium text-indigo-950">
-                          資訊詳情／Gemini 指令
-                        </label>
-                        <div className="flex items-center gap-2">
-                          {regenerating && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700">
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              生成中...
-                            </span>
-                          )}
-                          {manualSourceText && (
-                            <button
-                              type="button"
-                              onClick={() => setManualSourceText("")}
-                              title="清除文字"
-                              aria-label="清除文字"
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-indigo-100/70 hover:text-slate-700"
-                            >
-                              <Eraser className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <div className="flex items-end gap-2">
-                        <textarea
-                          rows={4}
-                          autoFocus
-                          value={manualSourceText}
-                          onChange={(e) => setManualSourceText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (
-                              (e.ctrlKey || e.metaKey) &&
-                              e.key === "Enter" &&
-                              !regenerating &&
-                              !uploadingRefImage &&
-                              canRunGemini
-                            ) {
-                              e.preventDefault();
-                              void handleRegenerate();
-                            }
-                          }}
-                          placeholder="輸入或貼上新聞、活動、優惠詳情，或直接輸入給 Gemini 的寫作指令..."
-                          className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-base sm:text-xs leading-relaxed text-slate-800 focus:border-indigo-500 focus:outline-none"
-                        />
-                        <div className="flex shrink-0 flex-col gap-1.5">
-                          <button
-                            type="button"
-                            disabled={
-                              uploadingRefImage ||
-                              regenerating ||
-                              !r2UploadsConfigured ||
-                              geminiRefImages.length >= MAX_GEMINI_REF_IMAGES
-                            }
-                            onClick={() => refFileInputRef.current?.click()}
-                            title={
-                              r2UploadsConfigured
-                                ? `加入參考圖片給 Gemini（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES}，生成後自動自 R2 刪除）`
-                                : "尚未設定 R2_PUBLIC_BASE_URL，無法上傳參考圖片"
-                            }
-                            aria-label="加入參考圖片給 Gemini"
-                            className="relative inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-white text-indigo-600 hover:bg-indigo-100/70 disabled:opacity-40"
-                          >
-                            {uploadingRefImage ? (
-                              <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
-                            ) : (
-                              <ImagePlus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            )}
-                            {geminiRefImages.length > 0 && (
-                              <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold text-white">
-                                {geminiRefImages.length}
-                              </span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={regenerating || uploadingRefImage || !canRunGemini}
-                            onClick={() => void handleRegenerate()}
-                            title={generateTooltip}
-                            aria-label={generateTooltip}
-                            className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
-                          >
-                            {regenerating ? (
-                              <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
-                            ) : (
-                              <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={customInstruction}
-                        onChange={(e) => setCustomInstruction(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (
-                            e.key === "Enter" &&
-                            !regenerating &&
-                            !uploadingRefImage &&
-                            canRunGemini
-                          ) {
-                            e.preventDefault();
-                            void handleRegenerate();
-                          }
-                        }}
-                        placeholder="額外指令"
-                        className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 sm:py-1.5 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
-                      />
-                      <button
-                        type="button"
-                        disabled={
-                          uploadingRefImage ||
-                          regenerating ||
-                          !r2UploadsConfigured ||
-                          geminiRefImages.length >= MAX_GEMINI_REF_IMAGES
-                        }
-                        onClick={() => refFileInputRef.current?.click()}
-                        title={
-                          r2UploadsConfigured
-                            ? `加入參考圖片給 Gemini（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES}，生成後自動自 R2 刪除）`
-                            : "尚未設定 R2_PUBLIC_BASE_URL，無法上傳參考圖片"
-                        }
-                        aria-label="加入參考圖片給 Gemini"
-                        className="relative inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-white text-indigo-600 hover:bg-indigo-100/70 disabled:opacity-40"
-                      >
-                        {uploadingRefImage ? (
-                          <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
-                        ) : (
-                          <ImagePlus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                        )}
-                        {geminiRefImages.length > 0 && (
-                          <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold text-white">
-                            {geminiRefImages.length}
-                          </span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={regenerating || uploadingRefImage || !canRunGemini}
-                        onClick={() => void handleRegenerate()}
-                        title={generateTooltip}
-                        aria-label={generateTooltip}
-                        className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
-                      >
-                        {regenerating ? (
-                          <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
-                        ) : (
-                          <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                        )}
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Quick one-click refinement chips (immediately apply targeted edits with Gemini) */}
-                  {(!isManualMode || canRunGemini || Boolean(content.trim())) && (
-                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                      {GEMINI_QUICK_REFINE_CHIPS.map((chip) => {
-                        const chipEnabled = isManualMode
-                          ? canRunGemini || Boolean(content.trim())
-                          : canRunGemini;
-                        const isRunningChip = regenerating && activeQuickChip === chip.label;
-                        return (
-                          <button
-                            key={chip.label}
-                            type="button"
-                            disabled={regenerating || uploadingRefImage || !chipEnabled}
-                            onClick={() => void handleRegenerate(chip.instruction, chip.label)}
-                            title={chip.instruction}
-                            className="inline-flex items-center gap-1 rounded-full border border-indigo-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-indigo-800 transition hover:border-indigo-400 hover:bg-indigo-100/70 disabled:opacity-40"
-                          >
-                            {isRunningChip ? (
-                              <Loader2 className="h-3 w-3 animate-spin text-indigo-600" />
-                            ) : (
-                              <Sparkles className="h-2.5 w-2.5 text-indigo-500" />
-                            )}
-                            <span>{chip.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {(geminiRefImages.length > 0 || uploadingRefImage) && (
-                    <div className="space-y-1.5 border-t border-indigo-100/90 pt-2">
-                      <div className="flex items-center justify-between text-[11px] text-indigo-800/80">
-                        <span>
-                          {uploadingRefImage
-                            ? `上傳參考圖中（尚餘 ${uploadingRefCount} 張）...`
-                            : `Gemini 參考圖（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES} · 生成後自動清除 R2）`}
-                        </span>
-                      </div>
-                      {geminiRefImages.length > 0 && (
-                        <div className="flex gap-2 overflow-x-auto pb-0.5">
-                          {geminiRefImages.map((img, idx) => (
-                            <div
-                              key={img.id}
-                              className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-indigo-200 bg-white"
-                            >
-                              <img
-                                src={img.url}
-                                alt={`參考圖 ${idx + 1}`}
-                                className="h-full w-full object-cover"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveRefImage(img.id)}
-                                title="移除此參考圖"
-                                aria-label={`移除第 ${idx + 1} 張參考圖`}
-                                className="absolute right-0.5 top-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {/* Main Body Textarea */}
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label className="text-xs font-medium text-slate-600">帖文內容</label>
-                <span
-                  className={`text-xs font-mono ${
-                    isOverLimit
-                      ? "font-semibold text-rose-600"
-                      : charCount > 450
-                        ? "text-amber-600"
-                        : "text-slate-400"
-                  }`}
-                >
-                  {charCount} / 500
-                </span>
-              </div>
+            {/* 1. Primary Content-First Post Body Editor */}
+            <div className="space-y-1.5">
+              <CharCapacityBar
+                label="帖文內容"
+                charCount={charCount}
+                versionCount={history.versionCount}
+                versionIndex={history.versionIndex}
+                canStepPrev={history.canStepPrev}
+                canStepNext={history.canStepNext}
+                onStepPrev={() => {
+                  const prev = history.stepPrev();
+                  if (prev !== null) setContent(prev);
+                }}
+                onStepNext={() => {
+                  const next = history.stepNext();
+                  if (next !== null) setContent(next);
+                }}
+              />
               <textarea
-                rows={7}
+                rows={isManualMode && !content.trim() ? 5 : 7}
+                autoFocus={!isManualMode}
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 placeholder={
                   isFeedMode
-                    ? "輸入或由 Gemini 生成 Threads 帖文內容（亦可直接貼上截圖）..."
-                    : "點擊上方 ✨ 由 Gemini 生成帖文，或直接手動撰寫內容（亦可貼上截圖）..."
+                    ? "輸入或微調 Threads 帖文內容（可直接貼上截圖，Cmd/Ctrl+Enter 發佈）..."
+                    : "直接撰寫 Threads 帖文，或使用下方 ✨ AI 生成（可直接貼上截圖）..."
                 }
                 className={`w-full rounded-xl border px-3.5 py-2.5 text-base sm:text-sm leading-relaxed focus:outline-none ${
                   isOverLimit
@@ -1343,915 +939,680 @@ export function PostEditorModal({
               />
             </div>
 
-            {/* Thread Chain (串文連發) */}
-            <div className="space-y-2">
-              {threadReplies.length === 0 ? (
+            {/* 2. Compact Action Pills Toolbar */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Inline Channel Select Pill */}
+              <select
+                aria-label="選擇分台"
+                value={channelId}
+                onChange={(e) => setChannelId(e.target.value)}
+                className="h-8 max-w-[116px] rounded-full border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-slate-400 focus:border-slate-900 focus:outline-none"
+              >
+                <option value="">不指定分台</option>
+                {channels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {ch.name}
+                  </option>
+                ))}
+              </select>
+
+              {/* AI Rewrite / Generate Pill */}
+              {!isEventMode && (
                 <button
                   type="button"
-                  onClick={handleAddThreadReply}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-2 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-100 hover:text-slate-900"
+                  onClick={() => togglePanel("ai")}
+                  className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                    activePanel === "ai"
+                      ? "border-indigo-600 bg-indigo-600 text-white shadow-2xs"
+                      : "border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100"
+                  }`}
                 >
-                  <MessageSquarePlus className="h-3.5 w-3.5" />
-                  新增串文續篇（連發多則回覆，最多 {MAX_THREAD_CHAIN_REPLIES} 則）
-                </button>
-              ) : (
-                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                      <CornerDownRight className="h-3.5 w-3.5 text-indigo-600" />
-                      串文續篇（{threadReplies.length}/{MAX_THREAD_CHAIN_REPLIES}）
+                  {regenerating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  <span>{isManualMode ? "AI 生成" : "AI 改寫"}</span>
+                  {geminiRefImages.length > 0 && (
+                    <span
+                      className={`rounded-full px-1 font-mono text-[10px] font-bold ${
+                        activePanel === "ai"
+                          ? "bg-white/25 text-white"
+                          : "bg-indigo-600 text-white"
+                      }`}
+                    >
+                      {geminiRefImages.length}
                     </span>
-                    <button
-                      type="button"
-                      disabled={threadReplies.length >= MAX_THREAD_CHAIN_REPLIES}
-                      onClick={handleAddThreadReply}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
-                    >
-                      <Plus className="h-3 w-3" />
-                      新增續篇
-                    </button>
-                  </div>
-
-                  {threadReplies.map((reply, idx) => {
-                    const replyLen = reply.text.trim().length;
-                    const replyOver = replyLen > 500;
-                    return (
-                      <div
-                        key={reply.id}
-                        className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
-                              #{idx + 2}
-                            </span>
-                            續篇回覆
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <span
-                              className={`mr-1 font-mono text-[11px] ${
-                                replyOver
-                                  ? "font-semibold text-rose-600"
-                                  : replyLen > 450
-                                    ? "text-amber-600"
-                                    : "text-slate-400"
-                              }`}
-                            >
-                              {replyLen}/500
-                            </span>
-                            {threadReplies.length > 1 && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={idx === 0}
-                                  onClick={() => handleMoveThreadReply(idx, -1)}
-                                  title="上移"
-                                  aria-label={`上移續篇 #${idx + 2}`}
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
-                                >
-                                  <ArrowUp className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={idx === threadReplies.length - 1}
-                                  onClick={() => handleMoveThreadReply(idx, 1)}
-                                  title="下移"
-                                  aria-label={`下移續篇 #${idx + 2}`}
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
-                                >
-                                  <ArrowDown className="h-3.5 w-3.5" />
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveThreadReply(reply.id)}
-                              title="移除此續篇"
-                              aria-label={`移除續篇 #${idx + 2}`}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                        <textarea
-                          rows={3}
-                          value={reply.text}
-                          onChange={(e) => handleUpdateThreadReply(reply.id, e.target.value)}
-                          placeholder={`輸入第 ${idx + 2} 則串文內容（將自動回覆在上一則下方）...`}
-                          className={`w-full rounded-lg border px-3 py-2 text-base sm:text-xs leading-relaxed focus:outline-none ${
-                            replyOver
-                              ? "border-rose-400 focus:border-rose-600"
-                              : "border-slate-200 focus:border-slate-900"
-                          }`}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Customizable Post URL & 3-way Placement Selector */}
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
-                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                  <span>連結位置</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
-                    {(
-                      [
-                        { id: "none", label: "不附連結" },
-                        { id: "body", label: "附於文末" },
-                        { id: "first_reply", label: "首則留言" },
-                      ] as const
-                    ).map((opt) => {
-                      const active =
-                        opt.id === "none"
-                          ? !includeSourceUrl || !trimmedSourceUrl
-                          : opt.id === "body"
-                            ? includeSourceUrl && !linkInFirstReply && Boolean(trimmedSourceUrl)
-                            : includeSourceUrl && linkInFirstReply && Boolean(trimmedSourceUrl);
-                      const disabled = opt.id !== "none" && !trimmedSourceUrl;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => {
-                            if (opt.id === "none") {
-                              setIncludeSourceUrl(false);
-                              setLinkInFirstReply(false);
-                            } else if (opt.id === "body") {
-                              setIncludeSourceUrl(true);
-                              setLinkInFirstReply(false);
-                            } else {
-                              setIncludeSourceUrl(true);
-                              setLinkInFirstReply(true);
-                            }
-                          }}
-                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
-                            active
-                              ? opt.id === "first_reply"
-                                ? "bg-indigo-600 text-white shadow-2xs"
-                                : "bg-slate-900 text-white shadow-2xs"
-                              : "text-slate-600 hover:text-slate-900"
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {trimmedSourceUrl && (
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleCopySourceUrl()}
-                        title={copiedSourceUrl ? "已複製連結" : "複製連結"}
-                        aria-label="複製連結"
-                        className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                      >
-                        {copiedSourceUrl ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
-                      {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                        <a
-                          href={trimmedSourceUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="開啟連結"
-                          aria-label="開啟連結"
-                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                    </div>
                   )}
-                </div>
-              </div>
-              <div className="relative flex items-center">
-                <input
-                  type="url"
-                  value={sourceUrl}
-                  onChange={(e) => {
-                    const nextVal = e.target.value;
-                    setSourceUrl(nextVal);
-                    const trimmed = nextVal.trim();
-                    if (!trimmed) {
-                      setIncludeSourceUrl(false);
-                    } else if (/^https?:\/\//i.test(trimmed)) {
-                      setIncludeSourceUrl(true);
-                    }
-                  }}
-                  placeholder="貼上或自訂網址（https://...），可放文末或首則留言"
-                  className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                />
-                {sourceUrl && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSourceUrl("");
-                      setIncludeSourceUrl(false);
-                      setLinkInFirstReply(false);
-                    }}
-                    title="清除網址"
-                    aria-label="清除網址"
-                    className="absolute right-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                </button>
+              )}
+
+              {/* Link Placement Pill */}
+              <button
+                type="button"
+                onClick={() => togglePanel("link")}
+                className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                  activePanel === "link"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : effectiveLinkInFirstReply
+                      ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                      : appendLinkToMainBody
+                        ? "border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100"
+                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                <span>連結</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                    activePanel === "link"
+                      ? "bg-white/20 text-white"
+                      : effectiveLinkInFirstReply
+                        ? "bg-indigo-100 text-indigo-800"
+                        : appendLinkToMainBody
+                          ? "bg-sky-100 text-sky-800"
+                          : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  {linkPillStatus}
+                </span>
+              </button>
+
+              {/* Media / Images Pill */}
+              <button
+                type="button"
+                onClick={() => togglePanel("media")}
+                className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                  activePanel === "media"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : effectiveMediaType === "IMAGE"
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>圖片</span>
+                {media.images.length > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 font-mono text-[10px] font-bold ${
+                      activePanel === "media"
+                        ? "bg-white/25 text-white"
+                        : effectiveMediaType === "IMAGE"
+                          ? "bg-emerald-600 text-white"
+                          : "bg-slate-200 text-slate-600"
+                    }`}
                   >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                    {media.images.length}
+                  </span>
                 )}
-              </div>
-              {effectiveLinkInFirstReply && (
-                <p className="flex items-center gap-1 text-[11px] text-indigo-700">
-                  <CornerDownRight className="h-3 w-3 shrink-0" />
-                  主帖不放外部連結（保留 500 字空間與觸及率），發佈後自動於回覆貼上連結
-                </p>
-              )}
+              </button>
+
+              {/* Thread Chain Pill */}
+              <button
+                type="button"
+                onClick={() => togglePanel("thread")}
+                className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                  activePanel === "thread"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : nonEmptyThreadReplies.length > 0
+                      ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span>串文</span>
+                {nonEmptyThreadReplies.length > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 font-mono text-[10px] font-bold ${
+                      activePanel === "thread"
+                        ? "bg-white/25 text-white"
+                        : "bg-indigo-600 text-white"
+                    }`}
+                  >
+                    +{nonEmptyThreadReplies.length}
+                  </span>
+                )}
+              </button>
+
+              {/* Topic Tag Pill */}
+              <button
+                type="button"
+                onClick={() => togglePanel("tag")}
+                title={`Threads 主題標籤：${topicTag.trim() || DEFAULT_TOPIC_TAG}`}
+                className={`inline-flex h-8 max-w-[140px] items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                  activePanel === "tag"
+                    ? "border-slate-900 bg-slate-900 text-white"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <Tag className="h-3 w-3 shrink-0" />
+                <span className="truncate">{topicTag.trim() || DEFAULT_TOPIC_TAG}</span>
+              </button>
             </div>
 
-            {/* Topic Tag & Media Type (rendered below in non-Event mode; Event mode places them beside 分台) */}
-            {!isEventMode && (
-              <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
-                <div className="relative min-w-0">
-                  <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
-                    <Tag className="h-3.5 w-3.5" /> Threads 主題標籤
-                  </label>
-                  <div className="relative flex items-center">
-                    <input
-                      type="text"
-                      role="combobox"
-                      aria-expanded={topicMenuOpen}
-                      aria-autocomplete="list"
-                      value={topicTag}
-                      onFocus={() => setTopicMenuOpen(true)}
-                      onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                      onChange={(e) => setTopicTag(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") setTopicMenuOpen(false);
-                      }}
-                      placeholder={DEFAULT_TOPIC_TAG}
-                      className="h-9 sm:h-[34px] w-full rounded-xl border border-slate-300 bg-white pl-3 pr-8 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label="展開預設主題標籤"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        setTopicMenuOpen((open) => !open);
-                      }}
-                      className="absolute right-1.5 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                    >
-                      <ChevronDown
-                        className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
-                      />
-                    </button>
-                  </div>
-                  {topicMenuOpen && (
-                    <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                      {PRESET_TOPIC_TAGS.map((tag) => {
-                        const active = topicTag.trim() === tag;
-                        return (
-                          <button
-                            key={tag}
-                            type="button"
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setTopicTag(tag);
-                              setTopicMenuOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs transition ${
-                              active
-                                ? "bg-slate-100 font-semibold text-slate-900"
-                                : "text-slate-700 hover:bg-slate-50"
-                            }`}
-                          >
-                            <span>{tag}</span>
-                            {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-                <div className="shrink-0">
-                  <label className="mb-1 flex items-center gap-1 whitespace-nowrap text-xs font-medium text-slate-600">
-                    帖文類型
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setMediaType("TEXT")}
-                      title="純文字"
-                      aria-label="純文字"
-                      aria-pressed={mediaType === "TEXT"}
-                      className={`inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
-                        mediaType === "TEXT"
-                          ? "border-slate-900 bg-slate-900 text-white"
-                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      }`}
-                    >
-                      <FileText className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMediaType("IMAGE")}
-                      title={images.length > 0 ? `附圖片（已加入 ${images.length} 張）` : "附圖片"}
-                      aria-label="附圖片"
-                      aria-pressed={mediaType === "IMAGE"}
-                      className={`relative inline-flex h-9 w-9 sm:h-[34px] sm:w-[34px] items-center justify-center rounded-xl border transition ${
-                        mediaType === "IMAGE"
-                          ? "border-slate-900 bg-slate-900 text-white"
-                          : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-                      }`}
-                    >
-                      <ImageIcon className="h-4 w-4" />
-                      {images.length > 0 && (
-                        <span
-                          className={`absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold ${
-                            mediaType === "IMAGE"
-                              ? "bg-indigo-500 text-white"
-                              : "bg-slate-900 text-white"
-                          }`}
-                        >
-                          {images.length}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {mediaType === "IMAGE" && (
-              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                {/* Multi-file Local R2 Upload Dropzone */}
+            {/* 3. Expandable Active Tool Panel */}
+            {activePanel === "ai" && !isEventMode && (
+              <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5 sm:p-3">
                 <input
-                  ref={fileInputRef}
+                  ref={refFileInputRef}
                   type="file"
                   accept="image/*"
                   multiple
                   className="hidden"
-                  onChange={(e) => void handleImageFilesSelected(e.target.files)}
+                  onChange={(e) => void handleRefImageFilesSelected(e.target.files)}
                 />
 
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setDragActive(true);
-                  }}
-                  onDragLeave={() => setDragActive(false)}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    setDragActive(false);
-                    void handleImageFilesSelected(e.dataTransfer.files);
-                  }}
-                  className={`flex items-center justify-between gap-2.5 rounded-xl border border-dashed px-3 py-2.5 transition ${
-                    dragActive
-                      ? "border-indigo-500 bg-indigo-50"
-                      : "border-slate-300 bg-white"
-                  }`}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2 text-xs text-slate-600">
-                    {uploadingImage ? (
-                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600" />
-                    ) : (
-                      <Upload className="h-4 w-4 shrink-0 text-slate-500" />
-                    )}
-                    <span className="min-w-0 break-words sm:truncate">
-                      {uploadingImage
-                        ? `壓縮並上傳中（尚餘 ${uploadingCount} 張）...`
-                        : r2UploadsConfigured
-                          ? `選擇、拖放或貼上多張圖片（${images.length}/${MAX_THREADS_CAROUSEL_IMAGES}）`
-                          : "尚未設定 R2_PUBLIC_BASE_URL，暫僅支援貼上網址"}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={
-                        uploadingImage ||
-                        !r2UploadsConfigured ||
-                        images.length >= MAX_THREADS_CAROUSEL_IMAGES
-                      }
-                      onClick={() => fileInputRef.current?.click()}
-                      title="新增圖片"
-                      aria-label="新增圖片"
-                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                    </button>
-                    {images.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleClearAllImages}
-                        title="清除全部圖片"
-                        aria-label="清除全部圖片"
-                        className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Uploaded / Added Images Strip */}
-                {images.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500">
-                      <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                        已加入 {images.length} 張圖片
-                        {images.length >= 2 ? "（將以多圖輪播發佈）" : ""}
-                        {images.some((i) => i.r2Key) ? " · R2 暫存圖發佈後自動清除" : ""}
-                      </span>
-                    </div>
-                    <div className="flex gap-2 overflow-x-auto pb-1">
-                      {images.map((img, idx) => (
-                        <div
-                          key={img.id}
-                          className="group relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white"
-                        >
-                          <img
-                            src={img.url}
-                            alt={`圖片 ${idx + 1}`}
-                            className="h-full w-full object-cover"
-                          />
-                          <span className="absolute left-1 top-1 rounded bg-slate-900/75 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white">
-                            {idx + 1}
+                {isManualMode ? (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-indigo-950">
+                        資訊詳情／Gemini 指令
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {regenerating && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-700">
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            生成中...
                           </span>
+                        )}
+                        {manualSourceText && (
                           <button
                             type="button"
-                            onClick={() => handleRemoveImage(img.id)}
-                            title="移除此圖片"
-                            aria-label={`移除第 ${idx + 1} 張圖片`}
-                            className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
+                            onClick={() => setManualSourceText("")}
+                            title="清除文字"
+                            aria-label="清除文字"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-indigo-100/70 hover:text-slate-700"
                           >
-                            <X className="h-3 w-3" />
+                            <Eraser className="h-3.5 w-3.5" />
                           </button>
-                          {images.length > 1 && (
-                            <div className="absolute inset-x-1 bottom-1 flex items-center justify-between">
-                              <button
-                                type="button"
-                                disabled={idx === 0}
-                                onClick={() => handleMoveImage(idx, -1)}
-                                title="向左移動"
-                                className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
-                              >
-                                <ChevronLeft className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                disabled={idx === images.length - 1}
-                                onClick={() => handleMoveImage(idx, 1)}
-                                title="向右移動"
-                                className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-900/70 text-white hover:bg-slate-900 disabled:opacity-30"
-                              >
-                                <ChevronRight className="h-3 w-3" />
-                              </button>
-                            </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex items-end gap-2">
+                      <textarea
+                        rows={3}
+                        autoFocus={!content.trim()}
+                        data-composer-role="ai-input"
+                        value={manualSourceText}
+                        onChange={(e) => setManualSourceText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (
+                            (e.ctrlKey || e.metaKey) &&
+                            e.key === "Enter" &&
+                            !regenerating &&
+                            !uploadingRefImage &&
+                            canRunGemini
+                          ) {
+                            e.preventDefault();
+                            void handleRegenerate();
+                          }
+                        }}
+                        placeholder="輸入或貼上新聞、活動、優惠詳情，或直接輸入給 Gemini 的寫作指令（Cmd/Ctrl+Enter 生成）..."
+                        className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-base sm:text-xs leading-relaxed text-slate-800 focus:border-indigo-500 focus:outline-none"
+                      />
+                      <div className="flex shrink-0 flex-col gap-1.5">
+                        <button
+                          type="button"
+                          disabled={
+                            uploadingRefImage ||
+                            regenerating ||
+                            !r2UploadsConfigured ||
+                            geminiRefImages.length >= MAX_GEMINI_REF_IMAGES
+                          }
+                          onClick={() => refFileInputRef.current?.click()}
+                          title={
+                            r2UploadsConfigured
+                              ? `加入參考圖片給 Gemini（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES}，生成後自動自 R2 刪除）`
+                              : "尚未設定 R2_PUBLIC_BASE_URL，無法上傳參考圖片"
+                          }
+                          aria-label="加入參考圖片給 Gemini"
+                          className="relative inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-white text-indigo-600 hover:bg-indigo-100/70 disabled:opacity-40"
+                        >
+                          {uploadingRefImage ? (
+                            <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
+                          ) : (
+                            <ImagePlus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                           )}
-                        </div>
-                      ))}
+                          {geminiRefImages.length > 0 && (
+                            <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold text-white">
+                              {geminiRefImages.length}
+                            </span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={regenerating || uploadingRefImage || !canRunGemini}
+                          onClick={() => void handleRegenerate()}
+                          title={generateTooltip}
+                          aria-label={generateTooltip}
+                          className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                        >
+                          {regenerating ? (
+                            <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   </div>
-                )}
-
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-500">
-                    或加入公開圖片網址 (HTTPS)
-                  </label>
-                  <div className="flex items-center gap-1.5">
+                ) : (
+                  <div className="flex items-center gap-2">
                     <input
-                      type="url"
-                      value={imageUrlInput}
-                      onChange={(e) => setImageUrlInput(e.target.value)}
+                      type="text"
+                      data-composer-role="ai-input"
+                      value={customInstruction}
+                      onChange={(e) => setCustomInstruction(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") {
+                        if (
+                          e.key === "Enter" &&
+                          !regenerating &&
+                          !uploadingRefImage &&
+                          canRunGemini
+                        ) {
                           e.preventDefault();
-                          handleAddImageUrl();
+                          void handleRegenerate();
                         }
                       }}
-                      placeholder="https://..."
-                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+                      placeholder="輸入修改或補充指令（Enter 立即重新生成）..."
+                      className="min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-2 sm:py-1.5 text-base sm:text-xs focus:border-indigo-500 focus:outline-none"
                     />
                     <button
                       type="button"
                       disabled={
-                        !imageUrlInput.trim() || images.length >= MAX_THREADS_CAROUSEL_IMAGES
+                        uploadingRefImage ||
+                        regenerating ||
+                        !r2UploadsConfigured ||
+                        geminiRefImages.length >= MAX_GEMINI_REF_IMAGES
                       }
-                      onClick={handleAddImageUrl}
-                      title="加入圖片網址"
-                      aria-label="加入圖片網址"
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-40"
+                      onClick={() => refFileInputRef.current?.click()}
+                      title={
+                        r2UploadsConfigured
+                          ? `加入參考圖片給 Gemini（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES}，生成後自動自 R2 刪除）`
+                          : "尚未設定 R2_PUBLIC_BASE_URL，無法上傳參考圖片"
+                      }
+                      aria-label="加入參考圖片給 Gemini"
+                      className="relative inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-white text-indigo-600 hover:bg-indigo-100/70 disabled:opacity-40"
                     >
-                      <Plus className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Right: Live Threads Preview */}
-          <div
-            className={`min-w-0 lg:col-span-5 ${
-              mobilePane === "edit" ? "hidden lg:block" : ""
-            }`}
-          >
-            <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
-                <span>Threads 即時預覽</span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {previewReplyItems.length > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                      <CornerDownRight className="h-3 w-3" />
-                      {effectiveLinkInFirstReply && nonEmptyThreadReplies.length === 0
-                        ? "首則留言附連結"
-                        : `串文共 ${totalChainPosts} 則`}
-                    </span>
-                  )}
-                  {activeLinkAttachment && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
-                      <Link2 className="h-3 w-3" /> 附連結卡片
-                    </span>
-                  )}
-                  {effectiveMediaType === "IMAGE" && images.length >= 2 && !firstUrlInText && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                      <ImageIcon className="h-3 w-3" /> 多圖輪播 ({images.length})
-                    </span>
-                  )}
-                  {effectiveMediaType === "IMAGE" && firstUrlInText && (
-                    <button
-                      type="button"
-                      onClick={() => setMediaType("TEXT")}
-                      title="改用連結卡片"
-                      aria-label="改用連結卡片"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
-                    >
-                      <Link2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-xs">
-                <div className="flex items-stretch gap-3">
-                  <div className="flex shrink-0 flex-col items-center">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
-                      YVR
-                    </div>
-                    {previewReplyItems.length > 0 && (
-                      <div className="mt-1.5 w-0.5 flex-1 rounded-full bg-slate-200" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span className="shrink-0 text-xs font-semibold text-slate-900">
-                        {username ? `@${username}` : "@yvr_journal.ca"}
-                      </span>
-                      {topicTag.trim() && (
-                        <span className="min-w-0 truncate rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-                          {topicTag.trim()}
+                      {uploadingRefImage ? (
+                        <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
+                      ) : (
+                        <ImagePlus className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      )}
+                      {geminiRefImages.length > 0 && (
+                        <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold text-white">
+                          {geminiRefImages.length}
                         </span>
                       )}
-                      <span className="ml-auto shrink-0 whitespace-nowrap text-[11px] text-slate-400">
-                        剛剛
-                      </span>
-                    </div>
-
-                    <p className="mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-800">
-                      {finalPreviewText ? (
-                        splitTextWithHttpUrls(finalPreviewText).map((seg, idx) =>
-                          seg.isUrl ? (
-                            <span key={idx} className="break-all text-sky-600">
-                              {seg.text}
-                            </span>
-                          ) : (
-                            <span key={idx}>{seg.text}</span>
-                          )
-                        )
+                    </button>
+                    <button
+                      type="button"
+                      disabled={regenerating || uploadingRefImage || !canRunGemini}
+                      onClick={() => void handleRegenerate()}
+                      title={generateTooltip}
+                      aria-label={generateTooltip}
+                      className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {regenerating ? (
+                        <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
                       ) : (
-                        <span className="text-slate-400">帖文內容將即時顯示於此...</span>
+                        <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                       )}
-                    </p>
+                    </button>
+                  </div>
+                )}
 
-                    {effectiveMediaType === "TEXT" && activeLinkAttachment && (
-                      <div className="mt-3">
-                        {loadingLinkPreview || !activeLinkPreview ? (
-                          <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-white">
-                            <button
-                              type="button"
-                              onClick={handleDismissLinkPreview}
-                              title="移除連結預覽卡片"
-                              aria-label="移除連結預覽卡片"
-                              className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-900/70 text-white hover:bg-slate-900"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                            <div className="h-36 w-full animate-pulse bg-slate-100" />
-                            <div className="space-y-1.5 border-t border-slate-100 px-3 py-2.5">
-                              <div className="h-3 w-28 animate-pulse rounded bg-slate-200" />
-                              <div className="h-3.5 w-4/5 animate-pulse rounded bg-slate-200" />
-                            </div>
-                          </div>
-                        ) : (
-                          (() => {
-                            const fallbackDomain = (() => {
-                              try {
-                                return new URL(activeLinkAttachment).hostname.replace(/^www\./i, "");
-                              } catch {
-                                return activeLinkAttachment;
-                              }
-                            })();
-                            const cardDomain = activeLinkPreview.domain || fallbackDomain;
-                            const cardTitle = activeLinkPreview.title || fallbackDomain;
-                            const cardImage =
-                              !linkPreviewImgFailed && activeLinkPreview.imageUrl
-                                ? activeLinkPreview.imageUrl
-                                : null;
-                            const cardFavicon =
-                              !linkPreviewFaviconFailed && activeLinkPreview.faviconUrl
-                                ? activeLinkPreview.faviconUrl
-                                : null;
-
-                            return (
-                              <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xs">
-                                {cardImage && (
-                                  <div className="relative bg-slate-100">
-                                    <img
-                                      key={cardImage}
-                                      src={cardImage}
-                                      alt={cardTitle}
-                                      className="max-h-52 w-full object-cover"
-                                      onError={() => setLinkPreviewImgFailed(true)}
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={handleDismissLinkPreview}
-                                      title="移除連結預覽卡片"
-                                      aria-label="移除連結預覽卡片"
-                                      className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-slate-900"
-                                    >
-                                      <X className="h-3.5 w-3.5" />
-                                    </button>
-                                  </div>
-                                )}
-                                <div
-                                  className={`px-3 py-2.5 ${cardImage ? "border-t border-slate-100" : ""}`}
-                                >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
-                                      {cardFavicon ? (
-                                        <img
-                                          src={cardFavicon}
-                                          alt=""
-                                          className="h-3.5 w-3.5 shrink-0 rounded-xs object-contain"
-                                          onError={() => setLinkPreviewFaviconFailed(true)}
-                                        />
-                                      ) : (
-                                        <Globe className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                                      )}
-                                      <span className="truncate">{cardDomain}</span>
-                                    </div>
-                                    {!cardImage && (
-                                      <button
-                                        type="button"
-                                        onClick={handleDismissLinkPreview}
-                                        title="移除連結預覽卡片"
-                                        aria-label="移除連結預覽卡片"
-                                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-500 transition hover:bg-slate-200 hover:text-slate-800"
-                                      >
-                                        <X className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
-                                  </div>
-                                  <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-slate-900">
-                                    {cardTitle}
-                                  </p>
-                                </div>
-                              </div>
-                            );
-                          })()
-                        )}
-                      </div>
-                    )}
-
-                    {effectiveMediaType === "TEXT" && isLinkDismissed && (
-                      <div className="mt-2">
+                {/* Quick one-click refinement chips */}
+                {(!isManualMode || canRunGemini || Boolean(content.trim())) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {GEMINI_QUICK_REFINE_CHIPS.map((chip) => {
+                      const chipEnabled = isManualMode
+                        ? canRunGemini || Boolean(content.trim())
+                        : canRunGemini;
+                      const isRunningChip = regenerating && activeQuickChip === chip.label;
+                      return (
                         <button
+                          key={chip.label}
                           type="button"
-                          onClick={handleRestoreLinkPreview}
-                          title="恢復連結預覽卡片"
-                          aria-label="恢復連結預覽卡片"
-                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+                          disabled={regenerating || uploadingRefImage || !chipEnabled}
+                          onClick={() => void handleRegenerate(chip.instruction, chip.label)}
+                          title={chip.instruction}
+                          className="inline-flex items-center gap-1 rounded-full border border-indigo-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-indigo-800 transition hover:border-indigo-400 hover:bg-indigo-100/70 disabled:opacity-40"
                         >
-                          <Link2 className="h-3.5 w-3.5" />
+                          {isRunningChip ? (
+                            <Loader2 className="h-3 w-3 animate-spin text-indigo-600" />
+                          ) : (
+                            <Sparkles className="h-2.5 w-2.5 text-indigo-500" />
+                          )}
+                          <span>{chip.label}</span>
                         </button>
-                      </div>
-                    )}
+                      );
+                    })}
+                  </div>
+                )}
 
-                    {effectiveMediaType === "IMAGE" && images.length === 1 && (
-                      <div className="mt-3 space-y-1">
-                        {failedImageIds[images[0].id] ? (
-                          <div className="flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-3 text-xs text-amber-800">
-                            <AlertTriangle className="h-4 w-4 shrink-0" />
-                            <span>無法載入此圖片預覽，請確認公開網址正確或重新上傳圖片</span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
-                            <img
-                              key={images[0].id}
-                              src={images[0].url}
-                              alt="預覽圖片"
-                              className="max-h-60 w-auto max-w-full object-contain"
-                              onLoad={(e) => {
-                                const img = e.currentTarget;
-                                setImgDimensions({
-                                  w: img.naturalWidth,
-                                  h: img.naturalHeight,
-                                });
-                              }}
-                              onError={() => {
-                                setFailedImageIds((p) => ({ ...p, [images[0].id]: true }));
-                                setImgDimensions(null);
-                              }}
-                            />
-                          </div>
-                        )}
-                        {imgDimensions && !failedImageIds[images[0].id] && (
-                          <div className="flex items-center justify-between text-[10px] text-slate-500">
-                            <span className="font-mono">
-                              原圖尺寸：{imgDimensions.w} × {imgDimensions.h} px
-                            </span>
-                            {imgDimensions.w < 600 && (
-                              <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
-                                <AlertTriangle className="h-3 w-3" /> 來源縮圖偏小
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {effectiveMediaType === "IMAGE" && images.length >= 2 && (
-                      <div className="mt-3 flex gap-2 overflow-x-auto pb-1 snap-x">
-                        {images.map((img, idx) => (
+                {(geminiRefImages.length > 0 || uploadingRefImage) && (
+                  <div className="space-y-1.5 border-t border-indigo-100/90 pt-2">
+                    <div className="text-[11px] text-indigo-800/80">
+                      {uploadingRefImage
+                        ? `上傳參考圖中（尚餘 ${uploadingRefCount} 張）...`
+                        : `Gemini 參考圖（${geminiRefImages.length}/${MAX_GEMINI_REF_IMAGES} · 生成後自動清除 R2）`}
+                    </div>
+                    {geminiRefImages.length > 0 && (
+                      <div className="flex gap-2 overflow-x-auto pb-0.5">
+                        {geminiRefImages.map((img, idx) => (
                           <div
                             key={img.id}
-                            className="relative h-48 w-44 shrink-0 snap-start overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
+                            className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-indigo-200 bg-white"
                           >
-                            {failedImageIds[img.id] ? (
-                              <div className="flex h-full items-center justify-center p-2 text-center text-[11px] text-amber-700">
-                                無法載入圖片 #{idx + 1}
-                              </div>
-                            ) : (
-                              <img
-                                src={img.url}
-                                alt={`預覽圖片 ${idx + 1}`}
-                                className="h-full w-full object-cover"
-                                onError={() =>
-                                  setFailedImageIds((p) => ({ ...p, [img.id]: true }))
-                                }
-                              />
-                            )}
-                            <span className="absolute right-1.5 top-1.5 rounded-full bg-slate-900/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-white">
-                              {idx + 1}/{images.length}
-                            </span>
+                            <img
+                              src={img.url}
+                              alt={`參考圖 ${idx + 1}`}
+                              className="h-full w-full object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveRefImage(img.id)}
+                              title="移除此參考圖"
+                              aria-label={`移除第 ${idx + 1} 張參考圖`}
+                              className="absolute right-0.5 top-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
                           </div>
                         ))}
                       </div>
                     )}
+                  </div>
+                )}
+              </div>
+            )}
 
-                    <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
-                      <span>♡ 0</span>
-                      <span>💬 {previewReplyItems.length}</span>
-                      <span>🔁 0</span>
-                      <span>↗</span>
-                    </div>
+            {activePanel === "link" && (
+              <ComposerLinkBar
+                url={sourceUrl}
+                onUrlChange={setSourceUrl}
+                includeUrl={includeSourceUrl}
+                onIncludeUrlChange={setIncludeSourceUrl}
+                linkInFirstReply={linkInFirstReply}
+                onLinkInFirstReplyChange={setLinkInFirstReply}
+                notify={notify}
+              />
+            )}
+
+            {activePanel === "media" && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <span className="text-xs font-medium text-slate-600">帖文類型</span>
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setMediaType("TEXT")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                        mediaType === "TEXT"
+                          ? "bg-slate-900 text-white shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <FileText className="h-3 w-3" />
+                      純文字
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaType("IMAGE")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                        mediaType === "IMAGE"
+                          ? "bg-slate-900 text-white shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      <ImageIcon className="h-3 w-3" />
+                      附圖片
+                    </button>
                   </div>
                 </div>
+                <ComposerMediaManager
+                  images={media.images}
+                  uploadingImage={media.uploadingImage}
+                  uploadingCount={media.uploadingCount}
+                  r2UploadsConfigured={r2UploadsConfigured}
+                  onSelectFiles={media.handleImageFilesSelected}
+                  onAddImageUrl={media.handleAddImageUrl}
+                  onRemoveImage={media.handleRemoveImage}
+                  onMoveImage={media.handleMoveImage}
+                  onClearAllImages={media.handleClearAllImages}
+                />
+              </div>
+            )}
 
-                {/* Connected Thread Chain & First-Reply Link Preview */}
-                {previewReplyItems.map((reply, idx) => {
-                  const isLast = idx === previewReplyItems.length - 1;
+            {activePanel === "thread" && (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                    <CornerDownRight className="h-3.5 w-3.5 text-indigo-600" />
+                    串文續篇（{threadReplies.length}/{MAX_THREAD_CHAIN_REPLIES}）
+                  </span>
+                  <button
+                    type="button"
+                    disabled={threadReplies.length >= MAX_THREAD_CHAIN_REPLIES}
+                    onClick={handleAddThreadReply}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <Plus className="h-3 w-3" />
+                    新增續篇
+                  </button>
+                </div>
+
+                {threadReplies.map((reply, idx) => {
+                  const replyLen = reply.text.trim().length;
+                  const replyOver = replyLen > 500;
                   return (
-                    <div key={reply.key} className="mt-2 flex items-stretch gap-3">
-                      <div className="flex shrink-0 flex-col items-center">
-                        <div
-                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${
-                            reply.isLinkReply ? "bg-indigo-600" : "bg-slate-700"
-                          }`}
-                        >
-                          {reply.isLinkReply ? <Link2 className="h-3.5 w-3.5" /> : `#${idx + 2}`}
-                        </div>
-                        {!isLast && (
-                          <div className="mt-1.5 w-0.5 flex-1 rounded-full bg-slate-200" />
-                        )}
-                      </div>
-                      <div
-                        className={`min-w-0 flex-1 rounded-xl border px-3 py-2 ${
-                          reply.isLinkReply
-                            ? "border-indigo-100 bg-indigo-50/50"
-                            : "border-slate-100 bg-slate-50/70"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-slate-800">
-                            {username ? `@${username}` : "@yvr_journal.ca"}
+                    <div
+                      key={reply.id}
+                      className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                            #{idx + 2}
                           </span>
+                          續篇回覆
+                        </span>
+                        <div className="flex items-center gap-1">
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                              reply.isLinkReply
-                                ? "bg-indigo-100 text-indigo-700"
-                                : "bg-slate-200/70 text-slate-600"
+                            className={`mr-1 font-mono text-[11px] ${
+                              replyOver
+                                ? "font-semibold text-rose-600"
+                                : replyLen > 450
+                                  ? "text-amber-600"
+                                  : "text-slate-400"
                             }`}
                           >
-                            {reply.label}
+                            {replyLen}/500
                           </span>
-                        </div>
-                        <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700">
-                          {splitTextWithHttpUrls(reply.text).map((seg, sIdx) =>
-                            seg.isUrl ? (
-                              <span key={sIdx} className="break-all text-sky-600">
-                                {seg.text}
-                              </span>
-                            ) : (
-                              <span key={sIdx}>{seg.text}</span>
-                            )
+                          {threadReplies.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => handleMoveThreadReply(idx, -1)}
+                                title="上移"
+                                aria-label={`上移續篇 #${idx + 2}`}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === threadReplies.length - 1}
+                                onClick={() => handleMoveThreadReply(idx, 1)}
+                                title="下移"
+                                aria-label={`下移續篇 #${idx + 2}`}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </button>
+                            </>
                           )}
-                        </p>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveThreadReply(reply.id)}
+                            title="移除此續篇"
+                            aria-label={`移除續篇 #${idx + 2}`}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
+                      <textarea
+                        rows={3}
+                        value={reply.text}
+                        onChange={(e) => handleUpdateThreadReply(reply.id, e.target.value)}
+                        placeholder={`輸入第 ${idx + 2} 則串文內容（將自動回覆在上一則下方）...`}
+                        className={`w-full rounded-lg border px-3 py-2 text-base sm:text-xs leading-relaxed focus:outline-none ${
+                          replyOver
+                            ? "border-rose-400 focus:border-rose-600"
+                            : "border-slate-200 focus:border-slate-900"
+                        }`}
+                      />
                     </div>
                   );
                 })}
               </div>
-            </div>
+            )}
+
+            {activePanel === "tag" && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <TopicTagCombobox value={topicTag} onChange={setTopicTag} />
+              </div>
+            )}
           </div>
+
+          {/* Right: Live Threads Preview (skipped on mobile "edit" pane for zero hidden DOM overhead) */}
+          {shouldRenderPreview && (
+            <div className="min-w-0 lg:col-span-5">
+              <ThreadsPreviewCard
+                username={username}
+                topicTag={topicTag}
+                previewText={deferredPreviewText}
+                effectiveMediaType={effectiveMediaType}
+                images={media.images}
+                failedImageIds={media.failedImageIds}
+                imgDimensions={media.imgDimensions}
+                onImageLoaded={media.setImgDimensions}
+                onImageError={(id) => {
+                  media.markImageFailed(id);
+                  media.setImgDimensions(null);
+                }}
+                showSmallImageWarning
+                firstUrlInText={firstUrlInText}
+                activeLinkAttachment={linkPreview.activeLinkAttachment}
+                activeLinkPreview={linkPreview.activeLinkPreview}
+                loadingLinkPreview={linkPreview.loadingLinkPreview}
+                isLinkDismissed={linkPreview.isLinkDismissed}
+                linkPreviewImgFailed={linkPreview.linkPreviewImgFailed}
+                linkPreviewFaviconFailed={linkPreview.linkPreviewFaviconFailed}
+                onLinkPreviewImgError={() => linkPreview.setLinkPreviewImgFailed(true)}
+                onLinkPreviewFaviconError={() => linkPreview.setLinkPreviewFaviconFailed(true)}
+                onDismissLinkPreview={linkPreview.dismissLinkPreview}
+                onRestoreLinkPreview={linkPreview.restoreLinkPreview}
+                onSwitchToLinkCard={() => setMediaType("TEXT")}
+                replyItems={previewReplyItems}
+              />
+            </div>
+          )}
         </div>
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
-          <button
-            type="button"
-            disabled={publishing || savingApproval}
-            onClick={handleCloseModal}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-          >
-            取消
-          </button>
-          {isApprovalMode && (
-            <button
-              type="button"
-              disabled={publishing || savingApproval || uploadingImage || !content.trim()}
-              onClick={() => void handleSaveApprovalDraft()}
-              title="儲存修改回審批清單（稍後再發佈）"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
-            >
-              {savingApproval ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4" />
-              )}
-              儲存草稿
-            </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
+          {confirmDiscard ? (
+            <div className="flex w-full items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-amber-800">
+                尚有未發佈的修改，確定要放棄離開嗎？
+              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscard(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  繼續編輯
+                </button>
+                <button
+                  type="button"
+                  onClick={forceCloseModal}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700"
+                >
+                  放棄關閉
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <span className="hidden sm:inline text-[11px] text-slate-400">
+                {isApprovalMode
+                  ? "Cmd/Ctrl+S 儲存草稿 · Cmd/Ctrl+Enter 發佈"
+                  : "Cmd/Ctrl+Enter 快速發佈"}
+              </span>
+              <div className="ml-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={publishing || savingApproval}
+                  onClick={requestCloseModal}
+                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                >
+                  取消
+                </button>
+                {isApprovalMode && (
+                  <button
+                    type="button"
+                    disabled={
+                      publishing || savingApproval || media.uploadingImage || !content.trim()
+                    }
+                    onClick={() => void handleSaveApprovalDraft()}
+                    title="儲存修改回審批清單（Cmd/Ctrl+S）"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    {savingApproval ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Save className="h-4 w-4" />
+                    )}
+                    儲存草稿
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={
+                    publishing ||
+                    savingApproval ||
+                    media.uploadingImage ||
+                    isOverLimit ||
+                    hasOverLimitReply ||
+                    !content.trim()
+                  }
+                  onClick={() => void handlePublish()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {publishing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  {publishing
+                    ? totalChainPosts > 1
+                      ? "連發串文中..."
+                      : "發佈中..."
+                    : totalChainPosts === 1
+                      ? "發佈至 Threads"
+                      : effectiveLinkInFirstReply && nonEmptyThreadReplies.length === 0
+                        ? "發佈＋首則留言連結"
+                        : `連發串文（共 ${totalChainPosts} 則）`}
+                </button>
+              </div>
+            </>
           )}
-          <button
-            type="button"
-            disabled={
-              publishing ||
-              savingApproval ||
-              uploadingImage ||
-              isOverLimit ||
-              hasOverLimitReply ||
-              !content.trim()
-            }
-            onClick={() => void handlePublish()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {publishing ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Send className="h-4 w-4" />
-            )}
-            {publishing
-              ? totalChainPosts > 1
-                ? "連發串文中..."
-                : "發佈中..."
-              : totalChainPosts === 1
-                ? "發佈至 Threads"
-                : effectiveLinkInFirstReply && nonEmptyThreadReplies.length === 0
-                  ? "發佈＋首則留言連結"
-                  : `連發串文（共 ${totalChainPosts} 則）`}
-          </button>
         </div>
       </div>
     </div>

@@ -295,7 +295,6 @@ export async function runAutoApprovalGeneration(
       const generated = await generateThreadsPostWithGemini(db, env, {
         item: enrichedItem,
         channel: targetChannel,
-        emojiLevel: settings.approval_emoji,
         includeSourceUrl: includeSourceUrl && !linkInFirstReply,
         customInstruction: settings.approval_custom_instruction || undefined,
         articleEnriched,
@@ -310,10 +309,10 @@ export async function runAutoApprovalGeneration(
           .prepare(
             `INSERT OR IGNORE INTO approval_queue (
               id, feed_item_id, source_id, source_name, feed_title, feed_url,
-              channel_id, emoji_level, content, media_type, image_url,
+              channel_id, content, media_type, image_url,
               topic_tag, source_url, include_source_url, link_in_first_reply, status, generated_date,
               model, past_posts_used, article_enriched, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEXT', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'TEXT', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`
           )
           .bind(
             approvalId,
@@ -323,7 +322,6 @@ export async function runAutoApprovalGeneration(
             item.title,
             item.url,
             targetChannel?.id ?? null,
-            generated.emojiLevel,
             generated.content,
             item.image_url ?? null,
             topicTag,
@@ -359,7 +357,6 @@ export async function runAutoApprovalGeneration(
         feed_url: item.url,
         channel_id: targetChannel?.id ?? null,
         channel_name: targetChannel?.name ?? null,
-        emoji_level: generated.emojiLevel,
         content: generated.content,
         media_type: "TEXT",
         image_url: item.image_url ?? null,
