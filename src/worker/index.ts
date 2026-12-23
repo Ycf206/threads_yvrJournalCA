@@ -4663,8 +4663,8 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
-  // 1.2 Unconditionally permanently delete archived Flipp flyers & Amazon deals older than 1 day
-  // (runs even if external Flipp/Amazon sync fails)
+  // 1.2 Permanently delete expired Flipp flyer tombstones (after valid_to < todayDate so published/deleted
+  // upcoming & ongoing flyers never resurrect on next day's sync) and archived Amazon deals older than 1 day
   try {
     const now = new Date();
     const todayDate = getVancouverDateString(now);
@@ -4673,8 +4673,8 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
       env.DB.prepare(
         `DELETE FROM flipp_flyers
          WHERE (is_deleted = 1 OR status = 'published')
-           AND COALESCE(deleted_at, updated_at, fetched_at) < ?`
-      ).bind(archivedCutoffIso),
+           AND valid_to < ?`
+      ).bind(todayDate),
       env.DB.prepare(
         `DELETE FROM amazon_deals
          WHERE (is_deleted = 1 OR status = 'published')
@@ -4688,7 +4688,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
         env.DB,
         "info",
         "system",
-        `每日排程永久刪除超過 1 天的可還原項目：Flipp 傳單 ${purgedFlyers} 筆、Amazon 優惠 ${purgedDeals} 筆`
+        `每日排程永久刪除已過期防重複紀錄：Flipp 過期傳單 ${purgedFlyers} 筆、Amazon 昨日優惠 ${purgedDeals} 筆`
       );
     }
   } catch (err) {

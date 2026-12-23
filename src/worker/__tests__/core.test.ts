@@ -71,6 +71,7 @@ import {
   parseFlippFlyerItems,
   parseFlippFlyerItemsSummary,
   parseFlippVancouverFlyers,
+  syncFlippFlyers,
 } from "../services/flipp";
 import {
   buildAmazonGeminiSystemInstruction,
@@ -2584,6 +2585,72 @@ describe("Thread chain & first-reply link helpers", () => {
     expect(tombStmt!.sql).toContain("COALESCE(NULLIF(event_end_date, ''), event_start_date) < ?");
     const expectedCutoff = getVancouverRetentionCutoffIso(1, now);
     expect(tombStmt!.binds).toEqual([expectedCutoff, "2026-12-23", expectedCutoff]);
+  });
+
+  it("keeps published/deleted upcoming Flipp flyer tombstones until valid_to expires so they never reappear the next day", async () => {
+    const deleteQueries: Array<{ sql: string; binds: unknown[] }> = [];
+    const fakeDb = {
+      prepare(sql: string) {
+        return {
+          bind(...binds: unknown[]) {
+            return {
+              sql,
+              binds,
+              async first() {
+                return { value: "1" };
+              },
+              async all() {
+                // Simulate upcoming flyer published yesterday still existing in D1
+                return { results: [{ flipp_id: "990011" }] };
+              },
+              async run() {
+                if (sql.includes("DELETE FROM flipp_flyers")) {
+                  deleteQueries.push({ sql, binds });
+                }
+                return { meta: { changes: 0 } };
+              },
+            };
+          },
+        };
+      },
+      async batch(stmts: Array<{ sql: string; binds: unknown[] }>) {
+        return stmts.map(() => ({ meta: { changes: 0 } }));
+      },
+    } as unknown as D1Database;
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          flyers: [
+            {
+              id: 990011,
+              merchant: "T&T Supermarket",
+              name: "Weekly Specials",
+              valid_from: "2026-12-23T00:00:00-08:00",
+              valid_to: "2026-12-29T23:59:59-08:00",
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    try {
+      const res = await syncFlippFlyers(fakeDb, {
+        now: new Date("2026-12-23T17:00:00.000Z"),
+        manual: false,
+      });
+      // Previously published upcoming flyer (now valid_from === today) must be skipped, not re-inserted
+      expect(res.insertedCount).toBe(0);
+      expect(res.skippedExisting).toBe(1);
+      // Cleanup DELETE must ONLY target valid_to < todayDate, never deleted_at < 1 day
+      expect(deleteQueries).toHaveLength(1);
+      expect(deleteQueries[0].sql).toContain("valid_to < ?");
+      expect(deleteQueries[0].sql).not.toContain("deleted_at");
+      expect(deleteQueries[0].binds).toEqual(["2026-12-23"]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
 
