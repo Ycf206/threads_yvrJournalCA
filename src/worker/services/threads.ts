@@ -1681,3 +1681,119 @@ export async function syncThreadsAnalytics(
     errors,
   };
 }
+
+/**
+ * Fetches a single cursor-paginated page (up to 100 posts) from the user's Threads account
+ * and upserts them into D1 so the client can safely backfill the entire posting history
+ * without exceeding Cloudflare Workers Free Tier subrequest/CPU caps.
+ */
+export async function syncThreadsHistoryPage(
+  db: D1Database,
+  env: WorkerEnv,
+  options?: { after?: string | null; limit?: number }
+): Promise<{
+  fetchedCount: number;
+  importedPosts: number;
+  nextCursor: string | null;
+  hasMore: boolean;
+  totalStoredPosts: number;
+}> {
+  const tokenInfo = await getEffectiveThreadsToken(db, env);
+  if (!tokenInfo.token) {
+    throw new Error("尚未設定 Threads Access Token，無法同步歷史帖文");
+  }
+  const accessToken = tokenInfo.token;
+
+  const capped = Math.max(10, Math.min(100, Math.floor(options?.limit ?? 100)));
+  const userId = await resolveThreadsUserId(db, env, accessToken);
+  const fields =
+    "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,thumbnail_url,topic_tag,is_quote_post";
+  const afterParam = options?.after?.trim()
+    ? `&after=${encodeURIComponent(options.after.trim())}`
+    : "";
+  const url = `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads?fields=${encodeURIComponent(fields)}&limit=${capped}${afterParam}&access_token=${encodeURIComponent(accessToken)}`;
+
+  const [resp, channelsRes] = await Promise.all([
+    fetch(url, { signal: AbortSignal.timeout(15_000) }),
+    db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
+  ]);
+
+  if (!resp.ok) {
+    const err = (await resp.text()).slice(0, 300);
+    throw new Error(`讀取 Threads 歷史帖文失敗 (HTTP ${resp.status}): ${err}`);
+  }
+
+  const data = (await resp.json()) as {
+    data?: RemoteThreadsPost[];
+    paging?: { next?: string; cursors?: { after?: string } };
+  };
+  const items = Array.isArray(data.data) ? data.data : [];
+  const channels = channelsRes.results ?? [];
+  const nowIso = new Date().toISOString();
+
+  const upsertPostStmt = db.prepare(
+    `INSERT INTO posts (
+      id, feed_item_id, channel_id, style_id, content, media_type, image_url,
+      topic_tag, source_url, status, threads_post_id, threads_permalink,
+      published_at, created_at, updated_at
+    ) VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, NULL, 'published', ?, ?, ?, ?, ?)
+    ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
+      content = CASE WHEN excluded.content != '' THEN excluded.content ELSE posts.content END,
+      media_type = excluded.media_type,
+      image_url = COALESCE(excluded.image_url, posts.image_url),
+      topic_tag = COALESCE(excluded.topic_tag, posts.topic_tag),
+      threads_permalink = COALESCE(excluded.threads_permalink, posts.threads_permalink),
+      published_at = COALESCE(excluded.published_at, posts.published_at),
+      channel_id = COALESCE(excluded.channel_id, posts.channel_id),
+      status = 'published',
+      updated_at = excluded.updated_at`
+  );
+
+  const postStatements: D1PreparedStatement[] = [];
+  const seenIds = new Set<string>();
+  for (const rp of items) {
+    if (!rp?.id || seenIds.has(rp.id)) continue;
+    seenIds.add(rp.id);
+    const text = (rp.text ?? "").trim();
+    const mediaUrl = rp.media_url || rp.thumbnail_url || null;
+    const normalizedMediaType: "TEXT" | "IMAGE" = mediaUrl ? "IMAGE" : "TEXT";
+    const detectedChannelId = text ? detectChannelIdFromText(text, channels) : null;
+    const publishedAt = rp.timestamp ? new Date(rp.timestamp).toISOString() : nowIso;
+
+    postStatements.push(
+      upsertPostStmt.bind(
+        `th_${rp.id}`,
+        detectedChannelId,
+        text || "(媒體帖文)",
+        normalizedMediaType,
+        mediaUrl,
+        rp.topic_tag?.trim() || null,
+        rp.id,
+        rp.permalink || null,
+        publishedAt,
+        publishedAt,
+        nowIso
+      )
+    );
+  }
+
+  for (let i = 0; i < postStatements.length; i += 50) {
+    await db.batch(postStatements.slice(i, i + 50));
+  }
+
+  const countRow = await db
+    .prepare(`SELECT COUNT(*) AS total FROM posts WHERE status = 'published'`)
+    .first<{ total?: number }>();
+
+  const nextCursor = data.paging?.cursors?.after?.trim() || null;
+  const hasMore = Boolean(data.paging?.next && nextCursor && items.length > 0);
+
+  return {
+    fetchedCount: items.length,
+    importedPosts: postStatements.length,
+    nextCursor,
+    hasMore,
+    totalStoredPosts: Number(countRow?.total ?? 0),
+  };
+}
+

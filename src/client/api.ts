@@ -387,6 +387,52 @@ export const api = {
       `/api/posts?${qs.toString()}`
     );
   },
+  exportPosts: (params: {
+    scope: "all" | "filtered";
+    channelId?: string;
+    search?: string;
+    from?: string;
+    to?: string;
+    mediaType?: "" | "TEXT" | "IMAGE";
+    sort?: "newest" | "oldest" | "views" | "likes" | "engagement";
+    limit?: number;
+    offset?: number;
+    countOnly?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    qs.set("scope", params.scope);
+    if (params.channelId) qs.set("channelId", params.channelId);
+    if (params.search) qs.set("search", params.search);
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
+    if (params.mediaType) qs.set("mediaType", params.mediaType);
+    if (params.sort) qs.set("sort", params.sort);
+    if (params.limit) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    if (params.countOnly) qs.set("countOnly", "1");
+    return request<{
+      posts: Post[];
+      total: number;
+      totalViews: number;
+      totalLikes: number;
+      totalEngagement: number;
+      username?: string;
+      offset: number;
+      hasMore: boolean;
+    }>(`/api/posts/export?${qs.toString()}`);
+  },
+  syncPostsHistoryPage: (payload: { after?: string | null; limit?: number }) =>
+    request<{
+      ok: boolean;
+      fetchedCount: number;
+      importedPosts: number;
+      nextCursor: string | null;
+      hasMore: boolean;
+      totalStoredPosts: number;
+    }>("/api/posts/sync-history-page", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   publishDirectPost: (payload: {
     content: string;
     channel_id: string | null;

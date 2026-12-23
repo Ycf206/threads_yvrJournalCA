@@ -104,6 +104,7 @@ import {
   publishThreadChainToThreads,
   refreshThreadsAccessToken,
   syncThreadsAnalytics,
+  syncThreadsHistoryPage,
   syncThreadsPostMetricsBatch,
 } from "./services/threads";
 import type { WorkerEnv } from "./types";
@@ -2490,42 +2491,48 @@ app.post("/api/sources/crawl-all", async (c) => {
 // Tab 3: Published Threads Posts (/api/posts — read-only list with filter, search, sort & pagination)
 // ========================
 
-app.get("/api/posts", async (c) => {
-  const channelId = c.req.query("channelId")?.trim();
-  const search = c.req.query("search")?.trim();
-  const from = c.req.query("from")?.trim();
-  const to = c.req.query("to")?.trim();
-  const sort = c.req.query("sort")?.trim() || "newest";
-  const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
-  const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
-
+function buildPublishedPostsQuery(params: {
+  channelId?: string;
+  search?: string;
+  from?: string;
+  to?: string;
+  mediaType?: string;
+  sort?: string;
+}): { whereSql: string; bindParams: unknown[]; orderBySql: string } {
   const where: string[] = ["p.status = 'published'"];
-  const params: unknown[] = [];
+  const bindParams: unknown[] = [];
 
-  if (channelId === "__none__") {
+  if (params.channelId === "__none__") {
     where.push("p.channel_id IS NULL");
-  } else if (channelId) {
+  } else if (params.channelId) {
     where.push("p.channel_id = ?");
-    params.push(channelId);
+    bindParams.push(params.channelId);
   }
+
+  const normalizedMedia = (params.mediaType ?? "").trim().toUpperCase();
+  if (normalizedMedia === "TEXT" || normalizedMedia === "IMAGE") {
+    where.push("p.media_type = ?");
+    bindParams.push(normalizedMedia);
+  }
+
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
-  if (from && dateRe.test(from)) {
+  if (params.from && dateRe.test(params.from)) {
     where.push("COALESCE(p.published_at, p.created_at) >= ?");
-    params.push(getVancouverDayStartUtcIso(from));
+    bindParams.push(getVancouverDayStartUtcIso(params.from));
   }
-  if (to && dateRe.test(to)) {
-    const [y, m, d] = to.split("-").map(Number);
+  if (params.to && dateRe.test(params.to)) {
+    const [y, m, d] = params.to.split("-").map(Number);
     const nextDay = new Date(Date.UTC(y, m - 1, d + 1, 12, 0, 0)).toISOString().slice(0, 10);
     where.push("COALESCE(p.published_at, p.created_at) < ?");
-    params.push(getVancouverDayStartUtcIso(nextDay));
+    bindParams.push(getVancouverDayStartUtcIso(nextDay));
   }
-  if (search) {
+  if (params.search) {
     where.push("(p.content LIKE ? OR COALESCE(p.topic_tag, '') LIKE ?)");
-    params.push(`%${search}%`, `%${search}%`);
+    bindParams.push(`%${params.search}%`, `%${params.search}%`);
   }
 
   let orderBySql = "COALESCE(p.published_at, p.created_at) DESC";
-  switch (sort) {
+  switch (params.sort) {
     case "oldest":
       orderBySql = "COALESCE(p.published_at, p.created_at) ASC";
       break;
@@ -2543,10 +2550,32 @@ app.get("/api/posts", async (c) => {
       break;
   }
 
-  const whereSql = where.join(" AND ");
+  return { whereSql: where.join(" AND "), bindParams, orderBySql };
+}
+
+app.get("/api/posts", async (c) => {
+  const channelId = c.req.query("channelId")?.trim();
+  const search = c.req.query("search")?.trim();
+  const from = c.req.query("from")?.trim();
+  const to = c.req.query("to")?.trim();
+  const mediaType = c.req.query("mediaType")?.trim();
+  const sort = c.req.query("sort")?.trim() || "newest";
+  const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
+  const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
+
+  const { whereSql, bindParams, orderBySql } = buildPublishedPostsQuery({
+    channelId,
+    search,
+    from,
+    to,
+    mediaType,
+    sort,
+  });
 
   const [countBatch, rowsBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p WHERE ${whereSql}`).bind(...params),
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p WHERE ${whereSql}`).bind(
+      ...bindParams
+    ),
     c.env.DB.prepare(
       `SELECT p.*,
               ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
@@ -2557,7 +2586,7 @@ app.get("/api/posts", async (c) => {
        WHERE ${whereSql}
        ORDER BY ${orderBySql}
        LIMIT ? OFFSET ?`
-    ).bind(...params, limit, offset),
+    ).bind(...bindParams, limit, offset),
   ]);
 
   return c.json({
@@ -2566,6 +2595,118 @@ app.get("/api/posts", async (c) => {
     limit,
     offset,
   });
+});
+
+// Export all / filtered / sorted published Threads posts (chunked up to 500 per request) for PDF generation
+app.get("/api/posts/export", async (c) => {
+  const scope = c.req.query("scope")?.trim() === "filtered" ? "filtered" : "all";
+  const sort = c.req.query("sort")?.trim() || "newest";
+  const countOnly = c.req.query("countOnly") === "1";
+  const limit = Math.min(500, Math.max(50, Number(c.req.query("limit") ?? 500) || 500));
+  const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
+
+  const { whereSql, bindParams, orderBySql } = buildPublishedPostsQuery({
+    channelId: scope === "filtered" ? c.req.query("channelId")?.trim() : undefined,
+    search: scope === "filtered" ? c.req.query("search")?.trim() : undefined,
+    from: scope === "filtered" ? c.req.query("from")?.trim() : undefined,
+    to: scope === "filtered" ? c.req.query("to")?.trim() : undefined,
+    mediaType: scope === "filtered" ? c.req.query("mediaType")?.trim() : undefined,
+    sort,
+  });
+
+  if (countOnly) {
+    const row = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(p.views), 0) AS totalViews,
+              COALESCE(SUM(p.likes), 0) AS totalLikes,
+              COALESCE(SUM(p.likes + p.replies + p.reposts + p.quotes), 0) AS totalEngagement
+       FROM posts p
+       WHERE ${whereSql}`
+    )
+      .bind(...bindParams)
+      .first<{
+        total?: number;
+        totalViews?: number;
+        totalLikes?: number;
+        totalEngagement?: number;
+      }>();
+
+    return c.json({
+      posts: [],
+      total: Number(row?.total ?? 0),
+      totalViews: Number(row?.totalViews ?? 0),
+      totalLikes: Number(row?.totalLikes ?? 0),
+      totalEngagement: Number(row?.totalEngagement ?? 0),
+      offset: 0,
+      hasMore: false,
+    });
+  }
+
+  const [summaryBatch, rowsBatch, usernameBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(p.views), 0) AS totalViews,
+              COALESCE(SUM(p.likes), 0) AS totalLikes,
+              COALESCE(SUM(p.likes + p.replies + p.reposts + p.quotes), 0) AS totalEngagement
+       FROM posts p
+       WHERE ${whereSql}`
+    ).bind(...bindParams),
+    c.env.DB.prepare(
+      `SELECT p.*,
+              ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color,
+              f.title AS feed_title
+       FROM posts p
+       LEFT JOIN channels ch ON ch.id = p.channel_id
+       LEFT JOIN feed_items f ON f.id = p.feed_item_id
+       WHERE ${whereSql}
+       ORDER BY ${orderBySql}
+       LIMIT ? OFFSET ?`
+    ).bind(...bindParams, limit, offset),
+    c.env.DB.prepare(`SELECT value FROM system_settings WHERE key = 'threads_username'`),
+  ]);
+
+  const summary = (summaryBatch.results[0] as
+    | {
+        total?: number;
+        totalViews?: number;
+        totalLikes?: number;
+        totalEngagement?: number;
+      }
+    | undefined) ?? {};
+  const posts = (rowsBatch.results as unknown as Post[]) ?? [];
+  const total = Number(summary.total ?? 0);
+  const usernameRow = usernameBatch.results[0] as { value?: string } | undefined;
+
+  return c.json({
+    posts,
+    total,
+    totalViews: Number(summary.totalViews ?? 0),
+    totalLikes: Number(summary.totalLikes ?? 0),
+    totalEngagement: Number(summary.totalEngagement ?? 0),
+    username: usernameRow?.value || "yvr_journal.ca",
+    offset,
+    hasMore: offset + posts.length < total,
+  });
+});
+
+// Cursor-paginated backfill of ALL historical posts from the connected Threads account
+app.post("/api/posts/sync-history-page", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    after?: string | null;
+    limit?: number;
+  };
+  try {
+    const res = await syncThreadsHistoryPage(c.env.DB, c.env, {
+      after: typeof body.after === "string" ? body.after : null,
+      limit: typeof body.limit === "number" ? body.limit : 100,
+    });
+    return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : "同步 Threads 歷史帖文失敗" },
+      400
+    );
+  }
 });
 
 // Edit local post record (synchronizes channel_id & leading 【XX台】 prefix for analytics accuracy;

@@ -119,7 +119,9 @@ import {
   GEMINI_QUICK_REFINE_CHIPS,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
+  type Post,
 } from "../../shared/types";
+import { buildPostsPdfDocumentHtml } from "../../client/pdfExport";
 
 describe("Free-tier quota estimator", () => {
   it("reports safe status for expanded Vancouver sources with 2 ten-min TransLink APIs", () => {
@@ -2443,5 +2445,78 @@ describe("Thread chain & first-reply link helpers", () => {
         .approval_link_in_first_reply
     ).toBe(false);
   });
+
+  it("builds print-ready Traditional Chinese PDF HTML with XSS escaping and optional fields", () => {
+    const samplePost: Post = {
+      id: "th_101",
+      feed_item_id: null,
+      channel_id: "ch_news",
+      channel_name: "時事台",
+      channel_color: "#2563eb",
+      style_id: null,
+      content: "【時事台】溫哥華測試 <script>alert(1)</script> 內容",
+      media_type: "IMAGE",
+      image_url: "https://example.com/photo.jpg",
+      topic_tag: "溫哥華生活",
+      source_url: null,
+      status: "published",
+      threads_container_id: null,
+      threads_post_id: "101",
+      threads_permalink: "https://www.threads.com/@yvr_journal.ca/post/ABC123",
+      error_message: null,
+      views: 1234,
+      likes: 56,
+      replies: 7,
+      reposts: 3,
+      quotes: 1,
+      shares: 0,
+      published_at: "2026-12-22T18:00:00.000Z",
+      metrics_synced_at: null,
+      created_at: "2026-12-22T18:00:00.000Z",
+      updated_at: "2026-12-22T18:00:00.000Z",
+    };
+
+    const html = buildPostsPdfDocumentHtml({
+      username: "yvr_journal.ca",
+      posts: [samplePost],
+      scope: "filtered",
+      sort: "views",
+      filterSummary: ["分台：時事台", "日期：2026-12-01 至 2026-12-22"],
+      totalViews: 1234,
+      totalLikes: 56,
+      totalEngagement: 67,
+      includeMetrics: true,
+      includePermalink: true,
+      includeImages: false,
+    });
+
+    expect(html).toContain("@yvr_journal.ca Threads 帖文彙整");
+    expect(html).toContain("分台：時事台");
+    expect(html).toContain("瀏覽量高至低");
+    expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain("https://www.threads.com/@yvr_journal.ca/post/ABC123");
+    expect(html).toContain("1,234");
+    expect(html).not.toContain("https://example.com/photo.jpg");
+
+    const htmlWithImg = buildPostsPdfDocumentHtml({
+      username: "@yvr_journal.ca",
+      posts: [samplePost],
+      scope: "all",
+      sort: "oldest",
+      filterSummary: [],
+      totalViews: 1234,
+      totalLikes: 56,
+      totalEngagement: 67,
+      includeMetrics: false,
+      includePermalink: false,
+      includeImages: true,
+    });
+    expect(htmlWithImg).toContain("全部已發佈帖文");
+    expect(htmlWithImg).toContain("最舊發佈（由舊到新）");
+    expect(htmlWithImg).toContain("https://example.com/photo.jpg");
+    expect(htmlWithImg).not.toContain("https://www.threads.com/@yvr_journal.ca/post/ABC123");
+  });
 });
+
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
   Calendar,
@@ -7,6 +7,7 @@ import {
   Clock,
   ExternalLink,
   Eye,
+  FileDown,
   Heart,
   Info,
   Loader2,
@@ -26,6 +27,7 @@ import {
   type Post,
 } from "../../shared/types";
 import { api } from "../api";
+import { PostsPdfExportModal } from "../components/PostsPdfExportModal";
 import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
@@ -87,7 +89,13 @@ export function PostsTab({
   const [showEditInfo, setShowEditInfo] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [restoringPostId, setRestoringPostId] = useState<string | null>(null);
+  const [exportPdfOpen, setExportPdfOpen] = useState(false);
   const fetchSeqRef = useRef(0);
+
+  const exportInitialFilter = useMemo(
+    () => ({ channelId, search, fromDate, toDate, sortBy }),
+    [channelId, search, fromDate, toDate, sortBy]
+  );
 
   useEffect(() => {
     if (defaultSyncLimit) setSyncLimit(normalizeSyncLimit(defaultSyncLimit));
@@ -291,6 +299,16 @@ export function PostsTab({
 
           <button
             type="button"
+            onClick={() => setExportPdfOpen(true)}
+            title="匯出帖文為單一 PDF（全部／篩選／排序）"
+            aria-label="匯出帖文為單一 PDF"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+          >
+            <FileDown className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             disabled={syncing}
             onClick={() => void handleSync()}
             title="同步 Threads 過往帖文與最新數據"
@@ -424,6 +442,16 @@ export function PostsTab({
           </div>
 
           {/* Desktop Action Icon Buttons */}
+          <button
+            type="button"
+            onClick={() => setExportPdfOpen(true)}
+            title="匯出帖文為單一 PDF（全部／篩選／排序）"
+            aria-label="匯出帖文為單一 PDF"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+          >
+            <FileDown className="h-4 w-4" />
+          </button>
+
           <button
             type="button"
             disabled={syncing}
@@ -803,6 +831,18 @@ export function PostsTab({
           </div>
         </div>
       )}
+
+      <PostsPdfExportModal
+        open={exportPdfOpen}
+        channels={channels}
+        initialFilter={exportInitialFilter}
+        onClose={() => setExportPdfOpen(false)}
+        onHistorySynced={() => {
+          void loadPosts();
+          onPostUpdated?.();
+        }}
+        notify={notify}
+      />
     </div>
   );
 }
