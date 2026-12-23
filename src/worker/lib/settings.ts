@@ -23,6 +23,9 @@ export interface SettingsMap {
   gemini_file_search_corpus_hash: string | null;
   gemini_file_search_synced_at: string | null;
   gemini_file_search_post_count: number;
+  gemini_file_search_last_used_at: string | null;
+  gemini_file_search_last_chunks: number;
+  gemini_file_search_last_error: string | null;
   amazon_style_reference: string;
   amazon_writing_rules: string[];
   event_style_reference: string;
@@ -172,6 +175,12 @@ export function parseSettingsRows(
       0,
       Number(raw.get("gemini_file_search_post_count") ?? "0") || 0
     ),
+    gemini_file_search_last_used_at: raw.get("gemini_file_search_last_used_at")?.trim() || null,
+    gemini_file_search_last_chunks: Math.max(
+      0,
+      Number(raw.get("gemini_file_search_last_chunks") ?? "0") || 0
+    ),
+    gemini_file_search_last_error: raw.get("gemini_file_search_last_error")?.trim() || null,
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
     event_style_reference: raw.get("event_style_reference") ?? "",

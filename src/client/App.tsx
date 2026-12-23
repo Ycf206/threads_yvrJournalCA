@@ -304,7 +304,7 @@ export function App() {
   }, []);
 
   const handleGeminiFileSearchSynced = useCallback(
-    (next: { storeName: string | null; syncedAt: string | null; indexedPostCount: number }) => {
+    (next: SystemStatus["geminiFileSearch"]) => {
       setStatus((prev) =>
         prev
           ? {

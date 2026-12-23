@@ -14,6 +14,7 @@ import type { WorkerEnv } from "../types";
 import { getVancouverDateString } from "./crawler";
 import {
   clearInvalidFileSearchStoreReference,
+  recordFileSearchGenerationTelemetry,
   resolveFileSearchStoreForGeneration,
 } from "./geminiFileSearch";
 
@@ -36,6 +37,7 @@ export interface GeneratedPostResult {
   thinkingLevel: ThinkingLevel;
   fileSearchUsed: boolean;
   fileSearchChunks: number;
+  fileSearchSnippets: string[];
 }
 
 type GeminiContentPart =
@@ -58,7 +60,7 @@ interface GeminiApiResponse {
 }
 
 type GeminiApiCallResult =
-  | { ok: true; text: string; fileSearchChunks: number }
+  | { ok: true; text: string; fileSearchChunks: number; fileSearchSnippets: string[] }
   | { ok: false; status: number; errorText: string };
 
 interface GeminiRuntime {
@@ -341,10 +343,31 @@ function extractNonThoughtParts(data: GeminiApiResponse): string {
   );
 }
 
-function countFileSearchGroundingChunks(data: GeminiApiResponse): number {
-  const chunks = data.candidates?.[0]?.groundingMetadata?.groundingChunks;
-  if (!Array.isArray(chunks)) return 0;
-  return chunks.filter((c) => Boolean(c?.retrievedContext)).length;
+function extractFileSearchGrounding(data: GeminiApiResponse): {
+  chunks: number;
+  snippets: string[];
+} {
+  const groundingChunks = data.candidates?.[0]?.groundingMetadata?.groundingChunks;
+  if (!Array.isArray(groundingChunks)) return { chunks: 0, snippets: [] };
+
+  let chunks = 0;
+  const snippets: string[] = [];
+  const seen = new Set<string>();
+
+  for (const chunk of groundingChunks) {
+    const ctx = chunk?.retrievedContext;
+    if (!ctx) continue;
+    chunks++;
+    const raw = (ctx.text ?? "").replace(/\s+/g, " ").trim();
+    if (!raw || snippets.length >= 3) continue;
+    const preview = raw.length > 90 ? `${raw.slice(0, 90)}…` : raw;
+    if (!seen.has(preview)) {
+      seen.add(preview);
+      snippets.push(preview);
+    }
+  }
+
+  return { chunks, snippets };
 }
 
 async function callGeminiGenerateContent(
@@ -405,10 +428,12 @@ async function callGeminiGenerateContent(
   }
 
   const data = (await resp.json()) as GeminiApiResponse;
+  const grounding = extractFileSearchGrounding(data);
   return {
     ok: true,
     text: extractNonThoughtParts(data),
-    fileSearchChunks: countFileSearchGroundingChunks(data),
+    fileSearchChunks: grounding.chunks,
+    fileSearchSnippets: grounding.snippets,
   };
 }
 
@@ -426,7 +451,13 @@ async function invokeGeminiOrThrow(
     errorLabel: string;
     errorMeta?: Record<string, unknown>;
   }
-): Promise<{ text: string; fileSearchUsed: boolean; fileSearchChunks: number }> {
+): Promise<{
+  text: string;
+  fileSearchUsed: boolean;
+  fileSearchChunks: number;
+  fileSearchSnippets: string[];
+  fileSearchFallbackError: string | null;
+}> {
   const hasFileSearch = Boolean(options.fileSearchStoreNames?.length);
   let result = await callGeminiGenerateContent(runtime.apiKey, {
     model: runtime.model,
@@ -440,9 +471,11 @@ async function invokeGeminiOrThrow(
   });
 
   let usedFileSearch = hasFileSearch && result.ok;
+  let fileSearchFallbackError: string | null = null;
 
   // Resilient fallback: if File Search store is missing/temporarily unavailable, retry once without File Search
   if (!result.ok && hasFileSearch) {
+    fileSearchFallbackError = `HTTP ${result.status}: ${result.errorText}`;
     if (result.status === 404 || /NOT_FOUND|fileSearchStore/i.test(result.errorText)) {
       await clearInvalidFileSearchStoreReference(db).catch(() => undefined);
     }
@@ -492,6 +525,8 @@ async function invokeGeminiOrThrow(
     text: result.text,
     fileSearchUsed: usedFileSearch,
     fileSearchChunks: usedFileSearch ? result.fileSearchChunks : 0,
+    fileSearchSnippets: usedFileSearch ? result.fileSearchSnippets : [],
+    fileSearchFallbackError,
   };
 }
 
@@ -872,6 +907,14 @@ export async function generateThreadsPostWithGemini(
         refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
       }）`;
 
+  if (!isEventPost && (genRes.fileSearchUsed || genRes.fileSearchFallbackError)) {
+    await recordFileSearchGenerationTelemetry(db, {
+      used: genRes.fileSearchUsed,
+      chunks: genRes.fileSearchChunks,
+      error: genRes.fileSearchFallbackError,
+    }).catch(() => undefined);
+  }
+
   await writeLog(db, "success", "gemini", logSummary, {
     itemId: params.item.id,
     isEvent: isEventPost,
@@ -881,6 +924,7 @@ export async function generateThreadsPostWithGemini(
     hasCustomInstruction: Boolean(cleanCustomInstruction),
     fileSearchUsed: genRes.fileSearchUsed,
     fileSearchChunks: genRes.fileSearchChunks,
+    fileSearchSnippets: genRes.fileSearchSnippets,
     fileSearchIndexedPosts: fileSearchStore?.indexedPostCount ?? 0,
     referenceImagesCount: refImages.length,
     writingRulesCount: isEventPost ? eventRulesCount : feedRulesCount,
@@ -895,6 +939,7 @@ export async function generateThreadsPostWithGemini(
     thinkingLevel,
     fileSearchUsed: genRes.fileSearchUsed,
     fileSearchChunks: genRes.fileSearchChunks,
+    fileSearchSnippets: genRes.fileSearchSnippets,
   };
 }
 
@@ -1086,6 +1131,7 @@ export async function generateAmazonPostWithGemini(
     thinkingLevel,
     fileSearchUsed: false,
     fileSearchChunks: 0,
+    fileSearchSnippets: [],
   };
 }
 
@@ -1355,6 +1401,7 @@ export async function generateFlyerPostWithGemini(
     thinkingLevel,
     fileSearchUsed: false,
     fileSearchChunks: 0,
+    fileSearchSnippets: [],
   };
 }
 

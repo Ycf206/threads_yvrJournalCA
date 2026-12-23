@@ -60,7 +60,10 @@ import {
   runAutoApprovalGeneration,
 } from "./services/approval";
 import { computeDedupeKeys } from "./services/dedupe";
-import { syncPastPostsToGeminiFileSearch } from "./services/geminiFileSearch";
+import {
+  checkGeminiFileSearchStatus,
+  syncPastPostsToGeminiFileSearch,
+} from "./services/geminiFileSearch";
 import {
   dedupeAndMergeEvents,
   findCrossSourceDuplicateEvents,
@@ -378,6 +381,9 @@ async function buildSystemStatusFromData(
       storeName: settings.gemini_file_search_store_name,
       syncedAt: settings.gemini_file_search_synced_at,
       indexedPostCount: settings.gemini_file_search_post_count,
+      lastUsedAt: settings.gemini_file_search_last_used_at,
+      lastChunks: settings.gemini_file_search_last_chunks,
+      lastError: settings.gemini_file_search_last_error,
     },
     publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
@@ -1735,6 +1741,8 @@ app.post("/api/feed/:id/generate", async (c) => {
       source_url: item.affiliate_url || officialWebsite || item.url,
       include_source_url: includeSourceUrl,
       fileSearchUsed: generated.fileSearchUsed,
+      fileSearchChunks: generated.fileSearchChunks,
+      fileSearchSnippets: generated.fileSearchSnippets,
       articleEnriched,
     };
 
@@ -1744,6 +1752,7 @@ app.post("/api/feed/:id/generate", async (c) => {
       model: generated.model,
       fileSearchUsed: generated.fileSearchUsed,
       fileSearchChunks: generated.fileSearchChunks,
+      fileSearchSnippets: generated.fileSearchSnippets,
       articleEnriched,
       cleanedReferenceImages,
     });
@@ -3096,8 +3105,21 @@ app.post("/api/posts/generate-manual", async (c) => {
       model: generated.model,
       fileSearchUsed: generated.fileSearchUsed,
       fileSearchChunks: generated.fileSearchChunks,
+      fileSearchSnippets: generated.fileSearchSnippets,
       cleanedReferenceImages,
     });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+app.get("/api/gemini/file-search/status", async (c) => {
+  try {
+    const status = await checkGeminiFileSearchStatus(c.env.DB, c.env);
+    return c.json({ ok: true, ...status });
   } catch (err) {
     return c.json(
       { error: err instanceof Error ? err.message : String(err) },

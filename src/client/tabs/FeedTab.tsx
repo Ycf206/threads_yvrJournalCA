@@ -23,10 +23,12 @@ import {
   type Channel,
   type DataSource,
   type FeedItem,
+  type GeminiFileSearchStatus,
   type PostComposeDraft,
 } from "../../shared/types";
 import { api, ApiError, type FeedResponse } from "../api";
 import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
+import { FileSearchStatusCard } from "../components/FileSearchStatusCard";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
@@ -79,22 +81,14 @@ interface FeedTabProps {
   sources: DataSource[];
   geminiModel: string;
   initialWritingRules: string[];
-  geminiFileSearch: {
-    storeName: string | null;
-    syncedAt: string | null;
-    indexedPostCount: number;
-  };
+  geminiFileSearch: GeminiFileSearchStatus;
   approvalSettings: ApprovalAutomationSettings;
   todayApprovalGeneratedCount: number;
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onStyleSettingsSaved: (next: { writingRules: string[] }) => void;
-  onGeminiFileSearchSynced: (next: {
-    storeName: string | null;
-    syncedAt: string | null;
-    indexedPostCount: number;
-  }) => void;
+  onGeminiFileSearchSynced: (next: GeminiFileSearchStatus) => void;
   onApprovalSettingsSaved: (next: ApprovalAutomationSettings) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -155,7 +149,6 @@ export const FeedTab = memo(function FeedTab({
   const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
   const [editingRuleText, setEditingRuleText] = useState("");
   const [savingStyle, setSavingStyle] = useState(false);
-  const [syncingFileSearch, setSyncingFileSearch] = useState(false);
   const rulesListRef = useRef<HTMLDivElement | null>(null);
 
   const fetchSeqRef = useRef(0);
@@ -191,32 +184,6 @@ export const FeedTab = memo(function FeedTab({
     setEditingRuleIdx(null);
     setEditingRuleText("");
     setStyleModalOpen(true);
-  }
-
-  async function handleSyncFileSearchCorpus() {
-    setSyncingFileSearch(true);
-    try {
-      const res = await api.syncGeminiFileSearch();
-      if (res.skippedReason === "empty") {
-        notify("info", "尚無可索引的已發佈帖文，請先同步 Threads 歷史帖文");
-      } else {
-        onGeminiFileSearchSynced({
-          storeName: res.storeName,
-          syncedAt: res.syncedAt,
-          indexedPostCount: res.postCount,
-        });
-        notify(
-          "success",
-          `已同步 ${res.postCount} 篇過往帖文至 Gemini File Search 語料庫${
-            res.indexingPending ? "（背景索引中）" : ""
-          }`
-        );
-      }
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "同步 Gemini File Search 語料庫失敗");
-    } finally {
-      setSyncingFileSearch(false);
-    }
   }
 
   function handleAddFeedRule(e: React.FormEvent) {
@@ -477,7 +444,15 @@ export const FeedTab = memo(function FeedTab({
       });
       const metaBits: string[] = [];
       if (res.articleEnriched) metaBits.push("已讀取原文");
-      if (res.fileSearchUsed) metaBits.push("Gemini 語料庫");
+      if (res.fileSearchUsed) {
+        metaBits.push(
+          (res.fileSearchChunks ?? 0) > 0
+            ? `已參考語料庫 ${res.fileSearchChunks} 段`
+            : "語料庫已連線"
+        );
+      } else {
+        metaBits.push("未連語料庫");
+      }
       notify(
         "success",
         metaBits.length > 0
@@ -959,35 +934,12 @@ export const FeedTab = memo(function FeedTab({
             </div>
 
             <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3">
-              {/* Always-on Gemini File Search Corpus Status & Manual Sync */}
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-xs">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-semibold text-slate-800">
-                    Gemini File Search 過往帖文語料庫
-                  </div>
-                  <div className="text-[11px] text-slate-600">
-                    {geminiFileSearch.indexedPostCount > 0 ? (
-                      <>
-                        已索引 <span className="font-semibold text-indigo-700">{geminiFileSearch.indexedPostCount}</span> 篇歷史帖文
-                        {geminiFileSearch.syncedAt
-                          ? ` · 更新於 ${formatVancouverTime(geminiFileSearch.syncedAt)}`
-                          : ""}
-                      </>
-                    ) : (
-                      "尚未同步（首次生成資訊帖文時會自動建立語料庫）"
-                    )}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={syncingFileSearch}
-                  onClick={() => void handleSyncFileSearchCorpus()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${syncingFileSearch ? "animate-spin" : ""}`} />
-                  {syncingFileSearch ? "同步中..." : "立即同步"}
-                </button>
-              </div>
+              {/* Always-on Gemini File Search Corpus Connection Status & Actions */}
+              <FileSearchStatusCard
+                status={geminiFileSearch}
+                onStatusUpdated={onGeminiFileSearchSynced}
+                notify={notify}
+              />
 
               {/* Dedicated Feed Writing Rules List */}
               <div className="min-w-0 space-y-2">

@@ -160,6 +160,16 @@ export function PostEditorModal({
   const [publishing, setPublishing] = useState(false);
   const [savingApproval, setSavingApproval] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
+  const [fileSearchInfo, setFileSearchInfo] = useState<{
+    used: boolean | undefined;
+    chunks: number;
+    snippets: string[];
+  }>(() => ({
+    used: draft?.fileSearchUsed,
+    chunks: draft?.fileSearchChunks ?? 0,
+    snippets: draft?.fileSearchSnippets ?? [],
+  }));
+  const [showFileSearchSnippets, setShowFileSearchSnippets] = useState(false);
 
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
   const geminiRefImagesRef = useRef<ComposerImageItem[]>([]);
@@ -485,19 +495,32 @@ export function PostEditorModal({
       });
       history.recordVersion(content, res.content);
       setContent(res.content);
+      setFileSearchInfo({
+        used: res.fileSearchUsed,
+        chunks: res.fileSearchChunks ?? 0,
+        snippets: res.fileSearchSnippets ?? [],
+      });
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
         geminiRefImagesRef.current = [];
       }
-      const refSuffix =
+      const fsBit = res.fileSearchUsed
+        ? (res.fileSearchChunks ?? 0) > 0
+          ? `已參考語料庫 ${res.fileSearchChunks} 段`
+          : "語料庫已連線"
+        : "未連語料庫";
+      const extraBits = [
+        fsBit,
         (res.cleanedReferenceImages ?? 0) > 0
-          ? `（已清除 ${res.cleanedReferenceImages} 張 R2 參考圖）`
-          : "";
+          ? `已清除 ${res.cleanedReferenceImages} 張 R2 參考圖`
+          : "",
+      ].filter(Boolean);
+      const metaSuffix = extraBits.length > 0 ? `（${extraBits.join(" · ")}）` : "";
       notify(
         "success",
         chipLabel
-          ? `已依「${chipLabel}」重新生成${refSuffix}`
-          : `已以 ${res.model} 生成帖文${refSuffix}`
+          ? `已依「${chipLabel}」重新生成${metaSuffix}`
+          : `已以 ${res.model} 生成帖文${metaSuffix}`
       );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成帖文失敗");
@@ -529,19 +552,35 @@ export function PostEditorModal({
       });
       history.recordVersion(content, res.draft.content);
       setContent(res.draft.content);
+      if (!isEventMode) {
+        setFileSearchInfo({
+          used: res.fileSearchUsed,
+          chunks: res.fileSearchChunks ?? 0,
+          snippets: res.fileSearchSnippets ?? [],
+        });
+      }
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
         geminiRefImagesRef.current = [];
       }
-      const refSuffix =
+      const extraBits = [
+        !isEventMode
+          ? res.fileSearchUsed
+            ? (res.fileSearchChunks ?? 0) > 0
+              ? `已參考語料庫 ${res.fileSearchChunks} 段`
+              : "語料庫已連線"
+            : "未連語料庫"
+          : "",
         (res.cleanedReferenceImages ?? 0) > 0
-          ? `（已清除 ${res.cleanedReferenceImages} 張 R2 參考圖）`
-          : "";
+          ? `已清除 ${res.cleanedReferenceImages} 張 R2 參考圖`
+          : "",
+      ].filter(Boolean);
+      const metaSuffix = extraBits.length > 0 ? `（${extraBits.join(" · ")}）` : "";
       notify(
         "success",
         chipLabel
-          ? `已依「${chipLabel}」重新生成${refSuffix}`
-          : `已以 Gemini 重新生成${refSuffix}`
+          ? `已依「${chipLabel}」重新生成${metaSuffix}`
+          : `已以 Gemini 重新生成${metaSuffix}`
       );
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
@@ -787,7 +826,7 @@ export function PostEditorModal({
       <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 sm:px-5 py-3">
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <h2 className="min-w-0 truncate text-sm sm:text-base font-semibold text-slate-900">
               {isApprovalMode
                 ? "編輯審批帖文並發佈"
@@ -795,6 +834,36 @@ export function PostEditorModal({
                   ? "編輯並發佈 Threads 帖文"
                   : "新增 Threads 帖文"}
             </h2>
+            {!isEventMode && fileSearchInfo.used !== undefined && (
+              <button
+                type="button"
+                disabled={fileSearchInfo.snippets.length === 0}
+                onClick={() => setShowFileSearchSnippets((v) => !v)}
+                title={
+                  fileSearchInfo.used
+                    ? fileSearchInfo.snippets.length > 0
+                      ? "點擊查看本次生成檢索到的過往帖文參考片段"
+                      : "本次生成已連接 Gemini File Search 過往帖文語料庫"
+                    : "本次生成未連上 Gemini File Search 語料庫，請至風格設定或系統設定檢查連線"
+                }
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                  fileSearchInfo.used
+                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 disabled:hover:bg-emerald-50"
+                    : "bg-amber-50 text-amber-700 border border-amber-200"
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    fileSearchInfo.used ? "bg-emerald-500" : "bg-amber-500"
+                  }`}
+                />
+                {fileSearchInfo.used
+                  ? fileSearchInfo.chunks > 0
+                    ? `語料庫已參考（${fileSearchInfo.chunks} 段）`
+                    : "語料庫已連線"
+                  : "未連語料庫"}
+              </button>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <div className="inline-flex lg:hidden rounded-lg border border-slate-200 bg-slate-100 p-0.5">
@@ -841,6 +910,35 @@ export function PostEditorModal({
               mobilePane === "preview" ? "hidden lg:block" : ""
             }`}
           >
+            {/* Optional expandable retrieved past-post snippets drawer */}
+            {!isEventMode && showFileSearchSnippets && fileSearchInfo.snippets.length > 0 && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-[11px] text-emerald-950 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-emerald-800">
+                    本次生成參考的過往帖文片段（共檢索 {fileSearchInfo.chunks} 段）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowFileSearchSnippets(false)}
+                    className="text-emerald-700 hover:text-emerald-950"
+                    aria-label="收合參考片段"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <ul className="space-y-1">
+                  {fileSearchInfo.snippets.map((snippet, idx) => (
+                    <li
+                      key={idx}
+                      className="rounded-lg bg-white/80 px-2 py-1 text-slate-700 border border-emerald-100"
+                    >
+                      {snippet}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
             {/* Source reference strip (feed / event / approval mode) */}
             {isFeedMode && draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">

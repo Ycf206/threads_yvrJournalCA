@@ -1001,7 +1001,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(smallCorpus.markdown).toContain("Sony 無線耳機限時特價低至 7 折");
     expect(smallCorpus.markdown).not.toContain("https://amzn.to/abc");
 
-    // parseSettingsRows parses File Search metadata cleanly
+    // parseSettingsRows parses File Search metadata & retrieval telemetry cleanly
     const parsed = parseSettingsRows(
       [
         { key: "gemini_file_search_store_name", value: "fileSearchStores/yvr-posts-abc" },
@@ -1009,6 +1009,9 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
         { key: "gemini_file_search_corpus_hash", value: "deadbeef" },
         { key: "gemini_file_search_synced_at", value: "2026-12-23T12:00:00.000Z" },
         { key: "gemini_file_search_post_count", value: "128" },
+        { key: "gemini_file_search_last_used_at", value: "2026-12-23T12:30:00.000Z" },
+        { key: "gemini_file_search_last_chunks", value: "4" },
+        { key: "gemini_file_search_last_error", value: "" },
         { key: "max_sources_per_cron", value: "6" },
       ],
       {}
@@ -1018,6 +1021,9 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(parsed.gemini_file_search_corpus_hash).toBe("deadbeef");
     expect(parsed.gemini_file_search_synced_at).toBe("2026-12-23T12:00:00.000Z");
     expect(parsed.gemini_file_search_post_count).toBe(128);
+    expect(parsed.gemini_file_search_last_used_at).toBe("2026-12-23T12:30:00.000Z");
+    expect(parsed.gemini_file_search_last_chunks).toBe(4);
+    expect(parsed.gemini_file_search_last_error).toBeNull();
     expect(parsed.max_sources_per_cron).toBe(6);
   });
 

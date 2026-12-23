@@ -1,3 +1,4 @@
+import type { GeminiFileSearchLiveCheck } from "../../shared/types";
 import { sha256Hex } from "../lib/crypto";
 import { writeLog } from "../lib/logger";
 import { getAllSettings, upsertSettingsBatch, type SettingsMap } from "../lib/settings";
@@ -37,6 +38,8 @@ interface FileSearchStoreResource {
   displayName?: string;
   activeDocumentsCount?: string;
   pendingDocumentsCount?: string;
+  failedDocumentsCount?: string;
+  sizeBytes?: string;
 }
 
 interface FileSearchOperation {
@@ -443,6 +446,7 @@ export async function syncPastPostsToGeminiFileSearch(
     ["gemini_file_search_corpus_hash", corpusHash],
     ["gemini_file_search_synced_at", syncedAt],
     ["gemini_file_search_post_count", String(corpus.postCount)],
+    ["gemini_file_search_last_error", ""],
   ]);
 
   await writeLog(
@@ -500,13 +504,15 @@ export async function resolveFileSearchStoreForGeneration(
       };
     }
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await recordFileSearchGenerationTelemetry(db, { used: false, chunks: 0, error: msg }).catch(
+      () => undefined
+    );
     await writeLog(
       db,
       "warn",
       "gemini",
-      `自動初始化 Gemini File Search 語料庫失敗（本次將改用純風格清單生成）：${
-        err instanceof Error ? err.message : String(err)
-      }`
+      `自動初始化 Gemini File Search 語料庫失敗（本次將改用純風格清單生成）：${msg}`
     );
   }
 
@@ -522,4 +528,161 @@ export async function clearInvalidFileSearchStoreReference(db: D1Database): Prom
     ["gemini_file_search_doc_name", ""],
     ["gemini_file_search_corpus_hash", ""],
   ]);
+}
+
+/**
+ * Persists lightweight telemetry after each Feed/Manual generation so users can verify
+ * whether Gemini File Search was actually attached and retrieved past-post chunks.
+ */
+export async function recordFileSearchGenerationTelemetry(
+  db: D1Database,
+  params: { used: boolean; chunks: number; error?: string | null }
+): Promise<void> {
+  const entries: Array<[string, string]> = [];
+  if (params.used) {
+    entries.push(
+      ["gemini_file_search_last_used_at", new Date().toISOString()],
+      ["gemini_file_search_last_chunks", String(Math.max(0, Math.floor(params.chunks)))],
+      ["gemini_file_search_last_error", ""]
+    );
+  } else if (params.error) {
+    entries.push(["gemini_file_search_last_error", params.error.slice(0, 300)]);
+  }
+  if (entries.length > 0) {
+    await upsertSettingsBatch(db, entries);
+  }
+}
+
+/**
+ * Queries the live Google Gemini FileSearchStore endpoint to verify active document indexing
+ * and remote connection health.
+ */
+export async function checkGeminiFileSearchStatus(
+  db: D1Database,
+  env: WorkerEnv,
+  preloadedSettings?: SettingsMap
+): Promise<GeminiFileSearchLiveCheck> {
+  const settings = preloadedSettings ?? (await getAllSettings(db, env));
+  const base = {
+    storeName: settings.gemini_file_search_store_name,
+    syncedAt: settings.gemini_file_search_synced_at,
+    indexedPostCount: settings.gemini_file_search_post_count,
+    lastUsedAt: settings.gemini_file_search_last_used_at,
+    lastChunks: settings.gemini_file_search_last_chunks,
+    lastError: settings.gemini_file_search_last_error,
+  };
+
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    return {
+      ...base,
+      connected: false,
+      state: "error",
+      activeDocumentsCount: 0,
+      pendingDocumentsCount: 0,
+      failedDocumentsCount: 0,
+      sizeBytes: 0,
+      message: "尚未設定 GEMINI_API_KEY",
+    };
+  }
+
+  if (!settings.gemini_file_search_store_name) {
+    return {
+      ...base,
+      connected: false,
+      state: "not_initialized",
+      activeDocumentsCount: 0,
+      pendingDocumentsCount: 0,
+      failedDocumentsCount: 0,
+      sizeBytes: 0,
+      message: "尚未建立語料庫（按「立即同步」或首次生成資訊帖文時會自動建立）",
+    };
+  }
+
+  const res = await fetchGeminiJson<FileSearchStoreResource>(
+    `${GEMINI_V1BETA_BASE}/${settings.gemini_file_search_store_name}`,
+    apiKey,
+    { method: "GET", timeoutMs: 12_000 }
+  );
+
+  if (!res.ok) {
+    if (res.status === 404) {
+      await clearInvalidFileSearchStoreReference(db).catch(() => undefined);
+      return {
+        ...base,
+        storeName: null,
+        connected: false,
+        state: "missing_remote",
+        activeDocumentsCount: 0,
+        pendingDocumentsCount: 0,
+        failedDocumentsCount: 0,
+        sizeBytes: 0,
+        message: "遠端語料庫不存在或已被清除，請按「立即同步」重新建立",
+      };
+    }
+    const errMsg = `HTTP ${res.status}: ${res.errorText}`;
+    await upsertSettingsBatch(db, [["gemini_file_search_last_error", errMsg.slice(0, 300)]]).catch(
+      () => undefined
+    );
+    return {
+      ...base,
+      lastError: errMsg,
+      connected: false,
+      state: "error",
+      activeDocumentsCount: 0,
+      pendingDocumentsCount: 0,
+      failedDocumentsCount: 0,
+      sizeBytes: 0,
+      message: `檢查遠端語料庫失敗（${errMsg}）`,
+    };
+  }
+
+  const activeDocumentsCount = Number(res.data?.activeDocumentsCount ?? "0") || 0;
+  const pendingDocumentsCount = Number(res.data?.pendingDocumentsCount ?? "0") || 0;
+  const failedDocumentsCount = Number(res.data?.failedDocumentsCount ?? "0") || 0;
+  const sizeBytes = Number(res.data?.sizeBytes ?? "0") || 0;
+
+  if (activeDocumentsCount > 0) {
+    if (settings.gemini_file_search_last_error) {
+      await upsertSettingsBatch(db, [["gemini_file_search_last_error", ""]]).catch(() => undefined);
+    }
+    return {
+      ...base,
+      lastError: null,
+      connected: true,
+      state: "connected",
+      activeDocumentsCount,
+      pendingDocumentsCount,
+      failedDocumentsCount,
+      sizeBytes,
+      message: `遠端語料庫已連線且就緒（${activeDocumentsCount} 份啟用文件 · ${Math.max(1, Math.round(sizeBytes / 1024))} KB）`,
+    };
+  }
+
+  if (pendingDocumentsCount > 0) {
+    return {
+      ...base,
+      connected: false,
+      state: "indexing",
+      activeDocumentsCount,
+      pendingDocumentsCount,
+      failedDocumentsCount,
+      sizeBytes,
+      message: `遠端語料庫正在建立索引中（${pendingDocumentsCount} 份處理中），請稍候再測`,
+    };
+  }
+
+  return {
+    ...base,
+    connected: false,
+    state: "not_initialized",
+    activeDocumentsCount,
+    pendingDocumentsCount,
+    failedDocumentsCount,
+    sizeBytes,
+    message:
+      failedDocumentsCount > 0
+        ? `遠端語料庫有 ${failedDocumentsCount} 份索引失敗文件，請按「立即同步」重建`
+        : "遠端語料庫目前沒有啟用文件，請按「立即同步」上傳過往帖文",
+  };
 }

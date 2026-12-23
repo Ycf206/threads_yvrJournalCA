@@ -315,6 +315,8 @@ export interface PostComposeDraft {
   include_source_url: boolean;
   link_in_first_reply?: boolean;
   fileSearchUsed?: boolean;
+  fileSearchChunks?: number;
+  fileSearchSnippets?: string[];
   articleEnriched?: boolean;
 }
 
@@ -436,6 +438,25 @@ export interface QuotaEstimate {
   recommendations: string[];
 }
 
+export interface GeminiFileSearchStatus {
+  storeName: string | null;
+  syncedAt: string | null;
+  indexedPostCount: number;
+  lastUsedAt: string | null;
+  lastChunks: number;
+  lastError: string | null;
+}
+
+export interface GeminiFileSearchLiveCheck extends GeminiFileSearchStatus {
+  connected: boolean;
+  state: "connected" | "indexing" | "not_initialized" | "missing_remote" | "error";
+  activeDocumentsCount: number;
+  pendingDocumentsCount: number;
+  failedDocumentsCount: number;
+  sizeBytes: number;
+  message: string;
+}
+
 export interface SystemStatus {
   crawlerEnabled: boolean;
   logRetentionDays: number;
@@ -445,11 +466,7 @@ export interface SystemStatus {
   geminiThinkingLevel: ThinkingLevel;
   geminiDefaultMaxLength: number;
   geminiWritingRules: string[];
-  geminiFileSearch: {
-    storeName: string | null;
-    syncedAt: string | null;
-    indexedPostCount: number;
-  };
+  geminiFileSearch: GeminiFileSearchStatus;
   publishedPostsCount: number;
   amazonStyleReference: string;
   amazonWritingRules: string[];

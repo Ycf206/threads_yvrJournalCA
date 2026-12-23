@@ -215,6 +215,7 @@ export const api = {
       model: string;
       fileSearchUsed: boolean;
       fileSearchChunks?: number;
+      fileSearchSnippets?: string[];
       articleEnriched?: boolean;
       cleanedReferenceImages?: number;
     }>(
@@ -239,11 +240,16 @@ export const api = {
       model: string;
       fileSearchUsed: boolean;
       fileSearchChunks?: number;
+      fileSearchSnippets?: string[];
       cleanedReferenceImages?: number;
     }>("/api/posts/generate-manual", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  checkGeminiFileSearchStatus: () =>
+    request<{ ok: boolean } & import("../shared/types").GeminiFileSearchLiveCheck>(
+      "/api/gemini/file-search/status"
+    ),
   syncGeminiFileSearch: () =>
     request<{
       ok: boolean;

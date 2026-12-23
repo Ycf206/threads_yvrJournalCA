@@ -28,6 +28,7 @@ import {
   type ThinkingLevel,
 } from "../../shared/types";
 import { api } from "../api";
+import { FileSearchStatusCard } from "../components/FileSearchStatusCard";
 import { formatVancouverTime } from "../utils";
 
 const LOG_RETENTION_OPTIONS = [1, 3];
@@ -66,7 +67,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
 
   // Connection Testing & Token Refresh
   const [testingSvc, setTestingSvc] = useState<string | null>(null);
-  const [syncingFileSearch, setSyncingFileSearch] = useState(false);
   const [refreshingToken, setRefreshingToken] = useState(false);
   const [shortTokenInput, setShortTokenInput] = useState("");
   const [exchangingToken, setExchangingToken] = useState(false);
@@ -176,28 +176,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
       notify("error", err instanceof Error ? err.message : "連線測試失敗");
     } finally {
       setTestingSvc(null);
-    }
-  }
-
-  async function handleSyncFileSearch() {
-    setSyncingFileSearch(true);
-    try {
-      const res = await api.syncGeminiFileSearch();
-      if (res.skippedReason === "empty") {
-        notify("info", "尚無可索引的已發佈帖文，請先同步 Threads 歷史帖文");
-      } else {
-        notify(
-          "success",
-          `已同步 ${res.postCount} 篇過往帖文至 Gemini File Search 語料庫${
-            res.indexingPending ? "（背景索引中）" : ""
-          }`
-        );
-      }
-      await onRefresh();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "同步 Gemini File Search 語料庫失敗");
-    } finally {
-      setSyncingFileSearch(false);
     }
   }
 
@@ -500,34 +478,14 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
-              <div className="min-w-0 space-y-0.5">
-                <div className="font-medium text-slate-800">
-                  File Search 過往帖文語料庫（自動啟用）
-                </div>
-                <div className="text-[11px] text-slate-500">
-                  {status.geminiFileSearch.indexedPostCount > 0 ? (
-                    <>
-                      已索引 <span className="font-semibold text-slate-700">{status.geminiFileSearch.indexedPostCount}</span> 篇帖文
-                      {status.geminiFileSearch.syncedAt
-                        ? ` · 更新於 ${formatVancouverTime(status.geminiFileSearch.syncedAt)}`
-                        : ""}
-                    </>
-                  ) : (
-                    "尚未同步（首次生成資訊帖文或每日排程將自動建立）"
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                disabled={syncingFileSearch || !status.secrets.geminiConfigured}
-                onClick={() => void handleSyncFileSearch()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${syncingFileSearch ? "animate-spin" : ""}`} />
-                {syncingFileSearch ? "同步中..." : "立即同步語料庫"}
-              </button>
-            </div>
+            <FileSearchStatusCard
+              status={status.geminiFileSearch}
+              geminiConfigured={status.secrets.geminiConfigured}
+              onStatusUpdated={() => {
+                void onRefresh();
+              }}
+              notify={notify}
+            />
           </section>
 
           {/* Card 2: Meta Threads API */}
