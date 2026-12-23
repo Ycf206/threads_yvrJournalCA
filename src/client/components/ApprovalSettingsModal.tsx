@@ -40,6 +40,7 @@ export function ApprovalSettingsModal({
     settings.emojiLevel === "none" ? "none" : "light"
   );
   const [includeSourceUrl, setIncludeSourceUrl] = useState(settings.includeSourceUrl);
+  const [linkInFirstReply, setLinkInFirstReply] = useState(Boolean(settings.linkInFirstReply));
   const [topicTag, setTopicTag] = useState(settings.topicTag || DEFAULT_TOPIC_TAG);
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [customInstruction, setCustomInstruction] = useState(settings.customInstruction);
@@ -63,6 +64,7 @@ export function ApprovalSettingsModal({
     setDailyLimitInput(String(settings.dailyLimit));
     setEmojiLevel(settings.emojiLevel === "none" ? "none" : "light");
     setIncludeSourceUrl(settings.includeSourceUrl);
+    setLinkInFirstReply(Boolean(settings.linkInFirstReply));
     setTopicTag(settings.topicTag || DEFAULT_TOPIC_TAG);
     setCustomInstruction(settings.customInstruction);
     setTopicMenuOpen(false);
@@ -88,6 +90,7 @@ export function ApprovalSettingsModal({
     const cleanedSourceIds = selectedSourceIds.filter((id) => validIds.includes(id));
     const cleanedTopicTag = topicTag.trim().slice(0, 80) || DEFAULT_TOPIC_TAG;
     const cleanedInstruction = customInstruction.trim().slice(0, 1000);
+    const effectiveFirstReply = includeSourceUrl && linkInFirstReply;
 
     setSaving(true);
     try {
@@ -97,6 +100,7 @@ export function ApprovalSettingsModal({
         approvalDailyLimit: dailyLimit,
         approvalEmoji: emojiLevel,
         approvalIncludeSourceUrl: includeSourceUrl,
+        approvalLinkInFirstReply: effectiveFirstReply,
         approvalTopicTag: cleanedTopicTag,
         approvalCustomInstruction: cleanedInstruction,
       });
@@ -107,6 +111,7 @@ export function ApprovalSettingsModal({
         dailyLimit,
         emojiLevel,
         includeSourceUrl,
+        linkInFirstReply: effectiveFirstReply,
         topicTag: cleanedTopicTag,
         customInstruction: cleanedInstruction,
       };
@@ -333,15 +338,50 @@ export function ApprovalSettingsModal({
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeSourceUrl}
-              onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            於帖文最後預設附上原文連結
-          </label>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+            <span className="font-medium text-slate-700">原文連結預設位置</span>
+            <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+              {(
+                [
+                  { id: "none", label: "不附連結" },
+                  { id: "body", label: "附於文末" },
+                  { id: "first_reply", label: "首則留言" },
+                ] as const
+              ).map((opt) => {
+                const current = !includeSourceUrl
+                  ? "none"
+                  : linkInFirstReply
+                    ? "first_reply"
+                    : "body";
+                const active = current === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      if (opt.id === "none") {
+                        setIncludeSourceUrl(false);
+                        setLinkInFirstReply(false);
+                      } else if (opt.id === "body") {
+                        setIncludeSourceUrl(true);
+                        setLinkInFirstReply(false);
+                      } else {
+                        setIncludeSourceUrl(true);
+                        setLinkInFirstReply(true);
+                      }
+                    }}
+                    className={`rounded-md px-2.5 py-1 font-medium transition ${
+                      active
+                        ? "bg-slate-900 text-white"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Row 4: Optional Custom Generation Requirement */}
           <div className="space-y-1.5">

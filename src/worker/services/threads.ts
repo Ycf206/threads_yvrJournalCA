@@ -535,6 +535,62 @@ async function waitForContainerReady(
   return "FINISHED";
 }
 
+export function buildFirstReplyLinkText(
+  sourceUrl: string,
+  sourceUrlPrefix?: string | null
+): string {
+  const cleanUrl = sourceUrl.trim();
+  if (!cleanUrl) return "";
+  const prefix = sourceUrlPrefix?.trim();
+  const raw = prefix ? `${prefix} ${cleanUrl}` : `🔗 ${cleanUrl}`;
+  return raw.slice(0, 500);
+}
+
+export interface ThreadReplyPayload {
+  text: string;
+  linkAttachment: string | null;
+  isLinkReply: boolean;
+}
+
+/**
+ * Normalizes custom thread replies (max 5) and optional first-reply source link into an ordered
+ * chain of reply payloads ready for sequential Threads publishing via `reply_to_id`.
+ */
+export function buildThreadReplyPayloads(params: {
+  threadReplies?: string[] | null;
+  linkInFirstReply?: boolean;
+  sourceUrl?: string | null;
+  sourceUrlPrefix?: string | null;
+}): ThreadReplyPayload[] {
+  const payloads: ThreadReplyPayload[] = [];
+  const rawReplies = Array.isArray(params.threadReplies) ? params.threadReplies : [];
+  for (const raw of rawReplies) {
+    if (payloads.length >= 5) break;
+    const text = String(raw ?? "").trim();
+    if (!text) continue;
+    const urlMatch = text.match(/https?:\/\/[^\s<>"{}|\\^`[\]\u3000-\u9fff\uff00-\uffef]+/i);
+    payloads.push({
+      text,
+      linkAttachment: urlMatch?.[0] ?? null,
+      isLinkReply: false,
+    });
+  }
+
+  const cleanSourceUrl = params.sourceUrl?.trim() || "";
+  if (params.linkInFirstReply && cleanSourceUrl) {
+    const linkText = buildFirstReplyLinkText(cleanSourceUrl, params.sourceUrlPrefix);
+    if (linkText) {
+      payloads.push({
+        text: linkText,
+        linkAttachment: /^https?:\/\//i.test(cleanSourceUrl) ? cleanSourceUrl : null,
+        isLinkReply: true,
+      });
+    }
+  }
+
+  return payloads;
+}
+
 export async function publishPostToThreads(
   db: D1Database,
   env: WorkerEnv,
@@ -545,6 +601,7 @@ export async function publishPostToThreads(
     imageUrls?: string[] | null;
     linkAttachment?: string | null;
     topicTag?: string | null;
+    replyToId?: string | null;
   }
 ): Promise<{
   containerId: string;
@@ -581,9 +638,12 @@ export async function publishPostToThreads(
 
   const useImage = cleanImageUrls.length > 0;
   const useCarousel = cleanImageUrls.length >= 2;
-  const cleanTag = params.topicTag?.trim()
-    ? params.topicTag.replace(/[#&.,!?;:()[\]{}"'`]/g, "").trim().slice(0, 50)
-    : "";
+  const cleanReplyToId = params.replyToId?.trim() || "";
+  // Threads API only allows topic_tag on top-level root posts (never on replies)
+  const cleanTag =
+    !cleanReplyToId && params.topicTag?.trim()
+      ? params.topicTag.replace(/[#&.,!?;:()[\]{}"'`]/g, "").trim().slice(0, 50)
+      : "";
 
   let containerId = "";
 
@@ -638,6 +698,9 @@ export async function publishPostToThreads(
     if (cleanTag) {
       parentForm.set("topic_tag", cleanTag);
     }
+    if (cleanReplyToId) {
+      parentForm.set("reply_to_id", cleanReplyToId);
+    }
 
     const parentResp = await fetch(`${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads`, {
       method: "POST",
@@ -673,6 +736,9 @@ export async function publishPostToThreads(
 
     if (cleanTag) {
       containerForm.set("topic_tag", cleanTag);
+    }
+    if (cleanReplyToId) {
+      containerForm.set("reply_to_id", cleanReplyToId);
     }
 
     const createResp = await fetch(`${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads`, {
@@ -794,6 +860,77 @@ export async function publishPostToThreads(
     mediaUrl,
     imageCount: cleanImageUrls.length,
   };
+}
+
+/**
+ * Publishes a root Threads post followed sequentially by any chained replies (續篇串文)
+ * and/or an automated first-reply link comment using Threads Graph API `reply_to_id`.
+ * If a reply fails partway through, the already-published root post is still returned cleanly.
+ */
+export async function publishThreadChainToThreads(
+  db: D1Database,
+  env: WorkerEnv,
+  params: {
+    text: string;
+    mediaType: "TEXT" | "IMAGE";
+    imageUrl?: string | null;
+    imageUrls?: string[] | null;
+    linkAttachment?: string | null;
+    topicTag?: string | null;
+    replies?: ThreadReplyPayload[];
+  }
+): Promise<{
+  root: Awaited<ReturnType<typeof publishPostToThreads>>;
+  replyIds: string[];
+  linkReplyPublished: boolean;
+  replyErrors: string[];
+}> {
+  const root = await publishPostToThreads(db, env, {
+    text: params.text,
+    mediaType: params.mediaType,
+    imageUrl: params.imageUrl,
+    imageUrls: params.imageUrls,
+    linkAttachment: params.linkAttachment,
+    topicTag: params.topicTag,
+  });
+
+  const replies = params.replies ?? [];
+  const replyIds: string[] = [];
+  const replyErrors: string[] = [];
+  let linkReplyPublished = false;
+
+  if (replies.length > 0) {
+    // Brief propagation buffer before chaining the first reply onto the newly published root post
+    await sleep(1_500);
+    let parentId = root.threadsPostId;
+
+    for (let i = 0; i < replies.length; i++) {
+      const item = replies[i];
+      if (i > 0) {
+        await sleep(1_200);
+      }
+      try {
+        const res = await publishPostToThreads(db, env, {
+          text: item.text,
+          mediaType: "TEXT",
+          linkAttachment: item.linkAttachment,
+          replyToId: parentId,
+        });
+        replyIds.push(res.threadsPostId);
+        parentId = res.threadsPostId;
+        if (item.isLinkReply) {
+          linkReplyPublished = true;
+        }
+      } catch (err) {
+        const label = item.isLinkReply ? "首則連結留言" : `第 ${i + 1} 則續篇`;
+        const msg = err instanceof Error ? err.message : String(err);
+        replyErrors.push(`${label}發佈失敗：${msg}`);
+        break;
+      }
+    }
+  }
+
+  return { root, replyIds, linkReplyPublished, replyErrors };
 }
 
 interface InsightMetric {

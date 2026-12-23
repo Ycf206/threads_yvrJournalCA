@@ -95,6 +95,7 @@ export interface AmazonDeal {
   fetched_at: string;
   status: "new" | "published";
   is_deleted: number;
+  deleted_at?: string | null;
 }
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
@@ -273,6 +274,7 @@ export interface FeedItem {
   fetched_at: string;
   status: FeedItemStatus;
   is_deleted: number;
+  deleted_at?: string | null;
   is_event?: number;
   event_start_date?: string | null;
   event_end_date?: string | null;
@@ -312,6 +314,8 @@ export interface Post {
   updated_at: string;
 }
 
+export const MAX_THREAD_CHAIN_REPLIES = 5;
+
 /** Transient draft object passed to PostEditorModal before publishing directly to Threads */
 export interface PostComposeDraft {
   approval_id?: string | null;
@@ -327,6 +331,7 @@ export interface PostComposeDraft {
   topic_tag: string;
   source_url: string | null;
   include_source_url: boolean;
+  link_in_first_reply?: boolean;
   pastPostsUsed?: number;
   articleEnriched?: boolean;
 }
@@ -337,6 +342,7 @@ export interface ApprovalAutomationSettings {
   dailyLimit: number;
   emojiLevel: EmojiLevel;
   includeSourceUrl: boolean;
+  linkInFirstReply: boolean;
   topicTag: string;
   customInstruction: string;
 }
@@ -357,6 +363,7 @@ export interface ApprovalItem {
   topic_tag: string;
   source_url: string | null;
   include_source_url: number;
+  link_in_first_reply?: number;
   status: "pending" | "published" | "rejected";
   generated_date: string;
   model: string | null;
@@ -393,6 +400,7 @@ export interface FlippFlyer {
   items_summary?: string | null;
   status: "new" | "published";
   is_deleted: number;
+  deleted_at?: string | null;
   fetched_at: string;
   updated_at: string;
 }

@@ -5,6 +5,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Edit3,
+  Filter,
+  History,
   Loader2,
   Plus,
   RefreshCw,
@@ -26,6 +28,7 @@ import {
 } from "../../shared/types";
 import { api, ApiError, type FeedResponse } from "../api";
 import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
+import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
@@ -139,6 +142,11 @@ export const FeedTab = memo(function FeedTab({
   // Dedicated Feed Style Settings modal & Auto-Approval Automation Settings modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [approvalSettingsOpen, setApprovalSettingsOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [archivedItems, setArchivedItems] = useState<FeedItem[]>([]);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedSearch, setArchivedSearch] = useState("");
   const [usePastPostsDraft, setUsePastPostsDraft] = useState(initialUsePastPosts);
   const [pastPostsLimitDraft, setPastPostsLimitDraft] = useState(initialPastPostsLimit);
   const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
@@ -509,6 +517,51 @@ export const FeedTab = memo(function FeedTab({
     }
   }
 
+  useEffect(() => {
+    if (!restoreOpen) return;
+    let cancelled = false;
+    setLoadingArchived(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getArchivedFeed({
+          scope: "feed",
+          search: archivedSearch.trim() || undefined,
+          limit: 40,
+        });
+        if (!cancelled) setArchivedItems(res.items);
+      } catch (err) {
+        if (!cancelled) {
+          notify("error", err instanceof Error ? err.message : "載入可還原資訊失敗");
+        }
+      } finally {
+        if (!cancelled) setLoadingArchived(false);
+      }
+    }, archivedSearch.trim() ? 180 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [restoreOpen, archivedSearch, notify]);
+
+  async function handleRestoreFeedItem(id: string, regenerateAfter: boolean) {
+    try {
+      const res = await api.restoreFeedItem(id);
+      for (const rid of res.restoredIds) {
+        hiddenIdsRef.current.delete(rid);
+      }
+      setArchivedItems((prev) => prev.filter((it) => !res.restoredIds.includes(it.id)));
+      void loadFeed({ silent: true });
+      if (regenerateAfter) {
+        setRestoreOpen(false);
+        await handleGenerate(res.item);
+      } else {
+        notify("success", "已還原該資訊至清單");
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "還原資訊失敗");
+    }
+  }
+
   function renderFeedItemRow(item: FeedItem) {
     const isGenerating = generatingId === item.id;
     const isDeleting = Boolean(deletingIds[item.id]);
@@ -622,9 +675,9 @@ export const FeedTab = memo(function FeedTab({
 
   return (
     <div className="space-y-4">
-      {/* Mobile-friendly Search & Filter Toolbar (Today-only, no channel/retention dropdowns) */}
+      {/* Mobile-friendly Search & Collapsible Filter Toolbar */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
-        <div className="flex items-center gap-2 lg:flex-1">
+        <div className="flex items-center gap-1.5 sm:gap-2 lg:flex-1">
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -641,6 +694,24 @@ export const FeedTab = memo(function FeedTab({
 
           <button
             type="button"
+            onClick={() => setMobileFiltersOpen((v) => !v)}
+            title="篩選來源與進階設定"
+            aria-label="篩選來源與進階設定"
+            aria-expanded={mobileFiltersOpen}
+            className={`relative inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition ${
+              mobileFiltersOpen || sourceId
+                ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Filter className="h-4 w-4" />
+            {sourceId && (
+              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-indigo-600 ring-2 ring-white" />
+            )}
+          </button>
+
+          <button
+            type="button"
             disabled={crawlingAll}
             onClick={handleCrawlNow}
             title="立即手動抓取"
@@ -652,43 +723,23 @@ export const FeedTab = memo(function FeedTab({
 
           <button
             type="button"
-            onClick={openStyleModal}
-            title="設定資訊帖文生成風格清單"
-            aria-label="設定資訊帖文生成風格清單"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的資訊"
+            aria-label="還原已發佈或已刪除的資訊"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
           >
-            <SlidersHorizontal className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setApprovalSettingsOpen(true)}
-            title={
-              approvalSettings.enabled
-                ? `審批自動生成設定（已啟用 · 白名單 ${approvalSettings.sourceIds.length} 個來源 · 今日 ${todayApprovalGeneratedCount}/${approvalSettings.dailyLimit}）`
-                : "審批自動生成設定（未啟用）"
-            }
-            aria-label="審批自動生成設定"
-            className="relative inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-          >
-            <Bot className="h-4 w-4" />
-            {approvalSettings.enabled && (
-              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenPostComposer(null)}
-            title="手動撰寫新帖文"
-            aria-label="手動撰寫新帖文"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
+            <History className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div
+          className={`${
+            mobileFiltersOpen ? "flex" : "hidden"
+          } lg:flex flex-wrap items-center gap-2 pt-1 lg:pt-0 border-t border-slate-100 lg:border-0`}
+        >
           <select
             aria-label="篩選資料來源"
             value={sourceId}
@@ -719,10 +770,23 @@ export const FeedTab = memo(function FeedTab({
 
           <button
             type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的資訊（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的資訊"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={openStyleModal}
             title="設定資訊帖文生成風格清單"
             aria-label="設定資訊帖文生成風格清單"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
             <SlidersHorizontal className="h-4 w-4" />
           </button>
@@ -736,7 +800,7 @@ export const FeedTab = memo(function FeedTab({
                 : "審批自動生成設定（未啟用）"
             }
             aria-label="審批自動生成設定"
-            className="relative hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
             <Bot className="h-4 w-4" />
             {approvalSettings.enabled && (
@@ -1060,6 +1124,27 @@ export const FeedTab = memo(function FeedTab({
         onClose={() => setApprovalSettingsOpen(false)}
         onSaved={onApprovalSettingsSaved}
         notify={notify}
+      />
+
+      <RestoreArchivedModal
+        open={restoreOpen}
+        title="還原資訊項目（近 7 天已發佈／已刪除）"
+        emptyText="近 7 天內沒有已發佈或已刪除的資訊項目"
+        loading={loadingArchived}
+        search={archivedSearch}
+        onSearchChange={setArchivedSearch}
+        onClose={() => setRestoreOpen(false)}
+        items={archivedItems.map((it) => ({
+          id: it.id,
+          title: it.title,
+          subtitle: it.summary || null,
+          sourceLabel: it.source_name ?? null,
+          status: it.status === "published" ? "published" : "deleted",
+          timestamp: it.deleted_at || it.published_at || it.fetched_at,
+          url: it.affiliate_url || it.url,
+        }))}
+        onRestoreOnly={(id) => handleRestoreFeedItem(id, false)}
+        onRestoreAndRegenerate={(id) => handleRestoreFeedItem(id, true)}
       />
     </div>
   );

@@ -106,7 +106,9 @@ import {
   normalizeR2PublicBaseUrl,
 } from "../services/media";
 import {
+  buildFirstReplyLinkText,
   buildSafeInsightsDateBounds,
+  buildThreadReplyPayloads,
   detectChannelIdFromText,
   isTransientThreadsError,
   parsePostInsightsMetrics,
@@ -2392,3 +2394,68 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(quota.dailyWorkerRequestsEst).toBeLessThan(1_000);
   });
 });
+
+describe("Thread chain & first-reply link helpers", () => {
+  it("formats first-reply link text with default emoji or custom Amazon Paid link prefix", () => {
+    expect(buildFirstReplyLinkText("https://dailyhive.com/vancouver/test")).toBe(
+      "🔗 https://dailyhive.com/vancouver/test"
+    );
+    expect(
+      buildFirstReplyLinkText("https://amzn.to/4abc123", "Paid link: ")
+    ).toBe("Paid link: https://amzn.to/4abc123");
+    expect(buildFirstReplyLinkText("   ")).toBe("");
+  });
+
+  it("builds sequential thread reply payloads with max-5 custom cap and optional link reply", () => {
+    const onlyLink = buildThreadReplyPayloads({
+      threadReplies: [],
+      linkInFirstReply: true,
+      sourceUrl: "https://vancouver.citynews.ca/2026/12/22/skytrain/",
+    });
+    expect(onlyLink).toHaveLength(1);
+    expect(onlyLink[0]).toEqual({
+      text: "🔗 https://vancouver.citynews.ca/2026/12/22/skytrain/",
+      linkAttachment: "https://vancouver.citynews.ca/2026/12/22/skytrain/",
+      isLinkReply: true,
+    });
+
+    const combined = buildThreadReplyPayloads({
+      threadReplies: ["  續篇一  ", "", "續篇二 https://example.com/a", "3", "4", "5", "6-ignored"],
+      linkInFirstReply: true,
+      sourceUrl: "https://amzn.to/xyz",
+      sourceUrlPrefix: "Paid link: ",
+    });
+    // 5 custom replies (capped from 6 non-empty) + 1 link reply at the end
+    expect(combined).toHaveLength(6);
+    expect(combined[0]).toEqual({
+      text: "續篇一",
+      linkAttachment: null,
+      isLinkReply: false,
+    });
+    expect(combined[1]).toEqual({
+      text: "續篇二 https://example.com/a",
+      linkAttachment: "https://example.com/a",
+      isLinkReply: false,
+    });
+    expect(combined[4]?.text).toBe("5");
+    expect(combined[5]).toEqual({
+      text: "Paid link: https://amzn.to/xyz",
+      linkAttachment: "https://amzn.to/xyz",
+      isLinkReply: true,
+    });
+  });
+
+  it("parses approval_link_in_first_reply setting with safe false default", () => {
+    const emptyEnv = {} as Parameters<typeof parseSettingsRows>[1];
+    expect(parseSettingsRows([], emptyEnv).approval_link_in_first_reply).toBe(false);
+    expect(
+      parseSettingsRows([{ key: "approval_link_in_first_reply", value: "true" }], emptyEnv)
+        .approval_link_in_first_reply
+    ).toBe(true);
+    expect(
+      parseSettingsRows([{ key: "approval_link_in_first_reply", value: "false" }], emptyEnv)
+        .approval_link_in_first_reply
+    ).toBe(false);
+  });
+});
+

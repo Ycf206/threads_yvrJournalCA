@@ -288,6 +288,7 @@ export async function runAutoApprovalGeneration(
     const includeSourceUrl = Boolean(
       (settings.approval_include_source_url || Boolean(item.affiliate_url)) && sourceUrl
     );
+    const linkInFirstReply = Boolean(includeSourceUrl && settings.approval_link_in_first_reply);
     const topicTag = settings.approval_topic_tag?.trim() || DEFAULT_TOPIC_TAG;
 
     try {
@@ -295,7 +296,7 @@ export async function runAutoApprovalGeneration(
         item: enrichedItem,
         channel: targetChannel,
         emojiLevel: settings.approval_emoji,
-        includeSourceUrl,
+        includeSourceUrl: includeSourceUrl && !linkInFirstReply,
         customInstruction: settings.approval_custom_instruction || undefined,
         articleEnriched,
         isEvent: false,
@@ -310,9 +311,9 @@ export async function runAutoApprovalGeneration(
             `INSERT OR IGNORE INTO approval_queue (
               id, feed_item_id, source_id, source_name, feed_title, feed_url,
               channel_id, emoji_level, content, media_type, image_url,
-              topic_tag, source_url, include_source_url, status, generated_date,
+              topic_tag, source_url, include_source_url, link_in_first_reply, status, generated_date,
               model, past_posts_used, article_enriched, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEXT', ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'TEXT', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`
           )
           .bind(
             approvalId,
@@ -328,6 +329,7 @@ export async function runAutoApprovalGeneration(
             topicTag,
             sourceUrl || null,
             includeSourceUrl ? 1 : 0,
+            linkInFirstReply ? 1 : 0,
             todayDate,
             generated.model,
             generated.pastPostsUsed,
@@ -364,6 +366,7 @@ export async function runAutoApprovalGeneration(
         topic_tag: topicTag,
         source_url: sourceUrl || null,
         include_source_url: includeSourceUrl ? 1 : 0,
+        link_in_first_reply: linkInFirstReply ? 1 : 0,
         status: "pending",
         generated_date: todayDate,
         model: generated.model,

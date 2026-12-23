@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  CornerDownRight,
   Eraser,
   ExternalLink,
   Flame,
@@ -71,6 +72,7 @@ export function AmazonEditorModal({
   const styleReference = initialStyleReference;
 
   const [paidLink, setPaidLink] = useState("");
+  const [linkInFirstReply, setLinkInFirstReply] = useState(false);
   const [productTitle, setProductTitle] = useState(() => deal?.title ?? "");
   const [productInfo, setProductInfo] = useState(() => deal?.price_summary ?? "");
   const [usePromoCode, setUsePromoCode] = useState(false);
@@ -87,6 +89,7 @@ export function AmazonEditorModal({
   const [uploadingCount, setUploadingCount] = useState(0);
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
   const [dismissedLinkUrls, setDismissedLinkUrls] = useState<Record<string, boolean>>({});
   const [linkPreviewState, setLinkPreviewState] = useState<{
@@ -128,17 +131,19 @@ export function AmazonEditorModal({
 
   const uploadingImage = uploadingCount > 0;
   const cleanPaidLink = paidLink.trim().replace(/^Paid\s+link\s*:\s*/i, "").trim();
+  const effectiveLinkInFirstReply = Boolean(cleanPaidLink && linkInFirstReply);
+  const appendPaidLinkToBody = Boolean(cleanPaidLink && !linkInFirstReply);
 
   const finalPreviewText = useMemo(() => {
-    if (!content.trim() && !cleanPaidLink) return "";
+    if (!content.trim() && !appendPaidLinkToBody) return "";
     return buildPreviewContent({
       body: content,
       channelName: selectedChannel?.name ?? null,
-      includeSourceUrl: Boolean(cleanPaidLink),
+      includeSourceUrl: appendPaidLinkToBody,
       sourceUrl: cleanPaidLink || null,
       sourceUrlPrefix: "Paid link: ",
     });
-  }, [content, selectedChannel?.name, cleanPaidLink]);
+  }, [content, selectedChannel?.name, cleanPaidLink, appendPaidLinkToBody]);
 
   const previewSegments = useMemo(
     () => (finalPreviewText ? splitTextWithHttpUrls(finalPreviewText) : []),
@@ -344,6 +349,7 @@ export function AmazonEditorModal({
   function handleResetForm() {
     cleanupTempUploadKeys(images.map((img) => img.r2Key));
     setPaidLink("");
+    setLinkInFirstReply(false);
     setProductTitle(deal?.title ?? "");
     setProductInfo(deal?.price_summary ?? "");
     setUsePromoCode(false);
@@ -419,7 +425,8 @@ export function AmazonEditorModal({
         link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
         topic_tag: DEFAULT_TOPIC_TAG,
         source_url: cleanPaidLink || null,
-        include_source_url: Boolean(cleanPaidLink),
+        include_source_url: appendPaidLinkToBody,
+        link_in_first_reply: effectiveLinkInFirstReply,
         source_url_prefix: cleanPaidLink ? "Paid link: " : null,
       });
 
@@ -429,12 +436,19 @@ export function AmazonEditorModal({
 
       publishedRef.current = true;
       imagesRef.current = [];
-      notify(
-        "success",
-        finalUrls.length >= 2
-          ? `已發佈 Amazon 多圖輪播帖文（${finalUrls.length} 張）至 Threads！`
-          : "已發佈 Amazon 帖文至 Threads！"
-      );
+      const replyErrors = res.replyErrors ?? [];
+      if (replyErrors.length > 0) {
+        notify("error", `主帖已發佈，但首則留言連結發佈失敗：${replyErrors[0]}`);
+      } else if (res.linkReplyPublished) {
+        notify("success", "已發佈 Amazon 帖文至 Threads，並於首則留言附上 Paid link！");
+      } else {
+        notify(
+          "success",
+          finalUrls.length >= 2
+            ? `已發佈 Amazon 多圖輪播帖文（${finalUrls.length} 張）至 Threads！`
+            : "已發佈 Amazon 帖文至 Threads！"
+        );
+      }
       const publishedIds = res.publishedAmazonDealIds ?? (deal ? [deal.id] : []);
       onPublished({ publishedAmazonDealIds: publishedIds });
       onClose();
@@ -463,6 +477,30 @@ export function AmazonEditorModal({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <div className="inline-flex lg:hidden rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => setMobilePane("edit")}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  mobilePane === "edit"
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                編輯
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane("preview")}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  mobilePane === "preview"
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                預覽
+              </button>
+            </div>
             <button
               type="button"
               onClick={handleResetForm}
@@ -489,7 +527,11 @@ export function AmazonEditorModal({
         <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5">
           <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-12">
             {/* Left Column: Inputs & Content */}
-            <div className="min-w-0 space-y-3.5 lg:col-span-7">
+            <div
+              className={`min-w-0 space-y-3.5 lg:col-span-7 ${
+                mobilePane === "preview" ? "hidden lg:block" : ""
+              }`}
+            >
               {/* Quick Deal Reference Strip (when launched from a CamelCamelCamel item) */}
               {deal && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
@@ -550,23 +592,51 @@ export function AmazonEditorModal({
 
               {/* Paid Link (Top priority for fast Amazon Associate pasting) */}
               <div>
-                <div className="mb-1 flex items-center justify-between gap-2">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                   <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
                     <Link2 className="h-3.5 w-3.5 text-slate-500" />
                     付款連結
                   </label>
-                  {/^https?:\/\//i.test(cleanPaidLink) && (
-                    <a
-                      href={cleanPaidLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="開啟付款連結"
-                      aria-label="開啟付款連結"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-indigo-600 hover:bg-indigo-50 hover:text-indigo-800"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+                      <button
+                        type="button"
+                        disabled={!cleanPaidLink}
+                        onClick={() => setLinkInFirstReply(false)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-40 ${
+                          !linkInFirstReply
+                            ? "bg-slate-900 text-white shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        附於文末
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!cleanPaidLink}
+                        onClick={() => setLinkInFirstReply(true)}
+                        className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:opacity-40 ${
+                          linkInFirstReply
+                            ? "bg-indigo-600 text-white shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        首則留言
+                      </button>
+                    </div>
+                    {/^https?:\/\//i.test(cleanPaidLink) && (
+                      <a
+                        href={cleanPaidLink}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="開啟付款連結"
+                        aria-label="開啟付款連結"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-indigo-600 hover:bg-indigo-50 hover:text-indigo-800"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                      </a>
+                    )}
+                  </div>
                 </div>
                 <div className="relative flex items-center">
                   <input
@@ -860,37 +930,53 @@ export function AmazonEditorModal({
             </div>
 
             {/* Right Column: Live Threads Preview */}
-            <div className="min-w-0 lg:col-span-5">
+            <div
+              className={`min-w-0 lg:col-span-5 ${
+                mobilePane === "edit" ? "hidden lg:block" : ""
+              }`}
+            >
               <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5 sm:p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
                   <span>Threads 即時預覽</span>
-                  {activeLinkAttachment && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
-                      <Link2 className="h-3 w-3" /> 附連結卡片
-                    </span>
-                  )}
-                  {effectiveMediaType === "IMAGE" && images.length >= 2 && !firstUrlInText && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                      <ImageIcon className="h-3 w-3" /> 多圖輪播 ({images.length})
-                    </span>
-                  )}
-                  {effectiveMediaType === "IMAGE" && firstUrlInText && (
-                    <button
-                      type="button"
-                      onClick={handleClearAllImages}
-                      title="移除圖片並改用連結卡片"
-                      aria-label="移除圖片並改用連結卡片"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
-                    >
-                      <Link2 className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {effectiveLinkInFirstReply && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                        <CornerDownRight className="h-3 w-3" /> 首則留言附連結
+                      </span>
+                    )}
+                    {activeLinkAttachment && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                        <Link2 className="h-3 w-3" /> 附連結卡片
+                      </span>
+                    )}
+                    {effectiveMediaType === "IMAGE" && images.length >= 2 && !firstUrlInText && (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                        <ImageIcon className="h-3 w-3" /> 多圖輪播 ({images.length})
+                      </span>
+                    )}
+                    {effectiveMediaType === "IMAGE" && firstUrlInText && (
+                      <button
+                        type="button"
+                        onClick={handleClearAllImages}
+                        title="移除圖片並改用連結卡片"
+                        aria-label="移除圖片並改用連結卡片"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
+                      >
+                        <Link2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4">
-                  <div className="flex items-start gap-2.5 sm:gap-3">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
-                      YVR
+                  <div className="flex items-stretch gap-2.5 sm:gap-3">
+                    <div className="flex shrink-0 flex-col items-center">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
+                        YVR
+                      </div>
+                      {effectiveLinkInFirstReply && (
+                        <div className="mt-1.5 w-0.5 flex-1 rounded-full bg-slate-200" />
+                      )}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
@@ -918,7 +1004,7 @@ export function AmazonEditorModal({
                           )
                         ) : (
                           <span className="text-slate-400">
-                            輸入產品內容與付款連結後，帖文預覽將即時顯示於此（連結前自動加入 Paid link: ）...
+                            輸入產品內容與付款連結後，帖文預覽將即時顯示於此...
                           </span>
                         )}
                       </p>
@@ -1132,12 +1218,33 @@ export function AmazonEditorModal({
 
                       <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
                         <span>♡ 0</span>
-                        <span>💬 0</span>
+                        <span>💬 {effectiveLinkInFirstReply ? 1 : 0}</span>
                         <span>🔁 0</span>
                         <span>↗</span>
                       </div>
                     </div>
                   </div>
+
+                  {effectiveLinkInFirstReply && (
+                    <div className="mt-2 flex items-start gap-2.5 sm:gap-3">
+                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white">
+                        <Link2 className="h-3.5 w-3.5" />
+                      </div>
+                      <div className="min-w-0 flex-1 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3 py-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-800">
+                            {username ? `@${username}` : "@yvr_journal.ca"}
+                          </span>
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                            首則留言連結
+                          </span>
+                        </div>
+                        <p className="mt-1 break-all text-xs leading-relaxed text-slate-700">
+                          Paid link: <span className="text-sky-600">{cleanPaidLink}</span>
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1165,7 +1272,7 @@ export function AmazonEditorModal({
             ) : (
               <Send className="h-3.5 w-3.5" />
             )}
-            發佈至 Threads
+            {effectiveLinkInFirstReply ? "發佈＋首則留言連結" : "發佈至 Threads"}
           </button>
         </div>
       </div>

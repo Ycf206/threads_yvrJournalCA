@@ -5,6 +5,7 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
+  type AmazonDeal,
   type AmazonDealOptions,
   type AnalyticsSummary,
   type ApprovalItem,
@@ -96,11 +97,12 @@ import {
   isSafePublicPreviewUrl,
 } from "./services/linkPreview";
 import {
+  buildThreadReplyPayloads,
   detectChannelIdFromText,
   exchangeShortLivedThreadsToken,
   fetchThreadsAccountInsightsRange,
   getThreadsProfile,
-  publishPostToThreads,
+  publishThreadChainToThreads,
   refreshThreadsAccessToken,
   syncThreadsAnalytics,
   syncThreadsPostMetricsBatch,
@@ -387,6 +389,7 @@ async function buildSystemStatusFromData(
       dailyLimit: settings.approval_daily_limit,
       emojiLevel: settings.approval_emoji,
       includeSourceUrl: settings.approval_include_source_url,
+      linkInFirstReply: settings.approval_link_in_first_reply,
       topicTag: settings.approval_topic_tag,
       customInstruction: settings.approval_custom_instruction,
     },
@@ -707,6 +710,7 @@ app.put("/api/settings", async (c) => {
     approvalDailyLimit: number;
     approvalEmoji: EmojiLevel;
     approvalIncludeSourceUrl: boolean;
+    approvalLinkInFirstReply: boolean;
     approvalTopicTag: string;
     approvalCustomInstruction: string;
     autoRefreshThreadsToken: boolean;
@@ -823,6 +827,9 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.approvalIncludeSourceUrl === "boolean") {
     updates.push(["approval_include_source_url", String(body.approvalIncludeSourceUrl)]);
+  }
+  if (typeof body.approvalLinkInFirstReply === "boolean") {
+    updates.push(["approval_link_in_first_reply", String(body.approvalLinkInFirstReply)]);
   }
   if (typeof body.approvalTopicTag === "string") {
     const cleanedTag = body.approvalTopicTag.trim().slice(0, 80) || DEFAULT_TOPIC_TAG;
@@ -1130,6 +1137,172 @@ app.delete("/api/feed/:id", async (c) => {
   });
 
   return c.json({ ok: true, deletedIds });
+});
+
+async function restoreFeedItemWithSiblings(
+  db: D1Database,
+  id: string
+): Promise<{ item: FeedItem; restoredIds: string[]; isEvent: boolean } | null> {
+  const existing = await db
+    .prepare(
+      `SELECT id, title, source_id, external_id, dedupe_hash, title_fingerprint,
+              is_event, event_start_date, event_end_date, summary, metadata_json,
+              published_at, fetched_at
+       FROM feed_items
+       WHERE id = ?`
+    )
+    .bind(id)
+    .first<{
+      id: string;
+      title: string;
+      source_id: string;
+      external_id: string | null;
+      dedupe_hash: string;
+      title_fingerprint: string;
+      is_event: number;
+      event_start_date: string | null;
+      event_end_date: string | null;
+      summary: string;
+      metadata_json: string;
+      published_at: string | null;
+      fetched_at: string | null;
+    }>();
+
+  if (!existing) return null;
+
+  const extId = existing.external_id?.trim() || "";
+  const matchSql = extId
+    ? `id = ? OR dedupe_hash = ? OR title_fingerprint = ? OR (source_id = ? AND external_id = ?)`
+    : `id = ? OR dedupe_hash = ? OR title_fingerprint = ?`;
+  const matchParams: unknown[] = extId
+    ? [existing.id, existing.dedupe_hash, existing.title_fingerprint, existing.source_id, extId]
+    : [existing.id, existing.dedupe_hash, existing.title_fingerprint];
+
+  const isEventItem = Boolean(
+    existing.is_event === 1 || (EVENT_SOURCE_IDS as readonly string[]).includes(existing.source_id)
+  );
+  const [matchingBatch, crossSourceSiblings] = await Promise.all([
+    db.prepare(`SELECT id FROM feed_items WHERE ${matchSql}`).bind(...matchParams).all<{ id: string }>(),
+    isEventItem ? findCrossSourceEventSiblingsInDb(db, existing) : Promise.resolve([]),
+  ]);
+
+  const restoredIds = [
+    ...new Set([
+      existing.id,
+      ...(matchingBatch.results ?? []).map((r) => r.id).filter(Boolean),
+      ...crossSourceSiblings.map((r) => r.id).filter(Boolean),
+    ]),
+  ];
+
+  const idPlaceholders = restoredIds.map(() => "?").join(",");
+  await db
+    .prepare(
+      `UPDATE feed_items
+       SET is_deleted = 0, deleted_at = NULL, status = 'new'
+       WHERE id IN (${idPlaceholders})`
+    )
+    .bind(...restoredIds)
+    .run();
+
+  const restored = await db
+    .prepare(
+      `SELECT f.*,
+              ds.name AS source_name,
+              ds.type AS source_type,
+              ch.name AS channel_name,
+              ch.icon AS channel_icon,
+              ch.color AS channel_color
+       FROM feed_items f
+       LEFT JOIN data_sources ds ON ds.id = f.source_id
+       LEFT JOIN channels ch ON ch.id = f.channel_id
+       WHERE f.id = ?`
+    )
+    .bind(existing.id)
+    .first<FeedItem>();
+
+  if (!restored) return null;
+  return { item: restored, restoredIds, isEvent: isEventItem };
+}
+
+// List recently published or soft-deleted feed/event items so the user can restore & regenerate them
+app.get("/api/feed/archived", async (c) => {
+  const scope = c.req.query("scope")?.trim() === "events" ? "events" : "feed";
+  const search = c.req.query("search")?.trim() || "";
+  const limit = Math.min(60, Math.max(5, Number(c.req.query("limit") ?? 30) || 30));
+  const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
+  const todayDate = getVancouverDateString();
+
+  const where: string[] = ["(f.is_deleted = 1 OR f.status = 'published')"];
+  const params: unknown[] = [];
+
+  if (scope === "events") {
+    where.push(`(f.is_event = 1 OR f.source_id IN (${eventSourcePlaceholders}))`);
+    params.push(...EVENT_SOURCE_IDS);
+    const effEndExpr = `COALESCE(NULLIF(f.event_end_date, ''), NULLIF(f.event_start_date, ''), substr(COALESCE(f.published_at, f.fetched_at), 1, 10))`;
+    where.push(`${effEndExpr} >= ?`);
+    params.push(todayDate);
+  } else {
+    where.push("f.is_event = 0");
+    where.push(`f.source_id NOT IN (${eventSourcePlaceholders})`);
+    params.push(...EVENT_SOURCE_IDS);
+    const cutoffIso = getVancouverRetentionCutoffIso(7);
+    where.push("COALESCE(f.deleted_at, f.published_at, f.fetched_at) >= ?");
+    params.push(cutoffIso);
+  }
+
+  if (search) {
+    where.push("(f.title LIKE ? OR f.summary LIKE ? OR COALESCE(ds.name, '') LIKE ?)");
+    const pattern = `%${search}%`;
+    params.push(pattern, pattern, pattern);
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT f.*,
+            ds.name AS source_name,
+            ds.type AS source_type,
+            ch.name AS channel_name,
+            ch.icon AS channel_icon,
+            ch.color AS channel_color
+     FROM feed_items f
+     LEFT JOIN data_sources ds ON ds.id = f.source_id
+     LEFT JOIN channels ch ON ch.id = f.channel_id
+     WHERE ${where.join(" AND ")}
+     ORDER BY COALESCE(f.deleted_at, f.fetched_at) DESC, f.fetched_at DESC
+     LIMIT ?`
+  )
+    .bind(...params, limit * 2)
+    .all<FeedItem>();
+
+  // Deduplicate sibling entries sharing title_fingerprint or dedupe_hash
+  const seenKeys = new Set<string>();
+  const items: FeedItem[] = [];
+  for (const row of results ?? []) {
+    const key = row.title_fingerprint || row.dedupe_hash || row.id;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    items.push(row);
+    if (items.length >= limit) break;
+  }
+
+  return c.json({ items, total: items.length, scope });
+});
+
+app.post("/api/feed/:id/restore", async (c) => {
+  const id = c.req.param("id");
+  const result = await restoreFeedItemWithSiblings(c.env.DB, id);
+  if (!result) {
+    return c.json({ error: "找不到該資訊項目" }, 404);
+  }
+
+  await writeLog(
+    c.env.DB,
+    "info",
+    "crawler",
+    `已還原${result.isEvent ? "活動" : "資訊"}項目以便重新生成：${result.item.title.slice(0, 60)}`,
+    { itemId: id, restoredCount: result.restoredIds.length }
+  );
+
+  return c.json({ ok: true, item: result.item, restoredIds: result.restoredIds });
 });
 
 async function loadManagedReferenceImages(
@@ -1679,6 +1852,7 @@ app.put("/api/approvals/:id", async (c) => {
     topic_tag: string | null;
     source_url: string | null;
     include_source_url: boolean;
+    link_in_first_reply: boolean;
     emoji_level: EmojiLevel;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
@@ -1715,6 +1889,14 @@ app.put("/api/approvals/:id", async (c) => {
         ? 1
         : 0
       : existing.include_source_url;
+  const nextLinkInFirstReply =
+    nextIncludeUrl === 0
+      ? 0
+      : body.link_in_first_reply !== undefined
+        ? body.link_in_first_reply
+          ? 1
+          : 0
+        : Number(existing.link_in_first_reply ?? 0);
   const nextEmoji: EmojiLevel =
     body.emoji_level === "none" || body.emoji_level === "light"
       ? body.emoji_level
@@ -1730,7 +1912,7 @@ app.put("/api/approvals/:id", async (c) => {
   await c.env.DB.prepare(
     `UPDATE approval_queue
      SET channel_id = ?, content = ?, topic_tag = ?, source_url = ?, include_source_url = ?,
-         emoji_level = ?, media_type = ?, image_url = ?, updated_at = ?
+         link_in_first_reply = ?, emoji_level = ?, media_type = ?, image_url = ?, updated_at = ?
      WHERE id = ?`
   )
     .bind(
@@ -1739,6 +1921,7 @@ app.put("/api/approvals/:id", async (c) => {
       nextTopicTag,
       nextSourceUrl,
       nextIncludeUrl,
+      nextLinkInFirstReply,
       nextEmoji,
       nextMediaType,
       nextImageUrl,
@@ -2488,6 +2671,136 @@ app.put("/api/posts/:id", async (c) => {
   return c.json({ ok: true, post: updated });
 });
 
+// Restore the original Feed / Event / Amazon / Flyer source item linked to a published post so it can be regenerated
+app.post("/api/posts/:id/restore-source", async (c) => {
+  const id = c.req.param("id");
+  const post = await c.env.DB.prepare(
+    `SELECT id, feed_item_id, source_url, content FROM posts WHERE id = ?`
+  )
+    .bind(id)
+    .first<{
+      id: string;
+      feed_item_id: string | null;
+      source_url: string | null;
+      content: string;
+    }>();
+
+  if (!post) {
+    return c.json({ error: "找不到該帖文記錄" }, 404);
+  }
+
+  // 1. Direct feed_item_id link (covers both 資訊 and 活動)
+  if (post.feed_item_id) {
+    const restored = await restoreFeedItemWithSiblings(c.env.DB, post.feed_item_id);
+    if (restored) {
+      await writeLog(
+        c.env.DB,
+        "info",
+        "crawler",
+        `已從已發佈帖文還原${restored.isEvent ? "活動" : "資訊"}來源：${restored.item.title.slice(0, 60)}`,
+        { postId: id, itemId: restored.item.id }
+      );
+      return c.json({
+        ok: true,
+        kind: restored.isEvent ? ("event" as const) : ("feed" as const),
+        item: restored.item,
+        restoredIds: restored.restoredIds,
+      });
+    }
+  }
+
+  const trimmedUrl = post.source_url?.trim() || "";
+
+  // 2. Match Flipp flyer by source_url
+  if (trimmedUrl && /flipp\.com\/.*\/flyer\//i.test(trimmedUrl)) {
+    const flyerRow = await c.env.DB.prepare(
+      `SELECT * FROM flipp_flyers WHERE flyer_url = ? LIMIT 1`
+    )
+      .bind(trimmedUrl)
+      .first<Parameters<typeof mapFlippFlyerRow>[0]>();
+    if (flyerRow && typeof flyerRow.id === "string") {
+      const now = new Date().toISOString();
+      await c.env.DB.prepare(
+        `UPDATE flipp_flyers SET is_deleted = 0, deleted_at = NULL, status = 'new', updated_at = ? WHERE id = ?`
+      )
+        .bind(now, flyerRow.id)
+        .run();
+      const restoredFlyer = await c.env.DB.prepare(`SELECT * FROM flipp_flyers WHERE id = ?`)
+        .bind(flyerRow.id)
+        .first<Parameters<typeof mapFlippFlyerRow>[0]>();
+      return c.json({
+        ok: true,
+        kind: "flyer" as const,
+        flyer: mapFlippFlyerRow(restoredFlyer ?? flyerRow),
+      });
+    }
+  }
+
+  // 3. Match Amazon deal by ASIN in source_url or content
+  const asinMatch = (trimmedUrl || post.content).match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
+  if (asinMatch?.[1]) {
+    const asin = asinMatch[1].toUpperCase();
+    const dealRow = await c.env.DB.prepare(
+      `SELECT * FROM amazon_deals WHERE UPPER(asin) = ? ORDER BY fetched_date DESC, fetched_at DESC LIMIT 1`
+    )
+      .bind(asin)
+      .first<AmazonDeal>();
+    if (dealRow) {
+      const [matchingBatch] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `SELECT id FROM amazon_deals WHERE fetched_date = ? AND UPPER(asin) = ?`
+        ).bind(dealRow.fetched_date, asin),
+        c.env.DB.prepare(
+          `UPDATE amazon_deals SET is_deleted = 0, deleted_at = NULL, status = 'new' WHERE fetched_date = ? AND UPPER(asin) = ?`
+        ).bind(dealRow.fetched_date, asin),
+      ]);
+      const restoredIds = [
+        ...new Set([
+          dealRow.id,
+          ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
+            .map((r) => r.id)
+            .filter((v): v is string => Boolean(v))),
+        ]),
+      ];
+      return c.json({
+        ok: true,
+        kind: "amazon" as const,
+        deal: { ...dealRow, is_deleted: 0, deleted_at: null, status: "new" },
+        restoredIds,
+      });
+    }
+  }
+
+  // 4. Fallback match feed_items by source_url / canonical dedupe_hash
+  if (trimmedUrl && /^https?:\/\//i.test(trimmedUrl)) {
+    const urlKeys = await computeDedupeKeys(trimmedUrl, "");
+    const matchFeed = await c.env.DB.prepare(
+      `SELECT id FROM feed_items WHERE dedupe_hash = ? OR url = ? OR affiliate_url = ? ORDER BY fetched_at DESC LIMIT 1`
+    )
+      .bind(urlKeys.dedupeHash, urlKeys.canonicalUrl, trimmedUrl)
+      .first<{ id: string }>();
+    if (matchFeed?.id) {
+      const restored = await restoreFeedItemWithSiblings(c.env.DB, matchFeed.id);
+      if (restored) {
+        return c.json({
+          ok: true,
+          kind: restored.isEvent ? ("event" as const) : ("feed" as const),
+          item: restored.item,
+          restoredIds: restored.restoredIds,
+        });
+      }
+    }
+  }
+
+  return c.json(
+    {
+      error:
+        "找不到此帖文對應的原始來源項目（可能為手動撰寫、已過期清除，或使用短網址；可改到各分頁的「還原」清單尋找）",
+    },
+    404
+  );
+});
+
 // ========================
 // Open Graph Link Preview (/api/link-preview)
 // ========================
@@ -2773,6 +3086,97 @@ app.delete("/api/amazon/deals/:id", async (c) => {
   ];
 
   return c.json({ ok: true, deletedIds });
+});
+
+app.get("/api/amazon/deals/archived", async (c) => {
+  const search = c.req.query("search")?.trim() || "";
+  const limit = Math.min(60, Math.max(5, Number(c.req.query("limit") ?? 30) || 30));
+  const todayDate = getVancouverDateString();
+
+  const where: string[] = [
+    "(is_deleted = 1 OR status = 'published')",
+    "fetched_date = ?",
+  ];
+  const params: unknown[] = [todayDate];
+
+  if (search) {
+    where.push("(title LIKE ? OR COALESCE(asin, '') LIKE ? OR COALESCE(price_summary, '') LIKE ?)");
+    const pattern = `%${search}%`;
+    params.push(pattern, pattern, pattern);
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT *
+     FROM amazon_deals
+     WHERE ${where.join(" AND ")}
+     ORDER BY COALESCE(deleted_at, fetched_at) DESC, pub_date DESC
+     LIMIT ?`
+  )
+    .bind(...params, limit * 2)
+    .all<AmazonDeal>();
+
+  const seenKeys = new Set<string>();
+  const deals: AmazonDeal[] = [];
+  for (const row of results ?? []) {
+    const key = row.asin?.trim().toUpperCase() || row.id;
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    deals.push(row);
+    if (deals.length >= limit) break;
+  }
+
+  return c.json({ deals, total: deals.length, todayDate });
+});
+
+app.post("/api/amazon/deals/:id/restore", async (c) => {
+  const id = c.req.param("id");
+  const existing = await c.env.DB.prepare(
+    `SELECT * FROM amazon_deals WHERE id = ?`
+  )
+    .bind(id)
+    .first<AmazonDeal>();
+
+  if (!existing) {
+    return c.json({ error: "找不到該 Amazon 優惠項目" }, 404);
+  }
+
+  const hasAsin = Boolean(existing.asin?.trim());
+  const matchSql = hasAsin ? `id = ? OR (fetched_date = ? AND UPPER(asin) = UPPER(?))` : `id = ?`;
+  const matchParams: unknown[] = hasAsin
+    ? [existing.id, existing.fetched_date, existing.asin]
+    : [existing.id];
+
+  const [matchingBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(`SELECT id FROM amazon_deals WHERE ${matchSql}`).bind(...matchParams),
+    c.env.DB.prepare(
+      `UPDATE amazon_deals
+       SET is_deleted = 0, deleted_at = NULL, status = 'new'
+       WHERE ${matchSql}`
+    ).bind(...matchParams),
+  ]);
+
+  const restoredIds = [
+    ...new Set([
+      existing.id,
+      ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
+        .map((r) => r.id)
+        .filter((v): v is string => Boolean(v))),
+    ]),
+  ];
+
+  const restored = await c.env.DB.prepare(`SELECT * FROM amazon_deals WHERE id = ?`)
+    .bind(existing.id)
+    .first<AmazonDeal>();
+
+  await writeLog(
+    c.env.DB,
+    "info",
+    "amazon",
+    `已還原 Amazon 優惠項目以便重新生成：${existing.title.slice(0, 60)}`,
+    { dealId: id, restoredCount: restoredIds.length }
+  );
+
+  return c.json({ ok: true, deal: restored ?? existing, restoredIds });
 });
 
 app.post("/api/amazon/generate", async (c) => {
@@ -3099,6 +3503,72 @@ app.delete("/api/flyers/:id", async (c) => {
   return c.json({ ok: true, deletedId: id });
 });
 
+app.get("/api/flyers/archived", async (c) => {
+  const search = c.req.query("search")?.trim() || "";
+  const limit = Math.min(60, Math.max(5, Number(c.req.query("limit") ?? 30) || 30));
+  const todayDate = getVancouverDateString();
+
+  const where: string[] = [
+    "(is_deleted = 1 OR status = 'published')",
+    "valid_to >= ?",
+  ];
+  const params: unknown[] = [todayDate];
+
+  if (search) {
+    where.push("(merchant LIKE ? OR name LIKE ?)");
+    const pattern = `%${search}%`;
+    params.push(pattern, pattern);
+  }
+
+  const { results } = await c.env.DB.prepare(
+    `SELECT *
+     FROM flipp_flyers
+     WHERE ${where.join(" AND ")}
+     ORDER BY COALESCE(deleted_at, updated_at) DESC
+     LIMIT ?`
+  )
+    .bind(...params, limit)
+    .all<Parameters<typeof mapFlippFlyerRow>[0]>();
+
+  const flyers = (results ?? []).map((row) => mapFlippFlyerRow(row));
+  return c.json({ flyers, total: flyers.length, todayDate });
+});
+
+app.post("/api/flyers/:id/restore", async (c) => {
+  const id = c.req.param("id");
+  const now = new Date().toISOString();
+  const existing = await c.env.DB.prepare(`SELECT * FROM flipp_flyers WHERE id = ?`)
+    .bind(id)
+    .first<Parameters<typeof mapFlippFlyerRow>[0]>();
+
+  if (!existing) {
+    return c.json({ error: "找不到該傳單項目" }, 404);
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE flipp_flyers
+     SET is_deleted = 0, deleted_at = NULL, status = 'new', updated_at = ?
+     WHERE id = ?`
+  )
+    .bind(now, id)
+    .run();
+
+  const restored = await c.env.DB.prepare(`SELECT * FROM flipp_flyers WHERE id = ?`)
+    .bind(id)
+    .first<Parameters<typeof mapFlippFlyerRow>[0]>();
+
+  const flyer = mapFlippFlyerRow(restored ?? existing);
+  await writeLog(
+    c.env.DB,
+    "info",
+    "crawler",
+    `已還原 Flipp 傳單以便重新生成：${flyer.merchant} - ${flyer.name}`,
+    { flyerId: id }
+  );
+
+  return c.json({ ok: true, flyer });
+});
+
 app.post("/api/flyers/:id/generate", async (c) => {
   const id = c.req.param("id");
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -3210,7 +3680,9 @@ app.post("/api/posts/publish", async (c) => {
     topic_tag?: string | null;
     source_url?: string | null;
     include_source_url?: boolean;
+    link_in_first_reply?: boolean;
     source_url_prefix?: string | null;
+    thread_replies?: string[] | null;
   } | null;
   if (!body || typeof body !== "object") {
     return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
@@ -3221,6 +3693,20 @@ app.post("/api/posts/publish", async (c) => {
     return c.json({ error: "帖文內容不能為空" }, 400);
   }
 
+  const rawReplies = Array.isArray(body.thread_replies) ? body.thread_replies : [];
+  const trimmedCustomReplies = rawReplies
+    .map((r) => String(r ?? "").trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  for (let i = 0; i < trimmedCustomReplies.length; i++) {
+    if (trimmedCustomReplies[i].length > 500) {
+      return c.json(
+        { error: `第 ${i + 2} 則串文長度為 ${trimmedCustomReplies[i].length} 字元，不可超過 500 字元` },
+        400
+      );
+    }
+  }
+
   const { results: allChannels } = await c.env.DB.prepare(
     `SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`
   ).all<Channel>();
@@ -3228,11 +3714,15 @@ app.post("/api/posts/publish", async (c) => {
     ? allChannels.find((ch) => ch.id === body.channel_id) ?? null
     : null;
 
+  const trimmedSourceUrl = body.source_url?.trim() || null;
+  const useFirstReplyLink = Boolean(body.link_in_first_reply && trimmedSourceUrl);
+  const appendLinkToMainBody = Boolean(body.include_source_url && trimmedSourceUrl && !useFirstReplyLink);
+
   const finalText = buildFinalThreadsContent({
     body: rawBody,
     channelName: channel?.name ?? null,
-    includeSourceUrl: Boolean(body.include_source_url),
-    sourceUrl: body.source_url ?? null,
+    includeSourceUrl: appendLinkToMainBody,
+    sourceUrl: trimmedSourceUrl,
     sourceUrlPrefix: body.source_url_prefix ?? null,
   });
 
@@ -3246,6 +3736,13 @@ app.post("/api/posts/publish", async (c) => {
   if (finalText.length > 500) {
     return c.json({ error: `最終帖文長度為 ${finalText.length} 字元，不可超過 500 字元` }, 400);
   }
+
+  const replyPayloads = buildThreadReplyPayloads({
+    threadReplies: trimmedCustomReplies,
+    linkInFirstReply: useFirstReplyLink,
+    sourceUrl: trimmedSourceUrl,
+    sourceUrlPrefix: body.source_url_prefix ?? null,
+  });
 
   const rawImageList =
     Array.isArray(body.image_urls) && body.image_urls.length > 0
@@ -3263,7 +3760,9 @@ app.post("/api/posts/publish", async (c) => {
 
   const mediaType: "TEXT" | "IMAGE" = cleanImageUrls.length > 0 ? "IMAGE" : "TEXT";
   const linkAttachment =
-    mediaType === "TEXT" && body.link_attachment?.trim() ? body.link_attachment.trim() : null;
+    mediaType === "TEXT" && !useFirstReplyLink && body.link_attachment?.trim()
+      ? body.link_attachment.trim()
+      : null;
   const topicTag = body.topic_tag?.trim() || DEFAULT_TOPIC_TAG;
   const managedR2Keys =
     mediaType === "IMAGE"
@@ -3273,13 +3772,15 @@ app.post("/api/posts/publish", async (c) => {
       : [];
 
   try {
-    const published = await publishPostToThreads(c.env.DB, c.env, {
+    const chainResult = await publishThreadChainToThreads(c.env.DB, c.env, {
       text: finalText,
       mediaType,
       imageUrls: cleanImageUrls,
       linkAttachment,
       topicTag,
+      replies: replyPayloads,
     });
+    const published = chainResult.root;
 
     // Clean up ALL temporary R2 uploads immediately after Meta finishes publishing
     let cleanedTempCount = 0;
@@ -3303,7 +3804,6 @@ app.post("/api/posts/publish", async (c) => {
     const requestedFeedItemId = body.feed_item_id?.trim() || null;
     const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
     const requestedAmazonDealId = body.amazon_deal_id?.trim() || null;
-    const trimmedSourceUrl = body.source_url?.trim() || null;
 
     // Resolve the exact feed_item (guarding against FK failure if it was pruned while composing)
     // AND match any sibling duplicate feed_items (by dedupe_hash, title_fingerprint, external_id, or source_url)
@@ -3529,19 +4029,35 @@ app.post("/api/posts/publish", async (c) => {
 
     await c.env.DB.batch(batch);
 
+    const publishedRepliesCount = chainResult.replyIds.length;
+    const replySummaryNote =
+      publishedRepliesCount > 0
+        ? chainResult.linkReplyPublished && trimmedCustomReplies.length === 0
+          ? "（首則留言已附連結）"
+          : `（連發串文 +${publishedRepliesCount} 則${chainResult.linkReplyPublished ? "，含首則連結" : ""}）`
+        : "";
+    const replyErrNote =
+      chainResult.replyErrors.length > 0
+        ? `；部分續篇發佈失敗（${chainResult.replyErrors.length} 則）`
+        : "";
+
     await writeLog(
       c.env.DB,
-      "success",
+      chainResult.replyErrors.length > 0 ? "warn" : "success",
       "threads",
       `帖文已直接發佈至 Threads (${published.threadsPostId})${
         published.imageCount >= 2 ? `（多圖輪播 ${published.imageCount} 張）` : ""
-      }${cleanedTempCount > 0 ? `，並已自動清理 ${cleanedTempCount} 張暫存圖` : ""}`,
+      }${replySummaryNote}${replyErrNote}${cleanedTempCount > 0 ? `，並已自動清理 ${cleanedTempCount} 張暫存圖` : ""}`,
       {
         postId,
         threadsPostId: published.threadsPostId,
         permalink: published.permalink,
         channel: effectiveChannel?.name ?? null,
         imageCount: published.imageCount,
+        publishedRepliesCount,
+        replyIds: chainResult.replyIds,
+        replyErrors: chainResult.replyErrors,
+        linkReplyPublished: chainResult.linkReplyPublished,
         cleanedTempCount,
         publishedFeedItemIds,
         publishedAmazonDealIds,
@@ -3565,6 +4081,10 @@ app.post("/api/posts/publish", async (c) => {
         publishedFlyerIds,
         publishedAmazonDealIds,
         publishedApprovalIds,
+        publishedRepliesCount,
+        replyIds: chainResult.replyIds,
+        replyErrors: chainResult.replyErrors,
+        linkReplyPublished: chainResult.linkReplyPublished,
       },
       201
     );

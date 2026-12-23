@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
+  CornerDownRight,
   Eraser,
   ExternalLink,
   FileText,
@@ -15,6 +18,7 @@ import {
   ImagePlus,
   Link2,
   Loader2,
+  MessageSquarePlus,
   Plus,
   Save,
   Send,
@@ -28,6 +32,7 @@ import {
   DEFAULT_TOPIC_TAG,
   EMOJI_LEVEL_OPTIONS,
   GEMINI_QUICK_REFINE_CHIPS,
+  MAX_THREAD_CHAIN_REPLIES,
   PRESET_TOPIC_TAGS,
   type ApprovalItem,
   type Channel,
@@ -88,6 +93,10 @@ export function PostEditorModal({
   const [includeSourceUrl, setIncludeSourceUrl] = useState<boolean>(
     draft?.include_source_url ?? false
   );
+  const [linkInFirstReply, setLinkInFirstReply] = useState<boolean>(
+    Boolean(draft?.link_in_first_reply)
+  );
+  const [threadReplies, setThreadReplies] = useState<Array<{ id: string; text: string }>>([]);
   const [customInstruction, setCustomInstruction] = useState("");
   const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
@@ -102,6 +111,7 @@ export function PostEditorModal({
   const [publishing, setPublishing] = useState(false);
   const [savingApproval, setSavingApproval] = useState(false);
   const [copiedSourceUrl, setCopiedSourceUrl] = useState(false);
+  const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
   const isApprovalMode = Boolean(draft?.approval_id);
   const isFeedMode = Boolean(draft?.feed_item_id);
@@ -179,15 +189,74 @@ export function PostEditorModal({
 
   // Live preview automatically prepends 【XX台】 and optionally appends custom/source URL at the end
   const trimmedSourceUrl = sourceUrl.trim();
+  const effectiveLinkInFirstReply = Boolean(
+    includeSourceUrl && linkInFirstReply && trimmedSourceUrl
+  );
+  const appendLinkToMainBody = Boolean(
+    includeSourceUrl && !linkInFirstReply && trimmedSourceUrl
+  );
   const finalPreviewText = buildPreviewContent({
     body: content,
     channelName: selectedChannel?.name ?? null,
-    includeSourceUrl,
+    includeSourceUrl: appendLinkToMainBody,
     sourceUrl: trimmedSourceUrl || null,
   });
 
   const charCount = finalPreviewText.length;
   const isOverLimit = charCount > 500;
+  const nonEmptyThreadReplies = threadReplies
+    .map((r) => r.text.trim())
+    .filter(Boolean)
+    .slice(0, MAX_THREAD_CHAIN_REPLIES);
+  const hasOverLimitReply = threadReplies.some((r) => r.text.trim().length > 500);
+  const previewReplyItems: Array<{
+    key: string;
+    label: string;
+    text: string;
+    isLinkReply: boolean;
+  }> = [
+    ...nonEmptyThreadReplies.map((text, idx) => ({
+      key: `reply-${idx}`,
+      label: `續篇 #${idx + 2}`,
+      text,
+      isLinkReply: false,
+    })),
+    ...(effectiveLinkInFirstReply
+      ? [
+          {
+            key: "first-reply-link",
+            label: nonEmptyThreadReplies.length === 0 ? "首則留言連結" : "串文末則連結",
+            text: `🔗 ${trimmedSourceUrl}`,
+            isLinkReply: true,
+          },
+        ]
+      : []),
+  ];
+  const totalChainPosts = 1 + previewReplyItems.length;
+
+  function handleAddThreadReply() {
+    if (threadReplies.length >= MAX_THREAD_CHAIN_REPLIES) return;
+    setThreadReplies((prev) => [...prev, { id: crypto.randomUUID(), text: "" }]);
+  }
+
+  function handleUpdateThreadReply(id: string, text: string) {
+    setThreadReplies((prev) => prev.map((r) => (r.id === id ? { ...r, text } : r)));
+  }
+
+  function handleRemoveThreadReply(id: string) {
+    setThreadReplies((prev) => prev.filter((r) => r.id !== id));
+  }
+
+  function handleMoveThreadReply(index: number, delta: -1 | 1) {
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= threadReplies.length) return;
+    setThreadReplies((prev) => {
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      next.splice(targetIdx, 0, moved);
+      return next;
+    });
+  }
 
   const effectiveMediaType: "TEXT" | "IMAGE" =
     mediaType === "IMAGE" && images.length > 0 ? "IMAGE" : "TEXT";
@@ -534,7 +603,7 @@ export function PostEditorModal({
         sourceText: trimmedManual || undefined,
         channelId: channelId || null,
         emojiLevel,
-        includeSourceUrl: includeSourceUrl && Boolean(targetUrl),
+        includeSourceUrl: appendLinkToMainBody,
         customInstruction: trimmedCustom || undefined,
         currentContent: currentDraft || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
@@ -577,7 +646,7 @@ export function PostEditorModal({
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
         emojiLevel,
-        includeSourceUrl,
+        includeSourceUrl: appendLinkToMainBody,
         customInstruction: effectiveInstruction || undefined,
         currentContent: currentDraft || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
@@ -619,6 +688,7 @@ export function PostEditorModal({
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
         source_url: trimmedSourceUrl || null,
         include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
+        link_in_first_reply: effectiveLinkInFirstReply,
         emoji_level: emojiLevel,
         media_type: finalMediaType,
         image_url: finalMediaType === "IMAGE" ? images[0]?.url ?? null : null,
@@ -651,6 +721,10 @@ export function PostEditorModal({
       notify("error", `最終帖文長度 ${charCount} 字元，不可超過 500 字元`);
       return;
     }
+    if (hasOverLimitReply) {
+      notify("error", "有串文續篇超過 500 字元上限，請縮短後再發佈");
+      return;
+    }
 
     setPublishing(true);
     try {
@@ -667,7 +741,9 @@ export function PostEditorModal({
         link_attachment: finalMediaType === "TEXT" ? activeLinkAttachment : null,
         topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
         source_url: trimmedSourceUrl || null,
-        include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
+        include_source_url: appendLinkToMainBody,
+        link_in_first_reply: effectiveLinkInFirstReply,
+        thread_replies: nonEmptyThreadReplies.length > 0 ? nonEmptyThreadReplies : undefined,
       });
       // If user uploaded temp R2 images but switched back to TEXT before publishing, clean them up
       cleanedUpOnExitRef.current = true;
@@ -681,12 +757,24 @@ export function PostEditorModal({
       }
       setImages([]);
       imagesRef.current = [];
-      notify(
-        "success",
-        finalUrls.length >= 2
-          ? `已發佈多圖輪播帖文（${finalUrls.length} 張）至 Threads！`
-          : "已發佈至 Threads！"
-      );
+      const replyErrors = publishRes.replyErrors ?? [];
+      const repliesCount = publishRes.publishedRepliesCount ?? 0;
+      if (replyErrors.length > 0) {
+        notify("error", `主帖已發佈，但部分續篇失敗：${replyErrors[0]}`);
+      } else if (repliesCount > 0) {
+        if (publishRes.linkReplyPublished && nonEmptyThreadReplies.length === 0) {
+          notify("success", "已發佈至 Threads，並於首則留言附上連結！");
+        } else {
+          notify("success", `已連發串文（共 ${1 + repliesCount} 則）至 Threads！`);
+        }
+      } else {
+        notify(
+          "success",
+          finalUrls.length >= 2
+            ? `已發佈多圖輪播帖文（${finalUrls.length} 張）至 Threads！`
+            : "已發佈至 Threads！"
+        );
+      }
       const publishedIds = [
         ...new Set([
           ...(draft?.feed_item_id ? [draft.feed_item_id] : []),
@@ -719,29 +807,59 @@ export function PostEditorModal({
     >
       <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-4 sm:px-5 py-3">
-          <h2 className="text-base font-semibold text-slate-900">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 sm:px-5 py-3">
+          <h2 className="min-w-0 truncate text-sm sm:text-base font-semibold text-slate-900">
             {isApprovalMode
               ? "編輯審批帖文並發佈"
               : isFeedMode
                 ? "編輯並發佈 Threads 帖文"
                 : "新增 Threads 帖文"}
           </h2>
-          <button
-            type="button"
-            onClick={handleCloseModal}
-            title="關閉"
-            aria-label="關閉"
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div className="inline-flex lg:hidden rounded-lg border border-slate-200 bg-slate-100 p-0.5">
+              <button
+                type="button"
+                onClick={() => setMobilePane("edit")}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  mobilePane === "edit"
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                編輯
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane("preview")}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition ${
+                  mobilePane === "preview"
+                    ? "bg-white text-slate-900 shadow-2xs"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                預覽
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleCloseModal}
+              title="關閉"
+              aria-label="關閉"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
         <div className="grid flex-1 grid-cols-1 gap-4 sm:gap-5 overflow-y-auto overscroll-contain p-3.5 sm:p-5 lg:grid-cols-12">
           {/* Left: Editor */}
-          <div className="min-w-0 space-y-3.5 lg:col-span-7">
+          <div
+            className={`min-w-0 space-y-3.5 lg:col-span-7 ${
+              mobilePane === "preview" ? "hidden lg:block" : ""
+            }`}
+          >
             {isFeedMode && draft?.feed_title && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
                 <span className="truncate font-medium text-slate-800">{draft.feed_title}</span>
@@ -1225,49 +1343,198 @@ export function PostEditorModal({
               />
             </div>
 
-            {/* Customizable Post URL & Append Toggle */}
-            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none min-w-0">
-                  <input
-                    type="checkbox"
-                    checked={includeSourceUrl}
-                    disabled={!trimmedSourceUrl}
-                    onChange={(e) => setIncludeSourceUrl(e.target.checked)}
-                    className="rounded border-slate-300 text-slate-900 shrink-0 disabled:opacity-40"
-                  />
-                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-                  <span className="font-medium">於帖文最後附上連結</span>
-                </label>
-                {trimmedSourceUrl && (
-                  <div className="flex shrink-0 items-center gap-1">
+            {/* Thread Chain (串文連發) */}
+            <div className="space-y-2">
+              {threadReplies.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={handleAddThreadReply}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50/60 px-3 py-2 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-100 hover:text-slate-900"
+                >
+                  <MessageSquarePlus className="h-3.5 w-3.5" />
+                  新增串文續篇（連發多則回覆，最多 {MAX_THREAD_CHAIN_REPLIES} 則）
+                </button>
+              ) : (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5 sm:p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <CornerDownRight className="h-3.5 w-3.5 text-indigo-600" />
+                      串文續篇（{threadReplies.length}/{MAX_THREAD_CHAIN_REPLIES}）
+                    </span>
                     <button
                       type="button"
-                      onClick={() => void handleCopySourceUrl()}
-                      title={copiedSourceUrl ? "已複製連結" : "複製連結"}
-                      aria-label="複製連結"
-                      className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                      disabled={threadReplies.length >= MAX_THREAD_CHAIN_REPLIES}
+                      onClick={handleAddThreadReply}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
                     >
-                      {copiedSourceUrl ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
+                      <Plus className="h-3 w-3" />
+                      新增續篇
                     </button>
-                    {/^https?:\/\//i.test(trimmedSourceUrl) && (
-                      <a
-                        href={trimmedSourceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        title="開啟連結"
-                        aria-label="開啟連結"
+                  </div>
+
+                  {threadReplies.map((reply, idx) => {
+                    const replyLen = reply.text.trim().length;
+                    const replyOver = replyLen > 500;
+                    return (
+                      <div
+                        key={reply.id}
+                        className="rounded-xl border border-slate-200 bg-white p-2.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-700">
+                              #{idx + 2}
+                            </span>
+                            續篇回覆
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <span
+                              className={`mr-1 font-mono text-[11px] ${
+                                replyOver
+                                  ? "font-semibold text-rose-600"
+                                  : replyLen > 450
+                                    ? "text-amber-600"
+                                    : "text-slate-400"
+                              }`}
+                            >
+                              {replyLen}/500
+                            </span>
+                            {threadReplies.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveThreadReply(idx, -1)}
+                                  title="上移"
+                                  aria-label={`上移續篇 #${idx + 2}`}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === threadReplies.length - 1}
+                                  onClick={() => handleMoveThreadReply(idx, 1)}
+                                  title="下移"
+                                  aria-label={`下移續篇 #${idx + 2}`}
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveThreadReply(reply.id)}
+                              title="移除此續篇"
+                              aria-label={`移除續篇 #${idx + 2}`}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <textarea
+                          rows={3}
+                          value={reply.text}
+                          onChange={(e) => handleUpdateThreadReply(reply.id, e.target.value)}
+                          placeholder={`輸入第 ${idx + 2} 則串文內容（將自動回覆在上一則下方）...`}
+                          className={`w-full rounded-lg border px-3 py-2 text-base sm:text-xs leading-relaxed focus:outline-none ${
+                            replyOver
+                              ? "border-rose-400 focus:border-rose-600"
+                              : "border-slate-200 focus:border-slate-900"
+                          }`}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Customizable Post URL & 3-way Placement Selector */}
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/80 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                  <Link2 className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                  <span>連結位置</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+                    {(
+                      [
+                        { id: "none", label: "不附連結" },
+                        { id: "body", label: "附於文末" },
+                        { id: "first_reply", label: "首則留言" },
+                      ] as const
+                    ).map((opt) => {
+                      const active =
+                        opt.id === "none"
+                          ? !includeSourceUrl || !trimmedSourceUrl
+                          : opt.id === "body"
+                            ? includeSourceUrl && !linkInFirstReply && Boolean(trimmedSourceUrl)
+                            : includeSourceUrl && linkInFirstReply && Boolean(trimmedSourceUrl);
+                      const disabled = opt.id !== "none" && !trimmedSourceUrl;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => {
+                            if (opt.id === "none") {
+                              setIncludeSourceUrl(false);
+                              setLinkInFirstReply(false);
+                            } else if (opt.id === "body") {
+                              setIncludeSourceUrl(true);
+                              setLinkInFirstReply(false);
+                            } else {
+                              setIncludeSourceUrl(true);
+                              setLinkInFirstReply(true);
+                            }
+                          }}
+                          className={`rounded-md px-2 py-1 text-[11px] font-medium transition disabled:opacity-40 ${
+                            active
+                              ? opt.id === "first_reply"
+                                ? "bg-indigo-600 text-white shadow-2xs"
+                                : "bg-slate-900 text-white shadow-2xs"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {trimmedSourceUrl && (
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCopySourceUrl()}
+                        title={copiedSourceUrl ? "已複製連結" : "複製連結"}
+                        aria-label="複製連結"
                         className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                      </a>
-                    )}
-                  </div>
-                )}
+                        {copiedSourceUrl ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      {/^https?:\/\//i.test(trimmedSourceUrl) && (
+                        <a
+                          href={trimmedSourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="開啟連結"
+                          aria-label="開啟連結"
+                          className="rounded-md p-1 text-slate-400 hover:bg-slate-200/70 hover:text-indigo-600"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="relative flex items-center">
                 <input
@@ -1283,7 +1550,7 @@ export function PostEditorModal({
                       setIncludeSourceUrl(true);
                     }
                   }}
-                  placeholder="貼上或自訂網址（https://...），純文字模式自動產生預覽卡片"
+                  placeholder="貼上或自訂網址（https://...），可放文末或首則留言"
                   className="w-full rounded-lg border border-slate-300 bg-white pl-3 pr-8 py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
                 />
                 {sourceUrl && (
@@ -1292,6 +1559,7 @@ export function PostEditorModal({
                     onClick={() => {
                       setSourceUrl("");
                       setIncludeSourceUrl(false);
+                      setLinkInFirstReply(false);
                     }}
                     title="清除網址"
                     aria-label="清除網址"
@@ -1301,6 +1569,12 @@ export function PostEditorModal({
                   </button>
                 )}
               </div>
+              {effectiveLinkInFirstReply && (
+                <p className="flex items-center gap-1 text-[11px] text-indigo-700">
+                  <CornerDownRight className="h-3 w-3 shrink-0" />
+                  主帖不放外部連結（保留 500 字空間與觸及率），發佈後自動於回覆貼上連結
+                </p>
+              )}
             </div>
 
             {/* Topic Tag & Media Type (rendered below in non-Event mode; Event mode places them beside 分台) */}
@@ -1588,37 +1862,56 @@ export function PostEditorModal({
           </div>
 
           {/* Right: Live Threads Preview */}
-          <div className="min-w-0 lg:col-span-5">
+          <div
+            className={`min-w-0 lg:col-span-5 ${
+              mobilePane === "edit" ? "hidden lg:block" : ""
+            }`}
+          >
             <div className="lg:sticky lg:top-0 rounded-2xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-slate-500">
                 <span>Threads 即時預覽</span>
-                {activeLinkAttachment && (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
-                    <Link2 className="h-3 w-3" /> 附連結卡片
-                  </span>
-                )}
-                {effectiveMediaType === "IMAGE" && images.length >= 2 && !firstUrlInText && (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                    <ImageIcon className="h-3 w-3" /> 多圖輪播 ({images.length})
-                  </span>
-                )}
-                {effectiveMediaType === "IMAGE" && firstUrlInText && (
-                  <button
-                    type="button"
-                    onClick={() => setMediaType("TEXT")}
-                    title="改用連結卡片"
-                    aria-label="改用連結卡片"
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
-                  >
-                    <Link2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {previewReplyItems.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                      <CornerDownRight className="h-3 w-3" />
+                      {effectiveLinkInFirstReply && nonEmptyThreadReplies.length === 0
+                        ? "首則留言附連結"
+                        : `串文共 ${totalChainPosts} 則`}
+                    </span>
+                  )}
+                  {activeLinkAttachment && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700">
+                      <Link2 className="h-3 w-3" /> 附連結卡片
+                    </span>
+                  )}
+                  {effectiveMediaType === "IMAGE" && images.length >= 2 && !firstUrlInText && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                      <ImageIcon className="h-3 w-3" /> 多圖輪播 ({images.length})
+                    </span>
+                  )}
+                  {effectiveMediaType === "IMAGE" && firstUrlInText && (
+                    <button
+                      type="button"
+                      onClick={() => setMediaType("TEXT")}
+                      title="改用連結卡片"
+                      aria-label="改用連結卡片"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
+                    >
+                      <Link2 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 shadow-xs">
-                <div className="flex items-start gap-3">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
-                    YVR
+                <div className="flex items-stretch gap-3">
+                  <div className="flex shrink-0 flex-col items-center">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-[11px] font-bold text-white">
+                      YVR
+                    </div>
+                    {previewReplyItems.length > 0 && (
+                      <div className="mt-1.5 w-0.5 flex-1 rounded-full bg-slate-200" />
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -1840,12 +2133,66 @@ export function PostEditorModal({
 
                     <div className="mt-3 flex items-center gap-4 text-xs text-slate-400">
                       <span>♡ 0</span>
-                      <span>💬 0</span>
+                      <span>💬 {previewReplyItems.length}</span>
                       <span>🔁 0</span>
                       <span>↗</span>
                     </div>
                   </div>
                 </div>
+
+                {/* Connected Thread Chain & First-Reply Link Preview */}
+                {previewReplyItems.map((reply, idx) => {
+                  const isLast = idx === previewReplyItems.length - 1;
+                  return (
+                    <div key={reply.key} className="mt-2 flex items-stretch gap-3">
+                      <div className="flex shrink-0 flex-col items-center">
+                        <div
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white ${
+                            reply.isLinkReply ? "bg-indigo-600" : "bg-slate-700"
+                          }`}
+                        >
+                          {reply.isLinkReply ? <Link2 className="h-3.5 w-3.5" /> : `#${idx + 2}`}
+                        </div>
+                        {!isLast && (
+                          <div className="mt-1.5 w-0.5 flex-1 rounded-full bg-slate-200" />
+                        )}
+                      </div>
+                      <div
+                        className={`min-w-0 flex-1 rounded-xl border px-3 py-2 ${
+                          reply.isLinkReply
+                            ? "border-indigo-100 bg-indigo-50/50"
+                            : "border-slate-100 bg-slate-50/70"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-800">
+                            {username ? `@${username}` : "@yvr_journal.ca"}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                              reply.isLinkReply
+                                ? "bg-indigo-100 text-indigo-700"
+                                : "bg-slate-200/70 text-slate-600"
+                            }`}
+                          >
+                            {reply.label}
+                          </span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-700">
+                          {splitTextWithHttpUrls(reply.text).map((seg, sIdx) =>
+                            seg.isUrl ? (
+                              <span key={sIdx} className="break-all text-sky-600">
+                                {seg.text}
+                              </span>
+                            ) : (
+                              <span key={sIdx}>{seg.text}</span>
+                            )
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1879,7 +2226,14 @@ export function PostEditorModal({
           )}
           <button
             type="button"
-            disabled={publishing || savingApproval || uploadingImage || isOverLimit || !content.trim()}
+            disabled={
+              publishing ||
+              savingApproval ||
+              uploadingImage ||
+              isOverLimit ||
+              hasOverLimitReply ||
+              !content.trim()
+            }
             onClick={() => void handlePublish()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
           >
@@ -1888,7 +2242,15 @@ export function PostEditorModal({
             ) : (
               <Send className="h-4 w-4" />
             )}
-            發佈至 Threads
+            {publishing
+              ? totalChainPosts > 1
+                ? "連發串文中..."
+                : "發佈中..."
+              : totalChainPosts === 1
+                ? "發佈至 Threads"
+                : effectiveLinkInFirstReply && nonEmptyThreadReplies.length === 0
+                  ? "發佈＋首則留言連結"
+                  : `連發串文（共 ${totalChainPosts} 則）`}
           </button>
         </div>
       </div>

@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Edit3,
+  History,
   Loader2,
   Plus,
   RefreshCw,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import type { FlippFlyer } from "../../shared/types";
 import { api } from "../api";
+import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
@@ -95,6 +97,10 @@ export const FlyerTab = memo(function FlyerTab({
 
   // Dedicated Flyer Style Reference & Writing Rules Settings Modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [archivedFlyers, setArchivedFlyers] = useState<FlippFlyer[]>([]);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedSearch, setArchivedSearch] = useState("");
   const [styleDraft, setStyleDraft] = useState(initialStyleReference);
   const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
   const [newRuleText, setNewRuleText] = useState("");
@@ -264,6 +270,48 @@ export const FlyerTab = memo(function FlyerTab({
         delete next[flyer.id];
         return next;
       });
+    }
+  }
+
+  useEffect(() => {
+    if (!restoreOpen) return;
+    let cancelled = false;
+    setLoadingArchived(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getArchivedFlyers({
+          search: archivedSearch.trim() || undefined,
+          limit: 40,
+        });
+        if (!cancelled) setArchivedFlyers(res.flyers);
+      } catch (err) {
+        if (!cancelled) {
+          notify("error", err instanceof Error ? err.message : "載入可還原傳單失敗");
+        }
+      } finally {
+        if (!cancelled) setLoadingArchived(false);
+      }
+    }, archivedSearch.trim() ? 180 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [restoreOpen, archivedSearch, notify]);
+
+  async function handleRestoreFlyer(id: string, regenerateAfter: boolean) {
+    try {
+      const res = await api.restoreFlyer(id);
+      hiddenIdsRef.current.delete(res.flyer.id);
+      setArchivedFlyers((prev) => prev.filter((f) => f.id !== res.flyer.id));
+      void loadFlyers({ silent: true });
+      if (regenerateAfter) {
+        setRestoreOpen(false);
+        onOpenFlyerEditor(res.flyer);
+      } else {
+        notify("success", "已還原該傳單至清單");
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "還原傳單失敗");
     }
   }
 
@@ -486,6 +534,19 @@ export const FlyerTab = memo(function FlyerTab({
 
           <button
             type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的傳單（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的傳單"
+            className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={openStyleModal}
             title="設定 Flyer 帖文風格與生成風格清單"
             aria-label="設定 Flyer 帖文風格與生成風格清單"
@@ -525,6 +586,19 @@ export const FlyerTab = memo(function FlyerTab({
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的傳單（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的傳單"
+            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
           </button>
 
           <button
@@ -887,6 +961,27 @@ export const FlyerTab = memo(function FlyerTab({
           </div>
         </div>
       )}
+
+      <RestoreArchivedModal
+        open={restoreOpen}
+        title="還原 Flipp 傳單（已發佈／已刪除）"
+        emptyText="目前沒有可還原的已發佈或已刪除傳單"
+        loading={loadingArchived}
+        search={archivedSearch}
+        onSearchChange={setArchivedSearch}
+        onClose={() => setRestoreOpen(false)}
+        items={archivedFlyers.map((f) => ({
+          id: f.id,
+          title: `${f.merchant}${f.name ? ` · ${f.name}` : ""}`,
+          subtitle: formatIsoPeriod(f.valid_from, f.valid_to),
+          sourceLabel: "Flipp 傳單",
+          status: f.status === "published" ? "published" : "deleted",
+          timestamp: f.deleted_at || f.updated_at,
+          url: f.flyer_url,
+        }))}
+        onRestoreOnly={(id) => handleRestoreFlyer(id, false)}
+        onRestoreAndRegenerate={(id) => handleRestoreFlyer(id, true)}
+      />
     </div>
   );
 });

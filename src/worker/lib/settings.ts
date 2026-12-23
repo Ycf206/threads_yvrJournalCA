@@ -33,6 +33,7 @@ export interface SettingsMap {
   approval_daily_limit: number;
   approval_emoji: EmojiLevel;
   approval_include_source_url: boolean;
+  approval_link_in_first_reply: boolean;
   approval_topic_tag: string;
   approval_custom_instruction: string;
   auto_refresh_threads_token: boolean;
@@ -190,6 +191,7 @@ export function parseSettingsRows(
     ),
     approval_emoji: parseEmoji(raw.get("approval_emoji"), "light"),
     approval_include_source_url: (raw.get("approval_include_source_url") ?? "false") === "true",
+    approval_link_in_first_reply: (raw.get("approval_link_in_first_reply") ?? "false") === "true",
     approval_topic_tag: (raw.get("approval_topic_tag") ?? DEFAULT_TOPIC_TAG).trim() || DEFAULT_TOPIC_TAG,
     approval_custom_instruction: (raw.get("approval_custom_instruction") ?? "").trim().slice(0, 1000),
     auto_refresh_threads_token: (raw.get("auto_refresh_threads_token") ?? "true") === "true",

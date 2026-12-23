@@ -2,16 +2,21 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import {
   BarChart3,
   CalendarDays,
+  ChevronDown,
   ClipboardCheck,
   FileText,
   Lock,
   LogOut,
+  MoreHorizontal,
   Newspaper,
+  Plus,
   Rss,
   ScrollText,
   Settings,
   ShoppingBag,
   Tag,
+  Wrench,
+  X,
   Loader2,
 } from "lucide-react";
 import type {
@@ -21,6 +26,7 @@ import type {
   Channel,
   DataSource,
   FlippFlyer,
+  Post,
   PostComposeDraft,
   SystemStatus,
 } from "../shared/types";
@@ -361,6 +367,64 @@ export function App() {
     },
     [loadBootstrap]
   );
+
+  const [adminMenuOpen, setAdminMenuOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const adminMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!adminMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (adminMenuRef.current && !adminMenuRef.current.contains(e.target as Node)) {
+        setAdminMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAdminMenuOpen(false);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKey);
+    };
+  }, [adminMenuOpen]);
+
+  const handleRestoreSourceForPost = useCallback(
+    async (post: Post) => {
+      try {
+        const res = await api.restorePostSource(post.id);
+        setRefreshSignal((s) => s + 1);
+        if ((res.kind === "feed" || res.kind === "event") && res.item) {
+          const gen = await api.generatePostFromFeed(res.item.id, {
+            channelId: post.channel_id ?? res.item.channel_id ?? null,
+            includeSourceUrl: res.kind === "event" || Boolean(res.item.affiliate_url),
+          });
+          notify(
+            "success",
+            `已還原${res.kind === "event" ? "活動" : "資訊"}來源並以 Gemini 重新生成帖文！`
+          );
+          openPostComposer(gen.draft);
+          return;
+        }
+        if (res.kind === "amazon" && res.deal) {
+          notify("success", "已還原 Amazon 優惠項目並開啟編輯器");
+          setAmazonEditorState({ open: true, deal: res.deal });
+          return;
+        }
+        if (res.kind === "flyer" && res.flyer) {
+          notify("success", "已還原 Flipp 傳單並開啟編輯器");
+          setActiveFlyerForEditor(res.flyer);
+          return;
+        }
+        notify("info", "已還原原始來源至清單");
+      } catch (err) {
+        notify("error", err instanceof Error ? err.message : "無法還原此帖文的原始來源");
+      }
+    },
+    [notify, openPostComposer]
+  );
+
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
@@ -434,7 +498,7 @@ export function App() {
     );
   }
 
-  const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: number }> = [
+  const primaryDesktopTabs: Array<{ id: TabId; label: string; icon: React.ReactNode; badge?: number }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
     {
       id: "approval",
@@ -445,20 +509,65 @@ export function App() {
     { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
-    { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
+  ];
+
+  const adminTabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+    { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
     { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
   ];
 
+  const mobileBottomPrimaryTabs: Array<{
+    id: TabId;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }> = [
+    { id: "feed", label: "資訊", icon: <Newspaper className="h-5 w-5" /> },
+    {
+      id: "approval",
+      label: "審批",
+      icon: <ClipboardCheck className="h-5 w-5" />,
+      badge: status?.pendingApprovalsCount ?? 0,
+    },
+    { id: "events", label: "活動", icon: <CalendarDays className="h-5 w-5" /> },
+    { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-5 w-5" /> },
+  ];
+
+  const mobileMoreTabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
+    { id: "flyer", label: "Flyer 傳單", icon: <Tag className="h-4 w-4" /> },
+    { id: "posts", label: "已發佈帖文", icon: <FileText className="h-4 w-4" /> },
+    { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
+    { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
+    { id: "settings", label: "系統設定", icon: <Settings className="h-4 w-4" /> },
+    { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
+  ];
+
+  const allTabLabelMap: Record<TabId, string> = {
+    feed: "資訊",
+    approval: "審批",
+    events: "活動",
+    amazon: "Amazon",
+    flyer: "Flyer",
+    posts: "帖文",
+    analytics: "數據分析",
+    sources: "資料來源",
+    settings: "設定",
+    logs: "系統日誌",
+  };
+
+  const activeAdminTab = adminTabs.find((t) => t.id === activeTab) ?? null;
+  const isMobileMoreActive = mobileMoreTabs.some((t) => t.id === activeTab);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto max-w-7xl px-3 sm:px-6">
           <div className="flex h-13 sm:h-14 items-center justify-between gap-2">
-            {/* Top-left: Threads logo (returns to Feed) + @yvr_journal.ca (opens Threads profile) */}
-            <div className="flex items-center gap-2.5 min-w-0">
+            {/* Top-left: Threads logo (returns to Feed) + @yvr_journal.ca + mobile active tab pill */}
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
                 onClick={() => handleSelectTab("feed")}
@@ -477,35 +586,55 @@ export function App() {
               >
                 @yvr_journal.ca
               </a>
+              <span className="md:hidden shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                {allTabLabelMap[activeTab]}
+              </span>
             </div>
 
-            {authProtected && (
-              <div className="flex items-center shrink-0">
+            {/* Top-right: Global Quick Compose (+ 發文) + Logout */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {status && (
+                <button
+                  type="button"
+                  onClick={() => openPostComposer(null)}
+                  title="快速手動撰寫新帖文"
+                  aria-label="快速手動撰寫新帖文"
+                  className="inline-flex h-8 items-center gap-1 rounded-xl bg-slate-900 px-2.5 sm:px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>發文</span>
+                </button>
+              )}
+              {authProtected && (
                 <button
                   type="button"
                   onClick={handleLogout}
                   title="登出"
                   aria-label="登出"
-                  className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
                 >
                   <LogOut className="h-4 w-4" />
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
+          {/* Desktop / Tablet Primary Nav + Grouped 管理 Dropdown (Mobile uses Bottom Tab Bar) */}
           <nav
-            className="no-scrollbar -mb-px flex items-center justify-start gap-0.5 sm:gap-1 overflow-x-auto"
+            className="hidden md:flex -mb-px items-center justify-start gap-1"
             aria-label="主導覽分頁"
           >
-            {navItems.map((tab) => {
+            {primaryDesktopTabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => handleSelectTab(tab.id)}
-                  className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 sm:px-3.5 py-2.5 text-xs sm:text-sm font-medium transition ${
+                  onClick={() => {
+                    setAdminMenuOpen(false);
+                    handleSelectTab(tab.id);
+                  }}
+                  className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition ${
                     active
                       ? "border-slate-900 text-slate-900"
                       : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
@@ -525,11 +654,62 @@ export function App() {
                 </button>
               );
             })}
+
+            {/* Grouped Admin Dropdown: 資料來源 / 設定 / 系統日誌 */}
+            <div ref={adminMenuRef} className="relative ml-auto">
+              <button
+                type="button"
+                aria-expanded={adminMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setAdminMenuOpen((v) => !v)}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition ${
+                  activeAdminTab
+                    ? "border-slate-900 text-slate-900"
+                    : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
+                }`}
+              >
+                {activeAdminTab ? activeAdminTab.icon : <Wrench className="h-4 w-4" />}
+                <span>{activeAdminTab ? activeAdminTab.label : "管理"}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${adminMenuOpen ? "rotate-180" : ""}`}
+                />
+              </button>
+
+              {adminMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-full z-40 mt-1 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg"
+                >
+                  {adminTabs.map((item) => {
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setAdminMenuOpen(false);
+                          handleSelectTab(item.id);
+                        }}
+                        className={`flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium transition ${
+                          active
+                            ? "bg-slate-100 font-semibold text-slate-900"
+                            : "text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        {item.icon}
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </nav>
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-5">
+      <main className="mx-auto max-w-7xl px-3 pt-3.5 pb-24 sm:px-6 sm:pt-5 md:pb-8">
         {loadingBootstrap && !status ? (
           <div className="flex items-center justify-center py-24 text-sm text-slate-500">
             <Loader2 className="mr-2 h-5 w-5 animate-spin" /> 載入中...
@@ -578,6 +758,7 @@ export function App() {
                     approvalSettings={status.approvalSettings}
                     todayApprovalGeneratedCount={status.todayApprovalGeneratedCount}
                     refreshSignal={refreshSignal}
+                    isComposerOpen={editorOpen}
                     removedApprovalNotice={removedApprovalNotice}
                     updatedApprovalNotice={updatedApprovalNotice}
                     onOpenPostComposer={openPostComposer}
@@ -648,6 +829,7 @@ export function App() {
                     onPostUpdated={() => {
                       void loadBootstrap({ silent: true });
                     }}
+                    onRestoreSourceForPost={handleRestoreSourceForPost}
                     notify={notify}
                   />
                 )}
@@ -669,6 +851,107 @@ export function App() {
           </>
         )}
       </main>
+
+      {/* Mobile Fixed Bottom Navigation Bar (< md) */}
+      <nav
+        aria-label="手機底部導覽列"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] md:hidden"
+      >
+        <div className="grid grid-cols-5 h-14">
+          {mobileBottomPrimaryTabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  handleSelectTab(tab.id);
+                }}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition ${
+                  active ? "text-slate-950 font-semibold" : "text-slate-500"
+                }`}
+              >
+                <span className="relative">
+                  {tab.icon}
+                  {Boolean(tab.badge && tab.badge > 0) && (
+                    <span className="absolute -right-2.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold leading-none text-white">
+                      {tab.badge}
+                    </span>
+                  )}
+                </span>
+                <span>{tab.label}</span>
+                {active && (
+                  <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-slate-900" />
+                )}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            aria-expanded={mobileMoreOpen}
+            onClick={() => setMobileMoreOpen((v) => !v)}
+            className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition ${
+              isMobileMoreActive || mobileMoreOpen ? "text-slate-950 font-semibold" : "text-slate-500"
+            }`}
+          >
+            <MoreHorizontal className="h-5 w-5" />
+            <span>更多</span>
+            {isMobileMoreActive && (
+              <span className="absolute top-0 inset-x-4 h-0.5 rounded-full bg-slate-900" />
+            )}
+          </button>
+        </div>
+      </nav>
+
+      {/* Mobile "更多" Bottom Sheet */}
+      {mobileMoreOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-end bg-slate-950/40 md:hidden"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            className="w-full rounded-t-2xl border-t border-slate-200 bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-600">更多功能與管理</span>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                aria-label="關閉選單"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {mobileMoreTabs.map((item) => {
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setMobileMoreOpen(false);
+                      handleSelectTab(item.id);
+                    }}
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs font-medium transition ${
+                      active
+                        ? "border-slate-900 bg-slate-900 text-white"
+                        : "border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {editorOpen && status && (
         <Suspense

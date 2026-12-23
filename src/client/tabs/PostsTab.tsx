@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Repeat2,
+  RotateCcw,
   Save,
   Search,
   X,
@@ -37,6 +38,7 @@ interface PostsTabProps {
   refreshSignal: number;
   onOpenComposer: () => void;
   onPostUpdated?: () => void;
+  onRestoreSourceForPost?: (post: Post) => Promise<void>;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -61,6 +63,7 @@ export function PostsTab({
   refreshSignal,
   onOpenComposer,
   onPostUpdated,
+  onRestoreSourceForPost,
   notify,
 }: PostsTabProps) {
   const [posts, setPosts] = useState<Post[]>([]);
@@ -83,6 +86,7 @@ export function PostsTab({
   const [editTopicTag, setEditTopicTag] = useState("");
   const [showEditInfo, setShowEditInfo] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [restoringPostId, setRestoringPostId] = useState<string | null>(null);
   const fetchSeqRef = useRef(0);
 
   useEffect(() => {
@@ -539,6 +543,30 @@ export function PostsTab({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {onRestoreSourceForPost && (post.feed_item_id || post.source_url) && (
+                      <button
+                        type="button"
+                        disabled={restoringPostId === post.id}
+                        onClick={async () => {
+                          setRestoringPostId(post.id);
+                          try {
+                            await onRestoreSourceForPost(post);
+                          } finally {
+                            setRestoringPostId(null);
+                          }
+                        }}
+                        title="還原原始來源並重新生成帖文"
+                        aria-label="還原原始來源並重新生成帖文"
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                      >
+                        {restoringPostId === post.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RotateCcw className="h-3 w-3" />
+                        )}
+                        <span className="hidden sm:inline">還原重寫</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openEditModal(post)}

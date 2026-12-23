@@ -11,6 +11,7 @@ import {
   Clock,
   Edit3,
   Globe,
+  History,
   Info,
   Loader2,
   MapPin,
@@ -31,6 +32,7 @@ import {
   type PostComposeDraft,
 } from "../../shared/types";
 import { api } from "../api";
+import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as const;
@@ -478,6 +480,10 @@ export const EventsTab = memo(function EventsTab({
 
   // Dedicated Event Style Reference & Writing Rules Settings Modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [archivedEvents, setArchivedEvents] = useState<FeedItem[]>([]);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedSearch, setArchivedSearch] = useState("");
   const [styleDraft, setStyleDraft] = useState(initialStyleReference);
   const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
   const [newRuleText, setNewRuleText] = useState("");
@@ -954,6 +960,51 @@ export const EventsTab = memo(function EventsTab({
     }
   }
 
+  useEffect(() => {
+    if (!restoreOpen) return;
+    let cancelled = false;
+    setLoadingArchived(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getArchivedFeed({
+          scope: "events",
+          search: archivedSearch.trim() || undefined,
+          limit: 40,
+        });
+        if (!cancelled) setArchivedEvents(res.items);
+      } catch (err) {
+        if (!cancelled) {
+          notify("error", err instanceof Error ? err.message : "載入可還原活動失敗");
+        }
+      } finally {
+        if (!cancelled) setLoadingArchived(false);
+      }
+    }, archivedSearch.trim() ? 180 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [restoreOpen, archivedSearch, notify]);
+
+  async function handleRestoreEvent(id: string, regenerateAfter: boolean) {
+    try {
+      const res = await api.restoreFeedItem(id);
+      for (const rid of res.restoredIds) {
+        hiddenIdsRef.current.delete(rid);
+      }
+      setArchivedEvents((prev) => prev.filter((ev) => !res.restoredIds.includes(ev.id)));
+      void loadEvents();
+      if (regenerateAfter) {
+        setRestoreOpen(false);
+        await handleGenerate(res.item);
+      } else {
+        notify("success", "已還原該活動至行事曆清單");
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "還原活動失敗");
+    }
+  }
+
   function renderEventRow(item: FeedItem, inOngoingSection: boolean) {
     const isGenerating = generatingId === item.id;
     const isDeleting = Boolean(deletingIds[item.id]);
@@ -1185,6 +1236,19 @@ export const EventsTab = memo(function EventsTab({
 
           <button
             type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的活動（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的活動"
+            className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={openStyleModal}
             title="設定活動帖文風格與生成風格清單"
             aria-label="設定活動帖文風格與生成風格清單"
@@ -1222,6 +1286,19 @@ export const EventsTab = memo(function EventsTab({
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的活動（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的活動"
+            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
           </button>
 
           <button
@@ -1878,6 +1955,27 @@ export const EventsTab = memo(function EventsTab({
           </div>
         </div>
       )}
+
+      <RestoreArchivedModal
+        open={restoreOpen}
+        title="還原活動項目（已發佈／已刪除）"
+        emptyText="目前沒有可還原的已發佈或已刪除活動"
+        loading={loadingArchived}
+        search={archivedSearch}
+        onSearchChange={setArchivedSearch}
+        onClose={() => setRestoreOpen(false)}
+        items={archivedEvents.map((ev) => ({
+          id: ev.id,
+          title: ev.title,
+          subtitle: formatOrangeDateLabel(ev),
+          sourceLabel: ev.source_name ?? null,
+          status: ev.status === "published" ? "published" : "deleted",
+          timestamp: ev.deleted_at || ev.fetched_at,
+          url: ev.url,
+        }))}
+        onRestoreOnly={(id) => handleRestoreEvent(id, false)}
+        onRestoreAndRegenerate={(id) => handleRestoreEvent(id, true)}
+      />
     </div>
   );
 });

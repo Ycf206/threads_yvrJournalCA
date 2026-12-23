@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Edit3,
   Flame,
+  History,
   Loader2,
   Plus,
   RefreshCw,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import type { AmazonDeal, AmazonDealFeedKey } from "../../shared/types";
 import { api } from "../api";
+import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
 type AmazonSortKey =
@@ -185,6 +187,10 @@ export const AmazonTab = memo(function AmazonTab({
 
   // Dedicated Amazon Style Reference & Writing Rules Settings Modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [archivedDeals, setArchivedDeals] = useState<AmazonDeal[]>([]);
+  const [loadingArchived, setLoadingArchived] = useState(false);
+  const [archivedSearch, setArchivedSearch] = useState("");
   const [styleDraft, setStyleDraft] = useState(initialStyleReference);
   const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
   const [newRuleText, setNewRuleText] = useState("");
@@ -309,6 +315,50 @@ export const AmazonTab = memo(function AmazonTab({
       notify("error", err instanceof Error ? err.message : "手動同步 Amazon Deals 失敗");
     } finally {
       setSyncing(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!restoreOpen) return;
+    let cancelled = false;
+    setLoadingArchived(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.getArchivedAmazonDeals({
+          search: archivedSearch.trim() || undefined,
+          limit: 40,
+        });
+        if (!cancelled) setArchivedDeals(res.deals);
+      } catch (err) {
+        if (!cancelled) {
+          notify("error", err instanceof Error ? err.message : "載入可還原 Amazon 優惠失敗");
+        }
+      } finally {
+        if (!cancelled) setLoadingArchived(false);
+      }
+    }, archivedSearch.trim() ? 180 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [restoreOpen, archivedSearch, notify]);
+
+  async function handleRestoreDeal(id: string, regenerateAfter: boolean) {
+    try {
+      const res = await api.restoreAmazonDeal(id);
+      for (const rid of res.restoredIds) {
+        hiddenIdsRef.current.delete(rid);
+      }
+      setArchivedDeals((prev) => prev.filter((d) => !res.restoredIds.includes(d.id)));
+      void loadDeals({ silent: true });
+      if (regenerateAfter) {
+        setRestoreOpen(false);
+        onOpenAmazonEditor(res.deal);
+      } else {
+        notify("success", "已還原該 Amazon 優惠至清單");
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "還原 Amazon 優惠失敗");
     }
   }
 
@@ -659,6 +709,19 @@ export const AmazonTab = memo(function AmazonTab({
 
           <button
             type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的 Amazon 優惠（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的 Amazon 優惠"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={openStyleModal}
             title="設定 Amazon 帖文風格與生成風格清單"
             aria-label="設定 Amazon 帖文風格與生成風格清單"
@@ -725,6 +788,19 @@ export const AmazonTab = memo(function AmazonTab({
             className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的 Amazon 優惠（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的 Amazon 優惠"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
           </button>
 
           <button
@@ -994,6 +1070,29 @@ export const AmazonTab = memo(function AmazonTab({
           </div>
         </div>
       )}
+
+      <RestoreArchivedModal
+        open={restoreOpen}
+        title="還原今日 Amazon 優惠（已發佈／已刪除）"
+        emptyText="今日沒有已發佈或已刪除的 Amazon 優惠"
+        loading={loadingArchived}
+        search={archivedSearch}
+        onSearchChange={setArchivedSearch}
+        onClose={() => setRestoreOpen(false)}
+        items={archivedDeals.map((d) => ({
+          id: d.id,
+          title: d.title,
+          subtitle: [d.current_price, d.original_price ? `原價 ${d.original_price}` : null, d.asin]
+            .filter(Boolean)
+            .join(" · "),
+          sourceLabel: FEED_META[d.feed_key]?.label ?? "Amazon",
+          status: d.status === "published" ? "published" : "deleted",
+          timestamp: d.deleted_at || d.pub_date,
+          url: d.amazon_url || d.camel_url,
+        }))}
+        onRestoreOnly={(id) => handleRestoreDeal(id, false)}
+        onRestoreAndRegenerate={(id) => handleRestoreDeal(id, true)}
+      />
     </div>
   );
 });

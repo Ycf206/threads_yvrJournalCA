@@ -187,6 +187,19 @@ export const api = {
       method: "DELETE",
       keepalive: true,
     }),
+  getArchivedFeed: (params: { scope: "feed" | "events"; search?: string; limit?: number }) => {
+    const qs = new URLSearchParams({ scope: params.scope });
+    if (params.search) qs.set("search", params.search);
+    if (params.limit) qs.set("limit", String(params.limit));
+    return request<{ items: FeedItem[]; total: number; scope: "feed" | "events" }>(
+      `/api/feed/archived?${qs.toString()}`
+    );
+  },
+  restoreFeedItem: (id: string) =>
+    request<{ ok: boolean; item: FeedItem; restoredIds: string[] }>(
+      `/api/feed/${encodeURIComponent(id)}/restore`,
+      { method: "POST" }
+    ),
   generatePostFromFeed: (
     id: string,
     payload: {
@@ -262,6 +275,7 @@ export const api = {
       topic_tag: string | null;
       source_url: string | null;
       include_source_url: boolean;
+      link_in_first_reply: boolean;
       emoji_level: EmojiLevel;
       media_type: "TEXT" | "IMAGE";
       image_url: string | null;
@@ -392,7 +406,9 @@ export const api = {
     topic_tag: string;
     source_url: string | null;
     include_source_url: boolean;
+    link_in_first_reply?: boolean;
     source_url_prefix?: string | null;
+    thread_replies?: string[];
   }) =>
     request<{
       ok: boolean;
@@ -401,6 +417,10 @@ export const api = {
       publishedFlyerIds?: string[];
       publishedAmazonDealIds?: string[];
       publishedApprovalIds?: string[];
+      publishedRepliesCount?: number;
+      replyIds?: string[];
+      replyErrors?: string[];
+      linkReplyPublished?: boolean;
     }>("/api/posts/publish", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -416,6 +436,17 @@ export const api = {
     request<{ ok: boolean; post: Post }>(`/api/posts/${encodeURIComponent(id)}`, {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+  restorePostSource: (id: string) =>
+    request<{
+      ok: boolean;
+      kind: "feed" | "event" | "amazon" | "flyer";
+      item?: FeedItem;
+      deal?: AmazonDeal;
+      flyer?: FlippFlyer;
+      restoredIds?: string[];
+    }>(`/api/posts/${encodeURIComponent(id)}/restore-source`, {
+      method: "POST",
     }),
 
   // Flipp Vancouver Flyers (Flyer Tab)
@@ -459,6 +490,20 @@ export const api = {
       method: "DELETE",
       keepalive: true,
     }),
+  getArchivedFlyers: (params?: { search?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{ flyers: FlippFlyer[]; total: number; todayDate: string }>(
+      `/api/flyers/archived${suffix}`
+    );
+  },
+  restoreFlyer: (id: string) =>
+    request<{ ok: boolean; flyer: FlippFlyer }>(
+      `/api/flyers/${encodeURIComponent(id)}/restore`,
+      { method: "POST" }
+    ),
   generatePostFromFlyer: (
     id: string,
     payload: {
@@ -507,6 +552,20 @@ export const api = {
       method: "DELETE",
       keepalive: true,
     }),
+  getArchivedAmazonDeals: (params?: { search?: string; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{ deals: AmazonDeal[]; total: number; todayDate: string }>(
+      `/api/amazon/deals/archived${suffix}`
+    );
+  },
+  restoreAmazonDeal: (id: string) =>
+    request<{ ok: boolean; deal: AmazonDeal; restoredIds: string[] }>(
+      `/api/amazon/deals/${encodeURIComponent(id)}/restore`,
+      { method: "POST" }
+    ),
   generateAmazonPost: (payload: {
     styleReference: string;
     productTitle?: string;
