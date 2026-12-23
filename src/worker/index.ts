@@ -5,6 +5,7 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
+  type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
   type AnalyticsSummary,
@@ -55,7 +56,17 @@ import {
   listTodayAmazonDeals,
   syncAmazonDeals,
 } from "./services/amazonDeals";
-import { testAmazonCreatorsConnection } from "./services/amazonCreators";
+import {
+  buildCreatorsPriceSummary,
+  computeAmazonCreatorsRuntimeState,
+  getAmazonCreatorsRuntimeState,
+  isCreatorsItemOutOfStock,
+  lookupAmazonCreatorsItem,
+  recordAmazonCreatorsSuccess,
+  resetAmazonCreatorsCooldown,
+  searchAmazonCreatorsItems,
+  testAmazonCreatorsConnection,
+} from "./services/amazonCreators";
 import {
   pruneExpiredApprovals,
   runAutoApprovalGeneration,
@@ -389,6 +400,13 @@ async function buildSystemStatusFromData(
     publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
     amazonWritingRules: settings.amazon_writing_rules,
+    amazonCreators: computeAmazonCreatorsRuntimeState(env, {
+      enabled: settings.amazon_creators_enabled,
+      cooldownUntil: settings.amazon_creators_cooldown_until,
+      cooldownReason: settings.amazon_creators_cooldown_reason,
+      lastError: settings.amazon_creators_last_error,
+      lastSuccessAt: settings.amazon_creators_last_success_at,
+    }),
     eventStyleReference: settings.event_style_reference,
     eventWritingRules: settings.event_writing_rules,
     flyerStyleReference: settings.flyer_style_reference,
@@ -734,6 +752,7 @@ app.put("/api/settings", async (c) => {
     geminiWritingRules: string[];
     amazonStyleReference: string;
     amazonWritingRules: string[];
+    amazonCreatorsEnabled: boolean;
     eventStyleReference: string;
     eventWritingRules: string[];
     flyerStyleReference: string;
@@ -802,6 +821,14 @@ app.put("/api/settings", async (c) => {
       .filter(Boolean)
       .slice(0, 30);
     updates.push(["amazon_writing_rules", JSON.stringify(cleaned)]);
+  }
+  if (typeof body.amazonCreatorsEnabled === "boolean") {
+    updates.push(["amazon_creators_enabled", String(body.amazonCreatorsEnabled)]);
+    if (body.amazonCreatorsEnabled) {
+      updates.push(["amazon_creators_cooldown_until", ""]);
+      updates.push(["amazon_creators_cooldown_reason", ""]);
+      updates.push(["amazon_creators_last_error", ""]);
+    }
   }
   if (typeof body.eventStyleReference === "string") {
     updates.push(["event_style_reference", body.eventStyleReference.slice(0, 4000)]);
@@ -938,6 +965,10 @@ app.post("/api/connections/test/:service", async (c) => {
           : "auto",
       itemCount: typeof body.itemCount === "number" ? body.itemCount : 3,
     });
+
+    if (result.ok) {
+      await recordAmazonCreatorsSuccess(c.env.DB);
+    }
 
     await writeLog(
       c.env.DB,
@@ -3229,7 +3260,7 @@ app.get("/api/amazon/deals", async (c) => {
 
   if (anyFeedDue) {
     try {
-      const synced = await syncAmazonDeals(c.env.DB, { now, manual: false });
+      const synced = await syncAmazonDeals(c.env.DB, { env: c.env, now, manual: false });
       lastSyncedAt = synced.syncedAt;
     } catch (err) {
       await writeLog(
@@ -3241,22 +3272,132 @@ app.get("/api/amazon/deals", async (c) => {
     }
   }
 
-  const listed = await listTodayAmazonDeals(c.env.DB, { now, search });
+  const [listed, creatorsState] = await Promise.all([
+    listTodayAmazonDeals(c.env.DB, { now, search }),
+    getAmazonCreatorsRuntimeState(c.env.DB, c.env, nowMs),
+  ]);
   return c.json({
     ...listed,
     lastSyncedAt,
+    creatorsState,
   });
 });
 
 app.post("/api/amazon/deals/sync", async (c) => {
   try {
-    const result = await syncAmazonDeals(c.env.DB, { manual: true });
-    return c.json({ ok: true, ...result });
+    const result = await syncAmazonDeals(c.env.DB, { env: c.env, manual: true });
+    const creatorsState = await getAmazonCreatorsRuntimeState(c.env.DB, c.env);
+    return c.json({ ok: true, ...result, creatorsState });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     await writeLog(c.env.DB, "error", "amazon", `手動同步 Amazon Deals RSS 失敗：${msg}`);
     return c.json({ ok: false, error: msg }, 400);
   }
+});
+
+app.post("/api/amazon/creators/lookup", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    query?: string;
+    dealId?: string;
+    fallbackPriceSummary?: string;
+  };
+  const query = typeof body.query === "string" ? body.query.trim() : "";
+  if (!query) {
+    return c.json({ ok: false, error: "請輸入 ASIN 或 Amazon.ca 商品網址" }, 400);
+  }
+
+  const result = await lookupAmazonCreatorsItem(c.env, c.env.DB, query, {
+    fallbackPriceSummary:
+      typeof body.fallbackPriceSummary === "string" ? body.fallbackPriceSummary : undefined,
+  });
+
+  // Best-effort persist fresh price/stock/features/affiliate URL back to today's amazon_deals row
+  if (result.ok && result.item) {
+    try {
+      const item = result.item;
+      const nowIso = new Date().toISOString();
+      const todayDate = getVancouverDateString();
+      const liveSummary = buildCreatorsPriceSummary(item);
+      const outOfStock = isCreatorsItemOutOfStock(item) ? 1 : 0;
+      const featuresJson = item.features.length > 0 ? JSON.stringify(item.features) : null;
+      const discountPct =
+        typeof item.savingsPercent === "number" && item.savingsPercent > 0
+          ? item.savingsPercent
+          : null;
+
+      await c.env.DB.prepare(
+        `UPDATE amazon_deals
+         SET image_url = COALESCE(?, image_url),
+             brand = COALESCE(?, brand),
+             availability = ?,
+             is_out_of_stock = ?,
+             merchant_name = COALESCE(?, merchant_name),
+             features_json = COALESCE(?, features_json),
+             affiliate_url = COALESCE(?, affiliate_url),
+             current_price = COALESCE(?, current_price),
+             original_price = COALESCE(?, original_price),
+             discount_pct = COALESCE(?, discount_pct),
+             deal_badge = COALESCE(?, deal_badge),
+             price_summary = CASE WHEN ? != '' THEN ? ELSE price_summary END,
+             api_enriched_at = ?
+         WHERE fetched_date = ? AND (UPPER(asin) = UPPER(?) OR id = ?)`
+      )
+        .bind(
+          item.imageUrl,
+          item.brand,
+          item.availability,
+          outOfStock,
+          item.merchantName,
+          featuresJson,
+          item.detailPageUrl,
+          item.priceDisplay,
+          item.savingBasisDisplay,
+          discountPct,
+          item.dealBadge,
+          liveSummary,
+          liveSummary,
+          nowIso,
+          todayDate,
+          item.asin,
+          typeof body.dealId === "string" ? body.dealId : ""
+        )
+        .run();
+    } catch {
+      // Non-critical D1 cache update; never fail lookup response
+    }
+  }
+
+  return c.json(result, 200);
+});
+
+app.post("/api/amazon/creators/search", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    keywords?: string;
+    searchIndex?: string;
+    minSavingPercent?: number;
+    sortBy?: AmazonCreatorsSortBy;
+    itemCount?: number;
+    itemPage?: number;
+  };
+
+  const result = await searchAmazonCreatorsItems(c.env, c.env.DB, {
+    keywords: typeof body.keywords === "string" ? body.keywords : "",
+    searchIndex: typeof body.searchIndex === "string" ? body.searchIndex : "All",
+    minSavingPercent:
+      typeof body.minSavingPercent === "number" ? body.minSavingPercent : undefined,
+    sortBy: typeof body.sortBy === "string" ? (body.sortBy as AmazonCreatorsSortBy) : "",
+    itemCount: typeof body.itemCount === "number" ? body.itemCount : 10,
+    itemPage: typeof body.itemPage === "number" ? body.itemPage : 1,
+  });
+
+  return c.json(result, 200);
+});
+
+app.post("/api/amazon/creators/reset-cooldown", async (c) => {
+  await resetAmazonCreatorsCooldown(c.env.DB);
+  const creatorsState = await getAmazonCreatorsRuntimeState(c.env.DB, c.env);
+  await writeLog(c.env.DB, "info", "amazon", "已手動解除 Amazon Creators API 冷卻狀態並恢復嘗試");
+  return c.json({ ok: true, creatorsState });
 });
 
 app.delete("/api/amazon/deals/:id", async (c) => {
@@ -4762,7 +4903,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
 
   // 1.6 Ensure Amazon Deals RSS daily rollover purge & refresh
   try {
-    await syncAmazonDeals(env.DB, { manual: false });
+    await syncAmazonDeals(env.DB, { env, manual: false });
   } catch (err) {
     await writeLog(
       env.DB,
@@ -4918,7 +5059,7 @@ export default {
               )
             )
           ),
-        syncAmazonDeals(env.DB, { manual: false }).catch((err) =>
+        syncAmazonDeals(env.DB, { env, manual: false }).catch((err) =>
           writeLog(
             env.DB,
             "warn",

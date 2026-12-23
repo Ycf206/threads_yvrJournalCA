@@ -1,18 +1,28 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  CheckCircle2,
   Eraser,
   ExternalLink,
   Flame,
   Link2,
   Loader2,
+  RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShoppingBag,
   Sparkles,
   TrendingDown,
   X,
 } from "lucide-react";
-import { DEFAULT_TOPIC_TAG, type AmazonDeal, type Channel } from "../../shared/types";
+import {
+  DEFAULT_TOPIC_TAG,
+  type AmazonCreatorsItemSummary,
+  type AmazonCreatorsRuntimeState,
+  type AmazonDeal,
+  type Channel,
+} from "../../shared/types";
 import { api } from "../api";
 import { buildPreviewContent, extractFirstHttpUrl } from "../utils";
 import { CharCapacityBar } from "./composer/CharCapacityBar";
@@ -32,6 +42,7 @@ interface AmazonEditorModalProps {
   initialStyleReference: string;
   username: string | null;
   r2UploadsConfigured: boolean;
+  amazonCreatorsState: AmazonCreatorsRuntimeState;
   onClose: () => void;
   onPublished: (info: { publishedAmazonDealIds: string[] }) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -51,27 +62,92 @@ function findShoppingChannel(channels: Channel[]): Channel | null {
   );
 }
 
+function parsePriceNumber(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  if (!cleaned) return null;
+  const num = Number.parseFloat(cleaned);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function buildInitialProductInfo(deal: AmazonDeal | null): string {
+  if (!deal) return "";
+  const lines: string[] = [];
+  if (deal.price_summary?.trim()) {
+    lines.push(deal.price_summary.trim());
+  }
+  const metaBits: string[] = [];
+  if (deal.brand) metaBits.push(`品牌：${deal.brand}`);
+  if (deal.availability) metaBits.push(`庫存：${deal.availability}`);
+  if (deal.merchant_name) metaBits.push(`賣家：${deal.merchant_name}`);
+  if (metaBits.length > 0) {
+    lines.push(metaBits.join("｜"));
+  }
+  if (deal.features_json) {
+    try {
+      const parsed = JSON.parse(deal.features_json);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        lines.push("商品重點：");
+        for (const feat of parsed.slice(0, 5)) {
+          const text = String(feat).trim();
+          if (text) lines.push(`- ${text}`);
+        }
+      }
+    } catch {
+      // ignore malformed features_json
+    }
+  }
+  return lines.join("\n").trim();
+}
+
+interface LiveVerifyState {
+  status: "idle" | "loading" | "verified" | "degraded" | "error";
+  item: AmazonCreatorsItemSummary | null;
+  productInfoText: string | null;
+  isOutOfStock: boolean;
+  priceIncreased: boolean;
+  message: string | null;
+}
+
 export function AmazonEditorModal({
   deal,
   channels,
   initialStyleReference,
   username,
   r2UploadsConfigured,
+  amazonCreatorsState,
   onClose,
   onPublished,
   notify,
 }: AmazonEditorModalProps) {
   const styleReference = initialStyleReference;
 
-  const [paidLink, setPaidLink] = useState("");
+  const [creatorsState, setCreatorsState] =
+    useState<AmazonCreatorsRuntimeState>(amazonCreatorsState);
+  const [paidLink, setPaidLink] = useState(() => deal?.affiliate_url ?? "");
   const [linkInFirstReply, setLinkInFirstReply] = useState(false);
   const [productTitle, setProductTitle] = useState(() => deal?.title ?? "");
-  const [productInfo, setProductInfo] = useState(() => deal?.price_summary ?? "");
+  const [productInfo, setProductInfo] = useState(() => buildInitialProductInfo(deal));
   const [usePromoCode, setUsePromoCode] = useState(false);
   const [promoCode, setPromoCode] = useState("");
   const [promoDiscount, setPromoDiscount] = useState("");
   const [useCoupon, setUseCoupon] = useState(false);
   const [couponSavings, setCouponSavings] = useState("");
+
+  // Scheme A1 & A5: live verification + manual URL/ASIN quick lookup
+  const [manualLookupInput, setManualLookupInput] = useState("");
+  const [manualLookupBusy, setManualLookupBusy] = useState(false);
+  const [liveVerify, setLiveVerify] = useState<LiveVerifyState>({
+    status: "idle",
+    item: null,
+    productInfoText: null,
+    isOutOfStock: deal?.is_out_of_stock === 1,
+    priceIncreased: false,
+    message: null,
+  });
+
+  const paidLinkDirtyRef = useRef(false);
+  const productInfoDirtyRef = useRef(false);
 
   const [content, setContent] = useState("");
   const [generating, setGenerating] = useState(false);
@@ -82,6 +158,134 @@ export function AmazonEditorModal({
   const selectedChannel = useMemo(() => findShoppingChannel(channels), [channels]);
   const history = useContentHistory("", 5);
   const media = useComposerMedia({ r2UploadsConfigured, notify });
+
+  const runLiveVerifyForAsin = useCallback(
+    async (asinOrUrl: string, options?: { silent?: boolean; forceApply?: boolean }) => {
+      setLiveVerify((prev) => ({ ...prev, status: "loading", message: null }));
+      try {
+        const res = await api.lookupAmazonCreators({
+          query: asinOrUrl,
+          dealId: deal?.id || undefined,
+          fallbackPriceSummary: deal?.price_summary || undefined,
+        });
+        setCreatorsState(res.creatorsState);
+
+        if (res.degraded || !res.ok || !res.item) {
+          setLiveVerify({
+            status: res.degraded ? "degraded" : "error",
+            item: null,
+            productInfoText: null,
+            isOutOfStock: deal?.is_out_of_stock === 1,
+            priceIncreased: false,
+            message: res.fallbackReason || res.error || "目前使用基礎資料編輯",
+          });
+          if (!options?.silent && res.error && !res.degraded) {
+            notify("info", res.error);
+          }
+          return;
+        }
+
+        const item = res.item;
+        const recordedPrice = parsePriceNumber(deal?.current_price);
+        const priceIncreased = Boolean(
+          recordedPrice &&
+            typeof item.priceAmount === "number" &&
+            item.priceAmount > recordedPrice * 1.05
+        );
+
+        // Scheme A4: auto-fill official affiliate URL if user hasn't manually edited Paid link
+        if (item.detailPageUrl && (options?.forceApply || !paidLinkDirtyRef.current)) {
+          setPaidLink((cur) => (options?.forceApply || !cur.trim() ? item.detailPageUrl! : cur));
+        }
+
+        // Scheme A3: auto-hydrate official price + brand + features if user hasn't edited productInfo
+        if (res.productInfoText && (options?.forceApply || !productInfoDirtyRef.current)) {
+          setProductInfo(res.productInfoText);
+        }
+
+        setLiveVerify({
+          status: "verified",
+          item,
+          productInfoText: res.productInfoText,
+          isOutOfStock: res.isOutOfStock,
+          priceIncreased,
+          message: null,
+        });
+      } catch (err) {
+        setLiveVerify({
+          status: "degraded",
+          item: null,
+          productInfoText: null,
+          isOutOfStock: deal?.is_out_of_stock === 1,
+          priceIncreased: false,
+          message: err instanceof Error ? err.message : "無法連線 Amazon API，已自動使用基礎資料",
+        });
+      }
+    },
+    [deal?.id, deal?.price_summary, deal?.current_price, deal?.is_out_of_stock, notify]
+  );
+
+  // Scheme A1: automatically verify live price & stock once when opening a deal with an ASIN
+  // (Skip redundant call if this synthetic deal was JUST returned from Official Search with id === "")
+  useEffect(() => {
+    if (!deal?.asin) return;
+    if (!deal.id && deal.api_enriched_at) return;
+    if (amazonCreatorsState.status !== "active") {
+      setLiveVerify({
+        status: "degraded",
+        item: null,
+        productInfoText: null,
+        isOutOfStock: deal.is_out_of_stock === 1,
+        priceIncreased: false,
+        message: "目前使用 CamelCamelCamel 基礎資料（不影響生成與發佈）",
+      });
+      return;
+    }
+    void runLiveVerifyForAsin(deal.asin, { silent: true });
+  }, [deal?.asin, deal?.id, deal?.api_enriched_at, deal?.is_out_of_stock, amazonCreatorsState.status, runLiveVerifyForAsin]);
+
+  async function handleManualLookup(e: React.FormEvent) {
+    e.preventDefault();
+    const q = manualLookupInput.trim();
+    if (!q) return;
+    setManualLookupBusy(true);
+    try {
+      const res = await api.lookupAmazonCreators({ query: q });
+      setCreatorsState(res.creatorsState);
+      if (!res.ok || !res.item) {
+        notify("error", res.fallbackReason || res.error || "查詢失敗");
+        return;
+      }
+      const item = res.item;
+      setProductTitle(item.title);
+      if (res.productInfoText) {
+        setProductInfo(res.productInfoText);
+        productInfoDirtyRef.current = false;
+      }
+      if (item.detailPageUrl) {
+        setPaidLink(item.detailPageUrl);
+        paidLinkDirtyRef.current = false;
+      }
+      setLiveVerify({
+        status: "verified",
+        item,
+        productInfoText: res.productInfoText,
+        isOutOfStock: res.isOutOfStock,
+        priceIncreased: false,
+        message: null,
+      });
+      notify(
+        res.isOutOfStock ? "info" : "success",
+        res.isOutOfStock
+          ? `已載入 ${item.asin}，但目前顯示缺貨／無價`
+          : `已載入 ${item.asin} 官方商品資訊與聯盟連結`
+      );
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "查詢失敗");
+    } finally {
+      setManualLookupBusy(false);
+    }
+  }
 
   const cleanPaidLink = paidLink.trim().replace(/^Paid\s+link\s*:\s*/i, "").trim();
   const effectiveLinkInFirstReply = Boolean(cleanPaidLink && linkInFirstReply);
@@ -131,10 +335,12 @@ export function AmazonEditorModal({
 
   function handleResetForm() {
     media.handleClearAllImages();
-    setPaidLink("");
+    paidLinkDirtyRef.current = false;
+    productInfoDirtyRef.current = false;
+    setPaidLink(liveVerify.item?.detailPageUrl ?? deal?.affiliate_url ?? "");
     setLinkInFirstReply(false);
     setProductTitle(deal?.title ?? "");
-    setProductInfo(deal?.price_summary ?? "");
+    setProductInfo(liveVerify.productInfoText ?? buildInitialProductInfo(deal));
     setUsePromoCode(false);
     setPromoCode("");
     setPromoDiscount("");
@@ -195,12 +401,13 @@ export function AmazonEditorModal({
     try {
       const finalMediaType = media.images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
+      const persistedDealId = deal?.id?.trim() ? deal.id : null;
 
       const res = await api.publishDirectPost({
         content,
         channel_id: selectedChannel?.id ?? null,
         feed_item_id: null,
-        amazon_deal_id: deal?.id ?? null,
+        amazon_deal_id: persistedDealId,
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
         image_urls: finalUrls,
@@ -231,7 +438,8 @@ export function AmazonEditorModal({
             : "已發佈 Amazon 帖文至 Threads！"
         );
       }
-      const publishedIds = res.publishedAmazonDealIds ?? (deal ? [deal.id] : []);
+      const publishedIds =
+        res.publishedAmazonDealIds ?? (persistedDealId ? [persistedDealId] : []);
       onPublished({ publishedAmazonDealIds: publishedIds });
       onClose();
     } catch (err) {
@@ -349,29 +557,60 @@ export function AmazonEditorModal({
                 mobilePane === "preview" ? "hidden lg:block" : ""
               }`}
             >
+              {/* Scheme A5: Manual Mode URL / ASIN Quick Lookup */}
+              {!deal && creatorsState.status === "active" && (
+                <form
+                  onSubmit={(e) => void handleManualLookup(e)}
+                  className="flex items-center gap-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/50 p-2"
+                >
+                  <div className="relative min-w-0 flex-1">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-indigo-400" />
+                    <input
+                      type="text"
+                      value={manualLookupInput}
+                      onChange={(e) => setManualLookupInput(e.target.value)}
+                      placeholder="貼上 Amazon.ca 網址或 ASIN 一鍵載入標題、價錢、賣點與聯盟連結..."
+                      className="w-full rounded-lg border border-indigo-200 bg-white pl-8 pr-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={manualLookupBusy || !manualLookupInput.trim()}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {manualLookupBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      "載入"
+                    )}
+                  </button>
+                </form>
+              )}
+
               {/* Quick Deal Reference Strip */}
               {deal && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    {deal.discount_pct && deal.discount_pct > 0 && (
-                      <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
-                        -{Math.round(deal.discount_pct)}%
-                      </span>
-                    )}
-                    {deal.deal_badge && (
+                    {(liveVerify.item?.savingsPercent ?? deal.discount_pct) &&
+                      (liveVerify.item?.savingsPercent ?? deal.discount_pct ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                          -{Math.round(liveVerify.item?.savingsPercent ?? deal.discount_pct ?? 0)}%
+                        </span>
+                      )}
+                    {(liveVerify.item?.dealBadge ?? deal.deal_badge) && (
                       <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">
                         <Flame className="h-3 w-3" />
-                        {deal.deal_badge}
+                        {liveVerify.item?.dealBadge ?? deal.deal_badge}
                       </span>
                     )}
-                    {deal.current_price && (
+                    {(liveVerify.item?.priceDisplay ?? deal.current_price) && (
                       <span className="font-mono font-bold text-emerald-700">
-                        {deal.current_price}
+                        {liveVerify.item?.priceDisplay ?? deal.current_price}
                       </span>
                     )}
-                    {deal.original_price && (
+                    {(liveVerify.item?.savingBasisDisplay ?? deal.original_price) && (
                       <span className="font-mono text-slate-400 line-through">
-                        {deal.original_price}
+                        {liveVerify.item?.savingBasisDisplay ?? deal.original_price}
                       </span>
                     )}
                     {deal.asin && (
@@ -379,13 +618,39 @@ export function AmazonEditorModal({
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
-                    {deal.amazon_url && (
+                    {deal.asin && creatorsState.status === "active" && (
+                      <button
+                        type="button"
+                        disabled={liveVerify.status === "loading"}
+                        onClick={() =>
+                          void runLiveVerifyForAsin(deal.asin!, {
+                            silent: false,
+                            forceApply: true,
+                          })
+                        }
+                        title="透過 Amazon API 重新核對即時價錢與庫存"
+                        aria-label="重新核對即時價錢與庫存"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-300 bg-white text-amber-800 hover:bg-amber-100/70 disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${
+                            liveVerify.status === "loading" ? "animate-spin" : ""
+                          }`}
+                        />
+                      </button>
+                    )}
+                    {(liveVerify.item?.detailPageUrl || deal.affiliate_url || deal.amazon_url) && (
                       <a
-                        href={deal.amazon_url}
+                        href={
+                          liveVerify.item?.detailPageUrl ||
+                          deal.affiliate_url ||
+                          deal.amazon_url ||
+                          "#"
+                        }
                         target="_blank"
                         rel="noreferrer"
-                        title="開啟 Amazon.ca 商品頁（產生聯盟連結）"
-                        aria-label="開啟 Amazon.ca 商品頁（產生聯盟連結）"
+                        title="開啟 Amazon.ca 商品頁"
+                        aria-label="開啟 Amazon.ca 商品頁"
                         className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800"
                       >
                         <ExternalLink className="h-3.5 w-3.5" />
@@ -404,6 +669,73 @@ export function AmazonEditorModal({
                   </div>
                 </div>
               )}
+
+              {/* Scheme A1: Live Price & Stock Verification Banner (Graceful Fallback when Degraded) */}
+              {liveVerify.status === "loading" && (
+                <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
+                  正在透過 Amazon Creators API 核對即時價錢、庫存與賣點...
+                </div>
+              )}
+
+              {liveVerify.status === "verified" && liveVerify.item && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                    liveVerify.isOutOfStock
+                      ? "border-rose-200 bg-rose-50 text-rose-800"
+                      : liveVerify.priceIncreased
+                        ? "border-amber-200 bg-amber-50 text-amber-900"
+                        : "border-emerald-200 bg-emerald-50/80 text-emerald-900"
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {liveVerify.isOutOfStock || liveVerify.priceIncreased ? (
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" />
+                    )}
+                    <span className="leading-snug">
+                      {liveVerify.isOutOfStock ? (
+                        <>
+                          Amazon 目前顯示<strong>缺貨或暫無售價</strong>（
+                          {liveVerify.item.availability ?? "無供應"}），建議確認後再發佈。
+                        </>
+                      ) : liveVerify.priceIncreased ? (
+                        <>
+                          即時價高於清單紀錄（清單 {deal?.current_price} → 即時{" "}
+                          <strong>{liveVerify.item.priceDisplay}</strong>），請確認折扣是否已結束。
+                        </>
+                      ) : (
+                        <>
+                          API 即時核價：{liveVerify.item.priceDisplay ?? "已驗證"}
+                          {liveVerify.item.availability ? ` · ${liveVerify.item.availability}` : ""}
+                          {liveVerify.item.merchantName ? ` · ${liveVerify.item.merchantName}` : ""}
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  {productInfoDirtyRef.current && liveVerify.productInfoText && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProductInfo(liveVerify.productInfoText!);
+                        productInfoDirtyRef.current = false;
+                        notify("info", "已套用官方即時價錢與賣點");
+                      }}
+                      className="shrink-0 rounded-md border border-current/25 bg-white/80 px-2 py-0.5 text-[10px] font-semibold hover:bg-white"
+                    >
+                      套用即時資料
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {(liveVerify.status === "degraded" || liveVerify.status === "error") &&
+                liveVerify.message && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500">
+                    {liveVerify.message}
+                  </div>
+                )}
 
               {/* Paid Link */}
               <div>
@@ -457,14 +789,20 @@ export function AmazonEditorModal({
                   <input
                     type="url"
                     value={paidLink}
-                    onChange={(e) => setPaidLink(e.target.value)}
+                    onChange={(e) => {
+                      paidLinkDirtyRef.current = true;
+                      setPaidLink(e.target.value);
+                    }}
                     placeholder="https://amzn.to/... 或 https://www.amazon.ca/..."
                     className="w-full rounded-xl border border-slate-300 bg-white pl-3.5 pr-9 py-2.5 sm:py-2 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
                   />
                   {paidLink && (
                     <button
                       type="button"
-                      onClick={() => setPaidLink("")}
+                      onClick={() => {
+                        paidLinkDirtyRef.current = true;
+                        setPaidLink("");
+                      }}
                       title="清除付款連結"
                       aria-label="清除付款連結"
                       className="absolute right-1.5 inline-flex h-7 w-7 sm:h-5 sm:w-5 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -507,7 +845,10 @@ export function AmazonEditorModal({
                   {productInfo && (
                     <button
                       type="button"
-                      onClick={() => setProductInfo("")}
+                      onClick={() => {
+                        productInfoDirtyRef.current = true;
+                        setProductInfo("");
+                      }}
                       title="清除產品內容"
                       aria-label="清除產品內容"
                       className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
@@ -519,7 +860,10 @@ export function AmazonEditorModal({
                 <textarea
                   rows={4}
                   value={productInfo}
-                  onChange={(e) => setProductInfo(e.target.value)}
+                  onChange={(e) => {
+                    productInfoDirtyRef.current = true;
+                    setProductInfo(e.target.value);
+                  }}
                   placeholder="貼上現價／原價折扣、特色重點或規格..."
                   className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
                 />

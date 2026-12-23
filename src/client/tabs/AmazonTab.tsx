@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   ArrowUpDown,
   CalendarClock,
   Check,
@@ -21,8 +22,13 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type { AmazonDeal, AmazonDealFeedKey } from "../../shared/types";
+import type {
+  AmazonCreatorsRuntimeState,
+  AmazonDeal,
+  AmazonDealFeedKey,
+} from "../../shared/types";
 import { api } from "../api";
+import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
@@ -146,6 +152,7 @@ function getVisiblePageNumbers(current: number, total: number): Array<number | "
 interface AmazonTabProps {
   initialStyleReference: string;
   initialWritingRules: string[];
+  initialCreatorsState: AmazonCreatorsRuntimeState;
   refreshSignal: number;
   removedDealNotice?: { seq: number; ids: string[] };
   onOpenAmazonEditor: (deal: AmazonDeal | null) => void;
@@ -156,6 +163,7 @@ interface AmazonTabProps {
 export const AmazonTab = memo(function AmazonTab({
   initialStyleReference,
   initialWritingRules,
+  initialCreatorsState,
   refreshSignal,
   removedDealNotice,
   onOpenAmazonEditor,
@@ -167,6 +175,11 @@ export const AmazonTab = memo(function AmazonTab({
     recent: [],
     daily: [],
   });
+  const [creatorsState, setCreatorsState] =
+    useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
+  const [viewMode, setViewMode] = useState<"deals" | "search">("deals");
+  const [hideOutOfStock, setHideOutOfStock] = useState(false);
+  const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
   const [todayDate, setTodayDate] = useState("");
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -213,6 +226,10 @@ export const AmazonTab = memo(function AmazonTab({
     setRulesDraft(initialWritingRules);
   }, [initialWritingRules]);
 
+  useEffect(() => {
+    setCreatorsState(initialCreatorsState);
+  }, [initialCreatorsState]);
+
   const loadDeals = useCallback(
     async (options?: { silent?: boolean }) => {
       const seq = ++fetchSeqRef.current;
@@ -233,6 +250,9 @@ export const AmazonTab = memo(function AmazonTab({
         });
         setTodayDate(res.todayDate);
         setLastSyncedAt(res.lastSyncedAt);
+        if (res.creatorsState) {
+          setCreatorsState(res.creatorsState);
+        }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
         if (!options?.silent) {
@@ -259,19 +279,29 @@ export const AmazonTab = memo(function AmazonTab({
     return () => window.clearTimeout(timer);
   }, [loadDeals, refreshSignal, search]);
 
-  // Reset pagination to page 1 when search, sort, or pageSize changes
+  // Reset pagination to page 1 when search, sort, stock filter, or pageSize changes
   useEffect(() => {
     setPages({ popular: 1, recent: 1, daily: 1 });
-  }, [search, sortBy, pageSize]);
+  }, [search, sortBy, pageSize, hideOutOfStock]);
 
-  const sortedDealsByFeed = useMemo(
-    () => ({
-      popular: sortAmazonDeals(dealsByFeed.popular, sortBy),
-      recent: sortAmazonDeals(dealsByFeed.recent, sortBy),
-      daily: sortAmazonDeals(dealsByFeed.daily, sortBy),
-    }),
-    [dealsByFeed, sortBy]
-  );
+  const outOfStockCount = useMemo(() => {
+    const countList = (list: AmazonDeal[]) => list.filter((d) => d.is_out_of_stock === 1).length;
+    return (
+      countList(dealsByFeed.popular) +
+      countList(dealsByFeed.recent) +
+      countList(dealsByFeed.daily)
+    );
+  }, [dealsByFeed]);
+
+  const sortedDealsByFeed = useMemo(() => {
+    const applyFilter = (list: AmazonDeal[]) =>
+      hideOutOfStock ? list.filter((d) => d.is_out_of_stock !== 1) : list;
+    return {
+      popular: sortAmazonDeals(applyFilter(dealsByFeed.popular), sortBy),
+      recent: sortAmazonDeals(applyFilter(dealsByFeed.recent), sortBy),
+      daily: sortAmazonDeals(applyFilter(dealsByFeed.daily), sortBy),
+    };
+  }, [dealsByFeed, sortBy, hideOutOfStock]);
 
   // Auto-refresh every 10 minutes while visible
   useEffect(() => {
@@ -304,11 +334,18 @@ export const AmazonTab = memo(function AmazonTab({
     setSyncing(true);
     try {
       const res = await api.syncAmazonDeals();
+      if (res.creatorsState) {
+        setCreatorsState(res.creatorsState);
+      }
       const totalInserted =
         res.feeds.popular.inserted + res.feeds.recent.inserted + res.feeds.daily.inserted;
+      const apiNote =
+        typeof res.enrichedCount === "number" && res.enrichedCount > 0
+          ? ` · API 補齊 ${res.enrichedCount} 筆`
+          : "";
       notify(
         "success",
-        `已同步 Amazon Deals（新增 ${totalInserted} 項 · 熱門 ${res.feeds.popular.fetched}、即時 ${res.feeds.recent.fetched}、每日 ${res.feeds.daily.fetched}）`
+        `已同步 Amazon Deals（新增 ${totalInserted} 項 · 熱門 ${res.feeds.popular.fetched}、即時 ${res.feeds.recent.fetched}、每日 ${res.feeds.daily.fetched}${apiNote}）`
       );
       await loadDeals();
     } catch (err) {
@@ -501,88 +538,128 @@ export const AmazonTab = memo(function AmazonTab({
         <div className="min-w-0 divide-y divide-slate-100">
           {pageItems.map((deal) => {
             const isDeleting = Boolean(deletingIds[deal.id]);
-            const targetLink = deal.amazon_url || deal.camel_url;
+            const targetLink = deal.affiliate_url || deal.amazon_url || deal.camel_url;
             const timeText = formatDealTime(deal.pub_date, todayDate, deal.pub_date_vancouver);
+            const showThumb = Boolean(deal.image_url) && !brokenThumbs[deal.id];
+            const isOutOfStock = deal.is_out_of_stock === 1;
 
             return (
-              <article key={deal.id} className="min-w-0 px-3 py-2.5 hover:bg-slate-50/70 space-y-1.5">
-                {/* Price, Discount & Time Row */}
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  {deal.discount_pct !== null && deal.discount_pct >= 1 && (
-                    <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
-                      -{Math.round(deal.discount_pct)}%
-                    </span>
-                  )}
-                  {deal.deal_badge && (
-                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800">
-                      {deal.deal_badge}
-                    </span>
-                  )}
-                  {deal.current_price && (
-                    <span className="font-mono text-xs font-bold text-emerald-700">
-                      {deal.current_price}
-                    </span>
-                  )}
-                  {deal.original_price && (
-                    <span className="font-mono text-[11px] text-slate-400 line-through">
-                      {deal.original_price}
-                    </span>
-                  )}
-                  <span
-                    className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10px] text-slate-400"
-                    title={`發佈時間：${formatVancouverTime(deal.pub_date)}`}
-                  >
-                    {timeText}
-                  </span>
-                </div>
-
-                {/* Title (Full multi-line wrap) & Action Icon Buttons */}
-                <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                  <h3 className="min-w-0 w-full sm:flex-1 text-[13px] font-medium leading-snug text-slate-900">
+              <article
+                key={deal.id}
+                className={`min-w-0 px-3 py-2.5 hover:bg-slate-50/70 ${
+                  isOutOfStock ? "opacity-75" : ""
+                }`}
+              >
+                <div className="flex min-w-0 items-start gap-2.5">
+                  {showThumb && (
                     <a
                       href={targetLink}
                       target="_blank"
                       rel="noreferrer"
-                      className="block w-full whitespace-normal break-words [overflow-wrap:anywhere] hover:text-indigo-700 hover:underline"
+                      className="shrink-0 pt-0.5"
                     >
-                      {deal.title}
+                      <img
+                        src={deal.image_url!}
+                        alt={deal.title}
+                        loading="lazy"
+                        onError={() =>
+                          setBrokenThumbs((prev) => ({ ...prev, [deal.id]: true }))
+                        }
+                        className="h-14 w-14 rounded-xl border border-slate-100 bg-white object-contain p-0.5"
+                      />
                     </a>
-                  </h3>
+                  )}
 
-                  <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-1 sm:pt-0.5">
-                    <a
-                      href={deal.camel_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="查看 CamelCamelCamel 歷史價格走勢"
-                      aria-label="查看 CamelCamelCamel 價格走勢"
-                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700"
-                    >
-                      <TrendingDown className="h-3.5 w-3.5" />
-                    </a>
-                    <button
-                      type="button"
-                      onClick={() => onOpenAmazonEditor(deal)}
-                      title="以此商品生成 Amazon 帖文"
-                      aria-label="以此商品生成 Amazon 帖文"
-                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isDeleting}
-                      onClick={() => void handleDeleteDeal(deal)}
-                      title="刪除此優惠"
-                      aria-label="刪除此優惠"
-                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                    >
-                      {isDeleting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    {/* Price, Discount, Stock & Time Row */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {deal.discount_pct !== null && deal.discount_pct >= 1 && (
+                        <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
+                          -{Math.round(deal.discount_pct)}%
+                        </span>
                       )}
-                    </button>
+                      {deal.deal_badge && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800">
+                          {deal.deal_badge}
+                        </span>
+                      )}
+                      {isOutOfStock && (
+                        <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700">
+                          缺貨
+                        </span>
+                      )}
+                      {deal.current_price && (
+                        <span className="font-mono text-xs font-bold text-emerald-700">
+                          {deal.current_price}
+                        </span>
+                      )}
+                      {deal.original_price && (
+                        <span className="font-mono text-[11px] text-slate-400 line-through">
+                          {deal.original_price}
+                        </span>
+                      )}
+                      {deal.brand && (
+                        <span className="truncate max-w-[110px] text-[10px] text-slate-400">
+                          {deal.brand}
+                        </span>
+                      )}
+                      <span
+                        className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10px] text-slate-400"
+                        title={`發佈時間：${formatVancouverTime(deal.pub_date)}`}
+                      >
+                        {timeText}
+                      </span>
+                    </div>
+
+                    {/* Title (Full multi-line wrap) & Action Icon Buttons */}
+                    <div className="flex min-w-0 flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                      <h3 className="min-w-0 w-full sm:flex-1 text-[13px] font-medium leading-snug text-slate-900">
+                        <a
+                          href={targetLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="block w-full whitespace-normal break-words [overflow-wrap:anywhere] hover:text-indigo-700 hover:underline"
+                        >
+                          {deal.title}
+                        </a>
+                      </h3>
+
+                      <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-1 sm:pt-0.5">
+                        <a
+                          href={deal.camel_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="查看 CamelCamelCamel 歷史價格走勢"
+                          aria-label="查看 CamelCamelCamel 價格走勢"
+                          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-700"
+                        >
+                          <TrendingDown className="h-3.5 w-3.5" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => onOpenAmazonEditor(deal)}
+                          title="以此商品生成 Amazon 帖文"
+                          aria-label="以此商品生成 Amazon 帖文"
+                          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleDeleteDeal(deal)}
+                          title="刪除此優惠"
+                          aria-label="刪除此優惠"
+                          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </article>
@@ -667,7 +744,7 @@ export const AmazonTab = memo(function AmazonTab({
           <span
             className={`rounded-full px-2 py-0.5 font-mono text-[11px] font-semibold ${meta.badgeClass}`}
           >
-            {dealsByFeed[feedKey].length}
+            {sortedDealsByFeed[feedKey].length}
           </span>
         </div>
 
@@ -677,212 +754,250 @@ export const AmazonTab = memo(function AmazonTab({
   }
 
   return (
-    <div className="space-y-4">
-      {/* Toolbar: Search, RSS Filter, Sync, Amazon Style Settings & Add (+) */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
-        <div className="flex items-center gap-1.5 sm:gap-2 lg:flex-1">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜尋 Amazon 商品名稱、價格或 ASIN..."
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
-            />
-          </div>
-
+    <div className="space-y-3.5">
+      {/* Top Mode Bar: Deals List vs Official Amazon.ca Search + Quick Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
           <button
             type="button"
-            disabled={syncing}
-            onClick={() => void handleManualSync()}
-            title={
-              lastSyncedAt
-                ? `立即同步全部 3 個 RSS（即時 10 分鐘／熱門 1 小時／每日 6 小時 · 上次：${formatVancouverTime(lastSyncedAt)}）`
-                : "立即同步全部 3 個 CamelCamelCamel RSS"
-            }
-            aria-label="立即同步 Amazon Deals"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            onClick={() => setViewMode("deals")}
+            className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              viewMode === "deals"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            }`}
           >
-            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
+            優惠清單
           </button>
-
           <button
             type="button"
-            onClick={() => {
-              setArchivedSearch("");
-              setRestoreOpen(true);
-            }}
-            title="還原已發佈或已刪除的 Amazon 優惠（重新生成帖文）"
-            aria-label="還原已發佈或已刪除的 Amazon 優惠"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+            onClick={() => setViewMode("search")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              viewMode === "search"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            }`}
           >
-            <History className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={openStyleModal}
-            title="設定 Amazon 帖文風格與生成風格清單"
-            aria-label="設定 Amazon 帖文風格與生成風格清單"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-          >
-            <SlidersHorizontal className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenAmazonEditor(null)}
-            title="新增 Amazon 帖文"
-            aria-label="新增 Amazon 帖文"
-            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* Unified Page Size Selector (placed where RSS filter dropdown used to sit) */}
-          <select
-            aria-label="每頁顯示數量"
-            value={pageSize}
-            onChange={(e) => setPageSize(Number(e.target.value))}
-            className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-          >
-            {PAGE_SIZE_OPTIONS.map((sz) => (
-              <option key={sz} value={sz}>
-                {sz} 項 / 頁
-              </option>
-            ))}
-          </select>
-
-          {/* Sort Selector */}
-          <div className="flex min-w-0 flex-1 lg:flex-none items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
-            <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-            <select
-              aria-label="Amazon 優惠排序方式"
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as AmazonSortKey)}
-              className="min-w-0 flex-1 lg:flex-none bg-transparent text-xs text-slate-700 focus:outline-none"
-            >
-              <option value="newest">時間：由新至舊</option>
-              <option value="oldest">時間：由舊至新</option>
-              <option value="discount_desc">優惠比率：高至低</option>
-              <option value="price_asc">價格：低至高</option>
-              <option value="price_desc">價格：高至低</option>
-              <option value="name_asc">名稱：A → Z</option>
-              <option value="name_desc">名稱：Z → A</option>
-            </select>
-          </div>
-
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleManualSync()}
-            title={
-              lastSyncedAt
-                ? `立即同步全部 3 個 RSS（即時 10 分鐘／熱門 1 小時／每日 6 小時 · 上次：${formatVancouverTime(lastSyncedAt)}）`
-                : "立即同步全部 3 個 CamelCamelCamel RSS"
-            }
-            aria-label="立即同步 Amazon Deals"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setArchivedSearch("");
-              setRestoreOpen(true);
-            }}
-            title="還原已發佈或已刪除的 Amazon 優惠（重新生成帖文）"
-            aria-label="還原已發佈或已刪除的 Amazon 優惠"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
-          >
-            <History className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={openStyleModal}
-            title="設定 Amazon 帖文風格與生成風格清單"
-            aria-label="設定 Amazon 帖文風格與生成風格清單"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-          >
-            <SlidersHorizontal className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenAmazonEditor(null)}
-            title="新增 Amazon 帖文"
-            aria-label="新增 Amazon 帖文"
-            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {/* Top Collapsible Section: 熱門商品 (collapsed by default) */}
-      <section className="min-w-0 overflow-hidden rounded-2xl border border-amber-200/80 bg-white shadow-xs">
-        <button
-          type="button"
-          onClick={() => setShowPopular((prev) => !prev)}
-          title={FEED_META.popular.cadenceHint}
-          className="flex w-full items-center justify-between gap-2 bg-amber-50/70 px-3.5 py-2.5 text-left hover:bg-amber-50"
-        >
-          <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-amber-950">
-            <Flame className="h-4 w-4 text-amber-600 shrink-0" />
-            <span>熱門商品</span>
-            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
-              {dealsByFeed.popular.length}
-            </span>
-          </span>
-          {showPopular ? (
-            <ChevronDown className="h-4 w-4 text-amber-600" />
-          ) : (
-            <ChevronRight className="h-4 w-4 text-amber-600" />
-          )}
-        </button>
-
-        {showPopular && (
-          <div className="border-t border-amber-100">{renderDealListBody("popular")}</div>
-        )}
-      </section>
-
-      {/* Mobile 2-Tab Switcher for Recent Drops vs Daily Drops */}
-      <div className="grid grid-cols-2 gap-1 rounded-2xl border border-slate-200 bg-white p-1 shadow-xs lg:hidden">
-        {(["recent", "daily"] as const).map((key) => {
-          const active = mobileDropTab === key;
-          return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setMobileDropTab(key)}
-              className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold ${
-                active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+            <Search className="h-3.5 w-3.5" />
+            <span>官方搜尋</span>
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                creatorsState.status === "active"
+                  ? "bg-emerald-400"
+                  : creatorsState.status === "cooldown"
+                    ? "bg-amber-400"
+                    : "bg-slate-300"
               }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {viewMode === "deals" && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleManualSync()}
+              title={
+                lastSyncedAt
+                  ? `立即同步全部 3 個 RSS（即時 10 分鐘／熱門 1 小時／每日 6 小時 · 上次：${formatVancouverTime(lastSyncedAt)}）`
+                  : "立即同步全部 3 個 CamelCamelCamel RSS"
+              }
+              aria-label="立即同步 Amazon Deals"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
-              <span>{FEED_META[key].label}</span>
-              <span
-                className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
-                  active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
-                }`}
-              >
-                {dealsByFeed[key].length}
-              </span>
+              <RefreshCw className={`h-4 w-4 ${syncing ? "animate-spin" : ""}`} />
             </button>
-          );
-        })}
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setArchivedSearch("");
+              setRestoreOpen(true);
+            }}
+            title="還原已發佈或已刪除的 Amazon 優惠（重新生成帖文）"
+            aria-label="還原已發佈或已刪除的 Amazon 優惠"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-200 bg-amber-50/80 text-amber-700 hover:bg-amber-100"
+          >
+            <History className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={openStyleModal}
+            title="設定 Amazon 帖文風格與生成風格清單"
+            aria-label="設定 Amazon 帖文風格與生成風格清單"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenAmazonEditor(null)}
+            title="新增 Amazon 帖文"
+            aria-label="新增 Amazon 帖文"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Bottom 2-Column Split (Left: 即時降價, Right: 每日降價) */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
-        {renderFeedColumn("recent", mobileDropTab === "recent" ? "flex" : "hidden lg:flex")}
-        {renderFeedColumn("daily", mobileDropTab === "daily" ? "flex" : "hidden lg:flex")}
-      </div>
+      {/* Non-intrusive fallback notice when Creators API auto-degraded into cooldown */}
+      {viewMode === "deals" && creatorsState.status === "cooldown" && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] text-amber-900">
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700 mt-0.5" />
+          <p className="leading-relaxed">
+            Amazon Creators API 目前暫停使用（
+            {creatorsState.cooldownReason === "ineligible"
+              ? "未符使用資格或權限驗證失敗"
+              : creatorsState.cooldownReason === "rate_limit"
+                ? "觸發速率上限"
+                : "連線暫時異常"}
+            ），已自動切換回 <strong>CamelCamelCamel 基礎模式</strong>
+            {creatorsState.cooldownUntil
+              ? `，將於 ${formatVancouverTime(creatorsState.cooldownUntil)} 後自動重試（可於設定頁手動恢復）`
+              : ""}
+            。
+          </p>
+        </div>
+      )}
+
+      {viewMode === "search" ? (
+        <AmazonOfficialSearchPanel
+          creatorsState={creatorsState}
+          onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
+          onStateChange={setCreatorsState}
+          onSwitchToDeals={() => setViewMode("deals")}
+          notify={notify}
+        />
+      ) : (
+        <>
+          {/* Deals Filter Toolbar */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="篩選今日清單商品名稱、價格或 ASIN..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {outOfStockCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHideOutOfStock((prev) => !prev)}
+                  className={`shrink-0 rounded-xl border px-2.5 py-2 text-xs font-medium transition ${
+                    hideOutOfStock
+                      ? "border-rose-300 bg-rose-50 text-rose-700"
+                      : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {hideOutOfStock ? `已隱藏缺貨 (${outOfStockCount})` : `隱藏缺貨 (${outOfStockCount})`}
+                </button>
+              )}
+
+              {/* Unified Page Size Selector */}
+              <select
+                aria-label="每頁顯示數量"
+                value={pageSize}
+                onChange={(e) => setPageSize(Number(e.target.value))}
+                className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+              >
+                {PAGE_SIZE_OPTIONS.map((sz) => (
+                  <option key={sz} value={sz}>
+                    {sz} 項 / 頁
+                  </option>
+                ))}
+              </select>
+
+              {/* Sort Selector */}
+              <div className="flex min-w-0 flex-1 lg:flex-none items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
+                <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <select
+                  aria-label="Amazon 優惠排序方式"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as AmazonSortKey)}
+                  className="min-w-0 flex-1 lg:flex-none bg-transparent text-xs text-slate-700 focus:outline-none"
+                >
+                  <option value="newest">時間：由新至舊</option>
+                  <option value="oldest">時間：由舊至新</option>
+                  <option value="discount_desc">優惠比率：高至低</option>
+                  <option value="price_asc">價格：低至高</option>
+                  <option value="price_desc">價格：高至低</option>
+                  <option value="name_asc">名稱：A → Z</option>
+                  <option value="name_desc">名稱：Z → A</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Top Collapsible Section: 熱門商品 (collapsed by default) */}
+          <section className="min-w-0 overflow-hidden rounded-2xl border border-amber-200/80 bg-white shadow-xs">
+            <button
+              type="button"
+              onClick={() => setShowPopular((prev) => !prev)}
+              title={FEED_META.popular.cadenceHint}
+              className="flex w-full items-center justify-between gap-2 bg-amber-50/70 px-3.5 py-2.5 text-left hover:bg-amber-50"
+            >
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-amber-950">
+                <Flame className="h-4 w-4 text-amber-600 shrink-0" />
+                <span>熱門商品</span>
+                <span className="rounded-full bg-amber-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800">
+                  {sortedDealsByFeed.popular.length}
+                </span>
+              </span>
+              {showPopular ? (
+                <ChevronDown className="h-4 w-4 text-amber-600" />
+              ) : (
+                <ChevronRight className="h-4 w-4 text-amber-600" />
+              )}
+            </button>
+
+            {showPopular && (
+              <div className="border-t border-amber-100">{renderDealListBody("popular")}</div>
+            )}
+          </section>
+
+          {/* Mobile 2-Tab Switcher for Recent Drops vs Daily Drops */}
+          <div className="grid grid-cols-2 gap-1 rounded-2xl border border-slate-200 bg-white p-1 shadow-xs lg:hidden">
+            {(["recent", "daily"] as const).map((key) => {
+              const active = mobileDropTab === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setMobileDropTab(key)}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold ${
+                    active ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <span>{FEED_META[key].label}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none ${
+                      active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                    }`}
+                  >
+                    {sortedDealsByFeed[key].length}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Bottom 2-Column Split (Left: 即時降價, Right: 每日降價) */}
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-start">
+            {renderFeedColumn("recent", mobileDropTab === "recent" ? "flex" : "hidden lg:flex")}
+            {renderFeedColumn("daily", mobileDropTab === "daily" ? "flex" : "hidden lg:flex")}
+          </div>
+        </>
+      )}
 
       {/* Dedicated Amazon Style Reference & Writing Rules Settings Modal */}
       {styleModalOpen && (

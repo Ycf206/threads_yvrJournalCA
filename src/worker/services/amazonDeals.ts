@@ -2,6 +2,12 @@ import type { AmazonDeal, AmazonDealFeedKey } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { upsertSettingsBatch } from "../lib/settings";
 import { getVancouverDateString } from "../lib/time";
+import type { WorkerEnv } from "../types";
+import {
+  buildCreatorsPriceSummary,
+  getAmazonCreatorsItemsBatch,
+  isCreatorsItemOutOfStock,
+} from "./amazonCreators";
 import { decodeHtmlEntities } from "./crawler";
 
 export interface AmazonDealFeedConfig {
@@ -261,6 +267,8 @@ export interface AmazonDealsSyncResult {
   todayDate: string;
   syncedAt: string;
   prunedExpired: number;
+  enrichedCount?: number;
+  creatorsFallback?: boolean;
   feeds: Record<
     AmazonDealFeedKey,
     {
@@ -279,11 +287,12 @@ export interface AmazonDealsSyncResult {
  *   (all 3 feeds sync immediately on manual refresh or Vancouver midnight rollover).
  * - Purges previous-day rows (`fetched_date < today` and non-today pubDates for strict feeds).
  * - Preserves `is_deleted = 1` and `status = 'published'` tombstones so removed/published items never reappear.
- * - Safe inside Cloudflare Workers Free Tier (1-3 parallel XML fetches = max 3 subrequests).
+ * - Best-effort batch enrichment via Amazon Creators API (Scheme B) when enabled & healthy;
+ *   automatically skips and falls back cleanly to CamelCamelCamel RSS whenever API is ineligible or cooling down.
  */
 export async function syncAmazonDeals(
   db: D1Database,
-  options?: { now?: Date; manual?: boolean }
+  options?: { env?: WorkerEnv; now?: Date; manual?: boolean }
 ): Promise<AmazonDealsSyncResult> {
   const now = options?.now ?? new Date();
   const nowMs = now.getTime();
@@ -487,23 +496,50 @@ export async function syncAmazonDeals(
 
   await upsertSettingsBatch(db, settingUpdates);
 
+  // Best-effort Scheme B enrichment: fetch thumbnails, live prices, stock, features & affiliate URLs
+  // in batches of 10 ASINs. Completely isolated so CamelCamelCamel RSS sync NEVER fails if API is unavailable.
+  let enrichedCount = 0;
+  let creatorsFallback = false;
+  if (options?.env) {
+    try {
+      const enrichRes = await enrichPendingAmazonDealsWithCreatorsApi(db, options.env, {
+        todayDate,
+        now,
+        maxBatches: options.manual ? 3 : 2,
+      });
+      enrichedCount = enrichRes.enrichedCount;
+      creatorsFallback = enrichRes.degraded;
+    } catch (err) {
+      creatorsFallback = true;
+      console.error(
+        JSON.stringify({
+          message: "amazon creators enrichment skipped due to unexpected error",
+          error: err instanceof Error ? err.message : String(err),
+        })
+      );
+    }
+  }
+
   const errors = Object.entries(feedSummary)
     .filter(([, v]) => !v.ok)
     .map(([k, v]) => `${k}: ${v.error}`);
 
-  if (options?.manual || totalInserted > 0 || errors.length > 0) {
+  if (options?.manual || totalInserted > 0 || enrichedCount > 0 || errors.length > 0) {
     const syncedLabels = dueFeeds.map((f) => `${f.label} ${feedSummary[f.key].fetched}`).join("、");
+    const enrichNote = enrichedCount > 0 ? `，API 補齊 ${enrichedCount} 筆` : "";
     await writeLog(
       db,
       errors.length > 0 ? "warn" : "success",
       "amazon",
-      `Amazon Deals RSS 同步完成（${todayDate}）：新增 ${totalInserted} 項（${syncedLabels}）${
+      `Amazon Deals RSS 同步完成（${todayDate}）：新增 ${totalInserted} 項（${syncedLabels}）${enrichNote}${
         errors.length > 0 ? `；異常：${errors.join(" / ")}` : ""
       }`,
       {
         manual: Boolean(options?.manual),
         todayDate,
         prunedExpired,
+        enrichedCount,
+        creatorsFallback,
         dueFeeds: dueFeeds.map((f) => f.key),
         feeds: feedSummary,
       }
@@ -514,7 +550,129 @@ export async function syncAmazonDeals(
     todayDate,
     syncedAt: nowIso,
     prunedExpired,
+    enrichedCount,
+    creatorsFallback,
     feeds: feedSummary,
+  };
+}
+
+export async function enrichPendingAmazonDealsWithCreatorsApi(
+  db: D1Database,
+  env: WorkerEnv,
+  options?: { todayDate?: string; now?: Date; maxBatches?: number; interBatchDelayMs?: number }
+): Promise<{ enrichedCount: number; queriedCount: number; degraded: boolean }> {
+  const now = options?.now ?? new Date();
+  const nowIso = now.toISOString();
+  const todayDate = options?.todayDate ?? getVancouverDateString(now);
+  const maxBatches = Math.max(1, Math.min(3, options?.maxBatches ?? 2));
+  const limitAsins = maxBatches * 10;
+
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT UPPER(asin) AS asin
+       FROM amazon_deals
+       WHERE fetched_date = ?
+         AND is_deleted = 0
+         AND status != 'published'
+         AND asin IS NOT NULL
+         AND TRIM(asin) != ''
+         AND api_enriched_at IS NULL
+       ORDER BY pub_date DESC
+       LIMIT ?`
+    )
+    .bind(todayDate, limitAsins)
+    .all<{ asin: string }>();
+
+  const pendingAsins = (results ?? [])
+    .map((r) => r.asin?.trim().toUpperCase())
+    .filter((a): a is string => Boolean(a));
+
+  if (pendingAsins.length === 0) {
+    return { enrichedCount: 0, queriedCount: 0, degraded: false };
+  }
+
+  const batchRes = await getAmazonCreatorsItemsBatch(env, db, pendingAsins, {
+    maxBatches,
+    interBatchDelayMs: options?.interBatchDelayMs,
+    now,
+  });
+
+  if (batchRes.queriedAsins.length === 0) {
+    return { enrichedCount: 0, queriedCount: 0, degraded: batchRes.degraded };
+  }
+
+  const updateEnrichedStmt = db.prepare(
+    `UPDATE amazon_deals
+     SET image_url = COALESCE(?, image_url),
+         brand = COALESCE(?, brand),
+         availability = ?,
+         is_out_of_stock = ?,
+         merchant_name = COALESCE(?, merchant_name),
+         features_json = COALESCE(?, features_json),
+         affiliate_url = COALESCE(?, affiliate_url),
+         current_price = COALESCE(?, current_price),
+         original_price = COALESCE(?, original_price),
+         discount_pct = COALESCE(?, discount_pct),
+         deal_badge = COALESCE(?, deal_badge),
+         price_summary = CASE WHEN ? != '' THEN ? ELSE price_summary END,
+         api_enriched_at = ?
+     WHERE fetched_date = ? AND UPPER(asin) = ?`
+  );
+
+  const markCheckedStmt = db.prepare(
+    `UPDATE amazon_deals
+     SET api_enriched_at = ?
+     WHERE fetched_date = ? AND UPPER(asin) = ? AND api_enriched_at IS NULL`
+  );
+
+  const stmts: D1PreparedStatement[] = [];
+  let enrichedCount = 0;
+
+  for (const asin of batchRes.queriedAsins) {
+    const item = batchRes.itemsByAsin.get(asin);
+    if (item) {
+      enrichedCount++;
+      const outOfStock = isCreatorsItemOutOfStock(item) ? 1 : 0;
+      const liveSummary = buildCreatorsPriceSummary(item);
+      const featuresJson = item.features.length > 0 ? JSON.stringify(item.features) : null;
+      const discountPct =
+        typeof item.savingsPercent === "number" && item.savingsPercent > 0
+          ? item.savingsPercent
+          : null;
+
+      stmts.push(
+        updateEnrichedStmt.bind(
+          item.imageUrl,
+          item.brand,
+          item.availability,
+          outOfStock,
+          item.merchantName,
+          featuresJson,
+          item.detailPageUrl,
+          item.priceDisplay,
+          item.savingBasisDisplay,
+          discountPct,
+          item.dealBadge,
+          liveSummary,
+          liveSummary,
+          nowIso,
+          todayDate,
+          asin
+        )
+      );
+    } else {
+      stmts.push(markCheckedStmt.bind(nowIso, todayDate, asin));
+    }
+  }
+
+  for (let i = 0; i < stmts.length; i += 30) {
+    await db.batch(stmts.slice(i, i + 30));
+  }
+
+  return {
+    enrichedCount,
+    queriedCount: batchRes.queriedAsins.length,
+    degraded: batchRes.degraded,
   };
 }
 

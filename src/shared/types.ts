@@ -94,6 +94,15 @@ export interface AmazonDeal {
   status: "new" | "published";
   is_deleted: number;
   deleted_at?: string | null;
+  // Optional Amazon Creators API enrichment fields (gracefully null when API unavailable)
+  image_url?: string | null;
+  brand?: string | null;
+  availability?: string | null;
+  is_out_of_stock?: number;
+  merchant_name?: string | null;
+  features_json?: string | null;
+  affiliate_url?: string | null;
+  api_enriched_at?: string | null;
 }
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
@@ -498,6 +507,70 @@ export interface AmazonCreatorsTestResult {
   error?: string;
 }
 
+export type AmazonCreatorsCooldownReason = "ineligible" | "rate_limit" | "error";
+
+export interface AmazonCreatorsRuntimeState {
+  status: "active" | "cooldown" | "disabled" | "unconfigured";
+  enabled: boolean;
+  configured: boolean;
+  cooldownUntil: string | null;
+  cooldownReason: AmazonCreatorsCooldownReason | null;
+  lastError: string | null;
+  lastSuccessAt: string | null;
+}
+
+export const AMAZON_CREATORS_SEARCH_CATEGORIES: ReadonlyArray<{
+  value: string;
+  label: string;
+}> = [
+  { value: "All", label: "全部分類" },
+  { value: "Electronics", label: "電子產品" },
+  { value: "Computers", label: "電腦周邊" },
+  { value: "HomeAndKitchen", label: "居家廚房" },
+  { value: "Kitchen", label: "廚具餐廚" },
+  { value: "Beauty", label: "美妝保養" },
+  { value: "HealthPersonalCare", label: "健康個護" },
+  { value: "Fashion", label: "服飾鞋包" },
+  { value: "SportsAndOutdoors", label: "運動戶外" },
+  { value: "ToysAndGames", label: "玩具遊戲" },
+  { value: "Baby", label: "嬰幼兒" },
+  { value: "PetSupplies", label: "寵物用品" },
+  { value: "OfficeProducts", label: "辦公文具" },
+  { value: "ToolsAndHomeImprovement", label: "工具家裝" },
+  { value: "VideoGames", label: "電玩遊戲" },
+];
+
+export type AmazonCreatorsSortBy =
+  | ""
+  | "Price:LowToHigh"
+  | "Price:HighToLow"
+  | "Featured"
+  | "AvgCustomerReviews"
+  | "NewestArrivals";
+
+export interface AmazonCreatorsLookupResponse {
+  ok: boolean;
+  item: AmazonCreatorsItemSummary | null;
+  priceSummary: string | null;
+  productInfoText: string | null;
+  isOutOfStock: boolean;
+  degraded: boolean;
+  fallbackReason?: string | null;
+  creatorsState: AmazonCreatorsRuntimeState;
+  error?: string;
+}
+
+export interface AmazonCreatorsSearchResponse {
+  ok: boolean;
+  items: AmazonCreatorsItemSummary[];
+  totalResultCount: number | null;
+  itemPage: number;
+  degraded: boolean;
+  fallbackReason?: string | null;
+  creatorsState: AmazonCreatorsRuntimeState;
+  error?: string;
+}
+
 export interface SystemStatus {
   crawlerEnabled: boolean;
   logRetentionDays: number;
@@ -511,6 +584,7 @@ export interface SystemStatus {
   publishedPostsCount: number;
   amazonStyleReference: string;
   amazonWritingRules: string[];
+  amazonCreators: AmazonCreatorsRuntimeState;
   eventStyleReference: string;
   eventWritingRules: string[];
   flyerStyleReference: string;

@@ -28,6 +28,11 @@ export interface SettingsMap {
   gemini_file_search_last_error: string | null;
   amazon_style_reference: string;
   amazon_writing_rules: string[];
+  amazon_creators_enabled: boolean;
+  amazon_creators_cooldown_until: string | null;
+  amazon_creators_cooldown_reason: "ineligible" | "rate_limit" | "error" | null;
+  amazon_creators_last_error: string | null;
+  amazon_creators_last_success_at: string | null;
   event_style_reference: string;
   event_writing_rules: string[];
   flyer_style_reference: string;
@@ -183,6 +188,14 @@ export function parseSettingsRows(
     gemini_file_search_last_error: raw.get("gemini_file_search_last_error")?.trim() || null,
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
+    amazon_creators_enabled: (raw.get("amazon_creators_enabled") ?? "true") !== "false",
+    amazon_creators_cooldown_until: raw.get("amazon_creators_cooldown_until")?.trim() || null,
+    amazon_creators_cooldown_reason: (() => {
+      const r = raw.get("amazon_creators_cooldown_reason")?.trim();
+      return r === "ineligible" || r === "rate_limit" || r === "error" ? r : null;
+    })(),
+    amazon_creators_last_error: raw.get("amazon_creators_last_error")?.trim() || null,
+    amazon_creators_last_success_at: raw.get("amazon_creators_last_success_at")?.trim() || null,
     event_style_reference: raw.get("event_style_reference") ?? "",
     event_writing_rules: parseEventWritingRules(raw.get("event_writing_rules")),
     flyer_style_reference: raw.get("flyer_style_reference") ?? "",

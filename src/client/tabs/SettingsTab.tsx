@@ -600,6 +600,10 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
           {/* Card 3: Amazon Creators API */}
           <AmazonCreatorsCard
             secrets={status.secrets}
+            creatorsState={status.amazonCreators}
+            onToggleEnabled={(enabled) => {
+              void autoSavePatch({ amazonCreatorsEnabled: enabled });
+            }}
             onRefresh={onRefresh}
             notify={notify}
           />

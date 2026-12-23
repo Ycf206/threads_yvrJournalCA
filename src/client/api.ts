@@ -1,5 +1,9 @@
 import type {
+  AmazonCreatorsLookupResponse,
   AmazonCreatorsOperation,
+  AmazonCreatorsRuntimeState,
+  AmazonCreatorsSearchResponse,
+  AmazonCreatorsSortBy,
   AmazonCreatorsTestResult,
   AmazonDeal,
   AmazonDealOptions,
@@ -93,6 +97,7 @@ export interface AmazonDealsResponse {
   daily: AmazonDeal[];
   todayDate: string;
   lastSyncedAt: string | null;
+  creatorsState?: AmazonCreatorsRuntimeState;
 }
 
 export interface FlyersResponse {
@@ -613,11 +618,40 @@ export const api = {
       todayDate: string;
       syncedAt: string;
       prunedExpired: number;
+      enrichedCount?: number;
+      creatorsFallback?: boolean;
+      creatorsState?: AmazonCreatorsRuntimeState;
       feeds: Record<
         "popular" | "recent" | "daily",
         { ok: boolean; fetched: number; inserted: number; error?: string }
       >;
     }>("/api/amazon/deals/sync", { method: "POST" }),
+  lookupAmazonCreators: (payload: {
+    query: string;
+    dealId?: string;
+    fallbackPriceSummary?: string;
+  }) =>
+    request<AmazonCreatorsLookupResponse>("/api/amazon/creators/lookup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  searchAmazonCreators: (payload: {
+    keywords: string;
+    searchIndex?: string;
+    minSavingPercent?: number;
+    sortBy?: AmazonCreatorsSortBy;
+    itemCount?: number;
+    itemPage?: number;
+  }) =>
+    request<AmazonCreatorsSearchResponse>("/api/amazon/creators/search", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  resetAmazonCreatorsCooldown: () =>
+    request<{ ok: boolean; creatorsState: AmazonCreatorsRuntimeState }>(
+      "/api/amazon/creators/reset-cooldown",
+      { method: "POST" }
+    ),
   deleteAmazonDeal: (id: string) =>
     request<{ ok: boolean; deletedIds?: string[] }>(`/api/amazon/deals/${encodeURIComponent(id)}`, {
       method: "DELETE",

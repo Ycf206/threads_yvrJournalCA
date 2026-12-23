@@ -32,12 +32,19 @@ import {
 import {
   AMAZON_CA_MARKETPLACE,
   buildCreatorsCatalogRequest,
+  buildCreatorsPriceSummary,
+  buildCreatorsProductInfoText,
+  classifyAmazonCreatorsFailure,
   clearAmazonCreatorsTokenCache,
+  computeAmazonCreatorsRuntimeState,
   CREATORS_COGNITO_TOKEN_URL_NA,
   CREATORS_LWA_TOKEN_URL_NA,
   extractAmazonAsinFromInput,
   extractAmazonAsinsFromInput,
+  isCreatorsItemOutOfStock,
+  lookupAmazonCreatorsItem,
   normalizeCreatorsItemSummary,
+  searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
 } from "../services/amazonCreators";
 import {
@@ -2877,6 +2884,201 @@ describe("Thread chain & first-reply link helpers", () => {
       expect(catalogHeaders.Authorization).toBe("Bearer cognito-token-456, Version 2.1");
     } finally {
       fallbackSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
+    }
+  });
+
+  it("classifies Creators API failures, computes runtime states, and auto-degrades cleanly on AssociateNotEligible", async () => {
+    clearAmazonCreatorsTokenCache();
+
+    // Error classification & cooldown windows
+    expect(classifyAmazonCreatorsFailure(403, "AssociateNotEligible")).toEqual({
+      reason: "ineligible",
+      cooldownMs: 24 * 60 * 60 * 1000,
+    });
+    expect(classifyAmazonCreatorsFailure(429, "TooManyRequests")).toEqual({
+      reason: "rate_limit",
+      cooldownMs: 15 * 60 * 1000,
+    });
+    expect(classifyAmazonCreatorsFailure(503, "ServiceUnavailable")).toEqual({
+      reason: "error",
+      cooldownMs: 5 * 60 * 1000,
+    });
+
+    // Runtime state transitions
+    const fullEnv = {
+      AMAZON_CREDENTIAL_ID: "cid",
+      AMAZON_CREDENTIAL_SECRET: "csec",
+      AMAZON_PARTNER_TAG: "yvr-20",
+    };
+    const nowMs = Date.parse("2026-12-23T15:00:00.000Z");
+    expect(
+      computeAmazonCreatorsRuntimeState(
+        {},
+        { enabled: true, cooldownUntil: null, cooldownReason: null, lastError: null, lastSuccessAt: null },
+        nowMs
+      ).status
+    ).toBe("unconfigured");
+    expect(
+      computeAmazonCreatorsRuntimeState(
+        fullEnv,
+        { enabled: false, cooldownUntil: null, cooldownReason: null, lastError: null, lastSuccessAt: null },
+        nowMs
+      ).status
+    ).toBe("disabled");
+    expect(
+      computeAmazonCreatorsRuntimeState(
+        fullEnv,
+        {
+          enabled: true,
+          cooldownUntil: "2026-12-24T15:00:00.000Z",
+          cooldownReason: "ineligible",
+          lastError: "HTTP 403 — AssociateNotEligible",
+          lastSuccessAt: null,
+        },
+        nowMs
+      ).status
+    ).toBe("cooldown");
+    expect(
+      computeAmazonCreatorsRuntimeState(
+        fullEnv,
+        {
+          enabled: true,
+          cooldownUntil: "2026-12-23T14:00:00.000Z", // expired
+          cooldownReason: "ineligible",
+          lastError: "old",
+          lastSuccessAt: null,
+        },
+        nowMs
+      ).status
+    ).toBe("active");
+
+    // Stock & formatting helpers
+    const sampleItem = {
+      asin: "B09XS7JWHH",
+      parentAsin: null,
+      title: "Sony WH-1000XM5",
+      brand: "Sony",
+      detailPageUrl: "https://www.amazon.ca/dp/B09XS7JWHH?tag=yvr-20",
+      imageUrl: "https://m.media-amazon.com/images/I/test.jpg",
+      priceDisplay: "$348.00",
+      priceAmount: 348,
+      currency: "CAD",
+      savingBasisDisplay: "$499.99",
+      savingsAmountDisplay: "$151.99",
+      savingsPercent: 30,
+      availability: "In Stock",
+      dealBadge: "Limited time deal",
+      merchantName: "Amazon.ca",
+      isBuyBoxWinner: true,
+      features: ["30-hour battery", "Active Noise Cancelling"],
+    };
+    expect(isCreatorsItemOutOfStock(sampleItem)).toBe(false);
+    expect(isCreatorsItemOutOfStock({ ...sampleItem, availability: "Currently unavailable" })).toBe(true);
+    expect(buildCreatorsPriceSummary(sampleItem)).toContain("現價 $348.00");
+    expect(buildCreatorsPriceSummary(sampleItem)).toContain("原價 $499.99");
+    expect(buildCreatorsPriceSummary(sampleItem)).toContain("減 30%");
+    const productInfo = buildCreatorsProductInfoText(sampleItem);
+    expect(productInfo).toContain("品牌：Sony");
+    expect(productInfo).toContain("- 30-hour battery");
+
+    // End-to-end circuit breaker: 403 AssociateNotEligible puts system in 24h cooldown
+    // and subsequent search/lookup immediately short-circuit without calling fetch again!
+    const settingsStore = new Map<string, string>([["amazon_creators_enabled", "true"]]);
+    const fakeDb = {
+      prepare(sql: string) {
+        return {
+          bind(...binds: unknown[]) {
+            return {
+              sql,
+              binds,
+              async all() {
+                if (sql.includes("FROM system_settings")) {
+                  return {
+                    results: Array.from(settingsStore.entries()).map(([key, value]) => ({
+                      key,
+                      value,
+                    })),
+                  };
+                }
+                return { results: [] };
+              },
+              async run() {
+                if (sql.includes("INSERT INTO system_settings") && binds.length >= 2) {
+                  settingsStore.set(String(binds[0]), String(binds[1]));
+                }
+                return { meta: { changes: 1 } };
+              },
+            };
+          },
+          async all() {
+            if (sql.includes("FROM system_settings")) {
+              return {
+                results: Array.from(settingsStore.entries()).map(([key, value]) => ({
+                  key,
+                  value,
+                })),
+              };
+            }
+            return { results: [] };
+          },
+        };
+      },
+      async batch(stmts: Array<{ sql: string; binds?: unknown[] }>) {
+        for (const s of stmts) {
+          if (s.sql.includes("INSERT INTO system_settings") && s.binds && s.binds.length >= 2) {
+            settingsStore.set(String(s.binds[0]), String(s.binds[1]));
+          }
+        }
+        return stmts.map(() => ({ meta: { changes: 1 } }));
+      },
+    } as unknown as D1Database;
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: "tok-1", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            errors: [
+              {
+                code: "AssociateNotEligible",
+                message: "Your account does not meet the qualifying sales requirement.",
+              },
+            ],
+          }),
+          { status: 403, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    try {
+      const env = fullEnv as unknown as Parameters<typeof lookupAmazonCreatorsItem>[0];
+      const now = new Date("2026-12-23T15:00:00.000Z");
+
+      // First call fails with 403 AssociateNotEligible -> degrades & sets 24h cooldown
+      const first = await lookupAmazonCreatorsItem(env, fakeDb, "B09XS7JWHH", { now });
+      expect(first.ok).toBe(false);
+      expect(first.degraded).toBe(true);
+      expect(first.creatorsState.status).toBe("cooldown");
+      expect(first.creatorsState.cooldownReason).toBe("ineligible");
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      // Second call (searchItems) immediately returns degraded without making ANY network call
+      const second = await searchAmazonCreatorsItems(env, fakeDb, {
+        keywords: "headphones",
+        now: new Date("2026-12-23T16:00:00.000Z"),
+      });
+      expect(second.ok).toBe(false);
+      expect(second.degraded).toBe(true);
+      expect(second.creatorsState.status).toBe("cooldown");
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fetchSpy.mockRestore();
       clearAmazonCreatorsTokenCache();
     }
   });

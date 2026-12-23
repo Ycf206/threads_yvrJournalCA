@@ -776,6 +776,7 @@ export function App() {
                   <AmazonTab
                     initialStyleReference={status.amazonStyleReference}
                     initialWritingRules={status.amazonWritingRules}
+                    initialCreatorsState={status.amazonCreators}
                     refreshSignal={refreshSignal}
                     removedDealNotice={removedAmazonDealNotice}
                     onOpenAmazonEditor={handleOpenAmazonEditor}
@@ -1008,12 +1009,13 @@ export function App() {
           }
         >
           <AmazonEditorModal
-            key={amazonEditorState.deal?.id ?? "amazon-manual"}
+            key={amazonEditorState.deal?.id || amazonEditorState.deal?.asin || "amazon-manual"}
             deal={amazonEditorState.deal}
             channels={channels}
             initialStyleReference={status.amazonStyleReference}
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+            amazonCreatorsState={status.amazonCreators}
             onClose={() => setAmazonEditorState({ open: false, deal: null })}
             onPublished={({ publishedAmazonDealIds }) => {
               if (publishedAmazonDealIds.length > 0) {

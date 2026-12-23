@@ -1,9 +1,16 @@
 import type {
   AmazonCreatorsAuthVersion,
+  AmazonCreatorsCooldownReason,
   AmazonCreatorsItemSummary,
+  AmazonCreatorsLookupResponse,
   AmazonCreatorsOperation,
+  AmazonCreatorsRuntimeState,
+  AmazonCreatorsSearchResponse,
+  AmazonCreatorsSortBy,
   AmazonCreatorsTestResult,
 } from "../../shared/types";
+import { writeLog } from "../lib/logger";
+import { upsertSettingsBatch } from "../lib/settings";
 import type { WorkerEnv } from "../types";
 
 export const AMAZON_CA_MARKETPLACE = "www.amazon.ca";
@@ -552,3 +559,705 @@ export async function testAmazonCreatorsConnection(
     rawResponse: rawJson,
   };
 }
+
+// ========================
+// Circuit Breaker & Graceful Fallback (when account loses Creators API eligibility or hits rate limits)
+// ========================
+
+const COOLDOWN_INELIGIBLE_MS = 24 * 60 * 60 * 1000; // 24 hours on 401/403 / AssociateNotEligible
+const COOLDOWN_RATE_LIMIT_MS = 15 * 60 * 1000; // 15 minutes on 429 TooManyRequests
+const COOLDOWN_TRANSIENT_MS = 5 * 60 * 1000; // 5 minutes on 5xx / network errors
+
+export const AMAZON_CREATORS_SETTING_KEYS = [
+  "amazon_creators_enabled",
+  "amazon_creators_cooldown_until",
+  "amazon_creators_cooldown_reason",
+  "amazon_creators_last_error",
+  "amazon_creators_last_success_at",
+] as const;
+
+export function hasAmazonCreatorsCredentials(env: Partial<WorkerEnv>): boolean {
+  return Boolean(
+    env.AMAZON_CREDENTIAL_ID?.trim() &&
+      env.AMAZON_CREDENTIAL_SECRET?.trim() &&
+      env.AMAZON_PARTNER_TAG?.trim()
+  );
+}
+
+export function computeAmazonCreatorsRuntimeState(
+  env: Partial<WorkerEnv>,
+  raw: {
+    enabled: boolean;
+    cooldownUntil: string | null;
+    cooldownReason: AmazonCreatorsCooldownReason | null;
+    lastError: string | null;
+    lastSuccessAt: string | null;
+  },
+  nowMs: number = Date.now()
+): AmazonCreatorsRuntimeState {
+  const configured = hasAmazonCreatorsCredentials(env);
+  if (!configured) {
+    return {
+      status: "unconfigured",
+      enabled: raw.enabled,
+      configured: false,
+      cooldownUntil: null,
+      cooldownReason: null,
+      lastError: null,
+      lastSuccessAt: raw.lastSuccessAt,
+    };
+  }
+
+  if (!raw.enabled) {
+    return {
+      status: "disabled",
+      enabled: false,
+      configured: true,
+      cooldownUntil: null,
+      cooldownReason: null,
+      lastError: raw.lastError,
+      lastSuccessAt: raw.lastSuccessAt,
+    };
+  }
+
+  const cooldownMs = raw.cooldownUntil ? Date.parse(raw.cooldownUntil) : Number.NaN;
+  if (Number.isFinite(cooldownMs) && cooldownMs > nowMs) {
+    return {
+      status: "cooldown",
+      enabled: true,
+      configured: true,
+      cooldownUntil: raw.cooldownUntil,
+      cooldownReason: raw.cooldownReason ?? "error",
+      lastError: raw.lastError,
+      lastSuccessAt: raw.lastSuccessAt,
+    };
+  }
+
+  return {
+    status: "active",
+    enabled: true,
+    configured: true,
+    cooldownUntil: null,
+    cooldownReason: null,
+    lastError: raw.lastError,
+    lastSuccessAt: raw.lastSuccessAt,
+  };
+}
+
+export async function getAmazonCreatorsRuntimeState(
+  db: D1Database,
+  env: Partial<WorkerEnv>,
+  nowMs: number = Date.now()
+): Promise<AmazonCreatorsRuntimeState> {
+  const { results } = await db
+    .prepare(
+      `SELECT key, value FROM system_settings
+       WHERE key IN (
+         'amazon_creators_enabled',
+         'amazon_creators_cooldown_until',
+         'amazon_creators_cooldown_reason',
+         'amazon_creators_last_error',
+         'amazon_creators_last_success_at'
+       )`
+    )
+    .all<{ key: string; value: string }>();
+
+  const map = new Map((results ?? []).map((r) => [r.key, r.value]));
+  const reasonRaw = map.get("amazon_creators_cooldown_reason")?.trim();
+  const cooldownReason: AmazonCreatorsCooldownReason | null =
+    reasonRaw === "ineligible" || reasonRaw === "rate_limit" || reasonRaw === "error"
+      ? reasonRaw
+      : null;
+
+  return computeAmazonCreatorsRuntimeState(
+    env,
+    {
+      enabled: (map.get("amazon_creators_enabled") ?? "true") !== "false",
+      cooldownUntil: map.get("amazon_creators_cooldown_until")?.trim() || null,
+      cooldownReason,
+      lastError: map.get("amazon_creators_last_error")?.trim() || null,
+      lastSuccessAt: map.get("amazon_creators_last_success_at")?.trim() || null,
+    },
+    nowMs
+  );
+}
+
+export function classifyAmazonCreatorsFailure(
+  httpStatus: number | null,
+  errorMessage: string
+): { reason: AmazonCreatorsCooldownReason; cooldownMs: number } {
+  const msg = errorMessage || "";
+  if (
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    /AssociateNotEligible|AccessDenied|AccountNotApproved|InvalidAssociate|Unauthorized|Forbidden|NotEligible|InvalidPartnerTag|invalid_client|無法取得 Amazon Creators API Token/i.test(
+      msg
+    )
+  ) {
+    return { reason: "ineligible", cooldownMs: COOLDOWN_INELIGIBLE_MS };
+  }
+
+  if (httpStatus === 429 || /TooManyRequests|Throttled|RateLimit/i.test(msg)) {
+    return { reason: "rate_limit", cooldownMs: COOLDOWN_RATE_LIMIT_MS };
+  }
+
+  return { reason: "error", cooldownMs: COOLDOWN_TRANSIENT_MS };
+}
+
+export async function recordAmazonCreatorsSuccess(
+  db: D1Database,
+  now: Date = new Date()
+): Promise<void> {
+  await upsertSettingsBatch(db, [
+    ["amazon_creators_cooldown_until", ""],
+    ["amazon_creators_cooldown_reason", ""],
+    ["amazon_creators_last_error", ""],
+    ["amazon_creators_last_success_at", now.toISOString()],
+  ]);
+}
+
+export async function resetAmazonCreatorsCooldown(db: D1Database): Promise<void> {
+  await upsertSettingsBatch(db, [
+    ["amazon_creators_cooldown_until", ""],
+    ["amazon_creators_cooldown_reason", ""],
+    ["amazon_creators_last_error", ""],
+  ]);
+}
+
+export async function recordAmazonCreatorsFailure(
+  db: D1Database,
+  httpStatus: number | null,
+  errorMessage: string,
+  now: Date = new Date()
+): Promise<{ reason: AmazonCreatorsCooldownReason; cooldownUntil: string }> {
+  const { reason, cooldownMs } = classifyAmazonCreatorsFailure(httpStatus, errorMessage);
+  const cooldownUntil = new Date(now.getTime() + cooldownMs).toISOString();
+  const safeMsg = errorMessage.slice(0, 400);
+
+  await upsertSettingsBatch(db, [
+    ["amazon_creators_cooldown_until", cooldownUntil],
+    ["amazon_creators_cooldown_reason", reason],
+    ["amazon_creators_last_error", safeMsg],
+  ]);
+
+  const notice =
+    reason === "ineligible"
+      ? `Amazon Creators API 權限／資格異常（${safeMsg}），已自動切換回 CamelCamelCamel 基礎模式 24 小時（可隨時於設定頁重新檢測恢復）`
+      : reason === "rate_limit"
+        ? `Amazon Creators API 觸發速率上限（${safeMsg}），暫停呼叫 15 分鐘並維持基礎模式運作`
+        : `Amazon Creators API 暫時異常（${safeMsg}），暫緩 5 分鐘後自動重試`;
+
+  await writeLog(db, "warn", "amazon", notice, {
+    reason,
+    httpStatus,
+    cooldownUntil,
+  });
+
+  return { reason, cooldownUntil };
+}
+
+export function describeCreatorsFallbackReason(state: AmazonCreatorsRuntimeState): string | null {
+  if (state.status === "active") return null;
+  if (state.status === "unconfigured") {
+    return "尚未設定 Amazon Creators API 金鑰，目前以 CamelCamelCamel 基礎模式運作。";
+  }
+  if (state.status === "disabled") {
+    return "已在設定頁手動停用 Amazon Creators API，目前以 CamelCamelCamel 基礎模式運作。";
+  }
+  if (state.cooldownReason === "ineligible") {
+    return "Amazon Creators API 目前未符使用資格或權限驗證失敗，已自動降級為 CamelCamelCamel 基礎模式（可於設定頁重新檢測恢復）。";
+  }
+  if (state.cooldownReason === "rate_limit") {
+    return "Amazon Creators API 暫時達到速率上限，已自動暫緩 15 分鐘並維持基礎模式運作。";
+  }
+  return "Amazon Creators API 暫時無法連線，已自動切換為 CamelCamelCamel 基礎模式。";
+}
+
+// ========================
+// Product Formatting & Stock Helpers
+// ========================
+
+export function isCreatorsItemOutOfStock(item: AmazonCreatorsItemSummary): boolean {
+  const avail = (item.availability ?? "").trim();
+  if (/out\s*of\s*stock|unavailable|temporarily\s*out/i.test(avail)) {
+    return true;
+  }
+  // If no price is returned and availability does not explicitly indicate in stock, treat as unavailable
+  if (item.priceAmount === null && !/in\s*stock|usually\s*ships/i.test(avail)) {
+    return true;
+  }
+  return false;
+}
+
+export function buildCreatorsPriceSummary(item: AmazonCreatorsItemSummary): string {
+  const parts: string[] = [];
+  if (item.priceDisplay) {
+    parts.push(`現價 ${item.priceDisplay}`);
+  }
+  if (item.savingBasisDisplay) {
+    parts.push(`原價 ${item.savingBasisDisplay}`);
+  }
+  if (typeof item.savingsPercent === "number" && item.savingsPercent > 0) {
+    const savedExtra = item.savingsAmountDisplay ? ` / 省 ${item.savingsAmountDisplay}` : "";
+    parts.push(`減 ${Math.round(item.savingsPercent)}%${savedExtra}`);
+  }
+  if (item.dealBadge) {
+    parts.push(item.dealBadge);
+  }
+  return parts.join("｜");
+}
+
+export function buildCreatorsProductInfoText(
+  item: AmazonCreatorsItemSummary,
+  fallbackPriceSummary?: string
+): string {
+  const lines: string[] = [];
+  const priceLine = buildCreatorsPriceSummary(item) || (fallbackPriceSummary?.trim() ?? "");
+  if (priceLine) lines.push(priceLine);
+
+  const metaBits: string[] = [];
+  if (item.brand) metaBits.push(`品牌：${item.brand}`);
+  if (item.availability) metaBits.push(`庫存：${item.availability}`);
+  if (item.merchantName) metaBits.push(`賣家：${item.merchantName}`);
+  if (metaBits.length > 0) {
+    lines.push(metaBits.join("｜"));
+  }
+
+  if (item.features.length > 0) {
+    lines.push("商品重點：");
+    for (const feat of item.features.slice(0, 5)) {
+      lines.push(`- ${feat}`);
+    }
+  }
+
+  return lines.join("\n").trim();
+}
+
+async function resolveShortAmazonLinkToAsin(input: string): Promise<string | null> {
+  const trimmed = input.trim();
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  const host = parsed.hostname.toLowerCase();
+  if (host !== "amzn.to" && host !== "a.co") return null;
+
+  try {
+    const res = await fetch(parsed.toString(), {
+      method: "GET",
+      redirect: "manual",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; YvrJournalBot/1.0)",
+      },
+      signal: AbortSignal.timeout(5_000),
+    });
+    const loc = res.headers.get("location");
+    if (loc) {
+      return extractAmazonAsinFromInput(loc);
+    }
+  } catch {
+    // ignore shortlink lookup errors and let caller fall back cleanly
+  }
+  return null;
+}
+
+async function invokeCreatorsCatalogEndpoint(
+  env: WorkerEnv,
+  endpoint: "getItems" | "searchItems",
+  body: Record<string, unknown>
+): Promise<{
+  ok: boolean;
+  httpStatus: number | null;
+  rawJson: unknown;
+  error?: string;
+}> {
+  const credentialId = env.AMAZON_CREDENTIAL_ID?.trim() || "";
+  const credentialSecret = env.AMAZON_CREDENTIAL_SECRET?.trim() || "";
+  const url = `${CREATORS_CATALOG_BASE_URL}/${endpoint}`;
+
+  let token: TokenFetchSuccess;
+  try {
+    token = await fetchAmazonCreatorsAccessToken(credentialId, credentialSecret);
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: 401,
+      rawJson: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const doFetch = async (tok: TokenFetchSuccess) =>
+    fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: buildCatalogAuthHeader(tok.accessToken, tok.authVersion),
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        "x-marketplace": AMAZON_CA_MARKETPLACE,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+
+  let res: Response;
+  try {
+    res = await doFetch(token);
+    if (res.status === 401 && token.fromCache) {
+      token = await fetchAmazonCreatorsAccessToken(credentialId, credentialSecret, {
+        forceRefresh: true,
+      });
+      res = await doFetch(token);
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      httpStatus: null,
+      rawJson: null,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const rawText = await res.text().catch(() => "");
+  let rawJson: unknown = null;
+  try {
+    rawJson = rawText ? JSON.parse(rawText) : null;
+  } catch {
+    rawJson = null;
+  }
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      httpStatus: res.status,
+      rawJson,
+      error: extractApiErrorMessage(rawJson, res.status),
+    };
+  }
+
+  return { ok: true, httpStatus: res.status, rawJson };
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Batch-enriches up to 30 ASINs (3 batches x 10 ASINs) via Amazon Creators API `getItems`.
+ * Respects circuit breaker, 1 TPS rate limit, and Cloudflare Workers Free Tier subrequest caps.
+ * Never throws; failures gracefully trigger cooldown so CamelCamelCamel RSS keeps working.
+ */
+export async function getAmazonCreatorsItemsBatch(
+  env: WorkerEnv,
+  db: D1Database,
+  asins: string[],
+  options?: {
+    maxBatches?: number;
+    interBatchDelayMs?: number;
+    now?: Date;
+  }
+): Promise<{
+  ok: boolean;
+  itemsByAsin: Map<string, AmazonCreatorsItemSummary>;
+  queriedAsins: string[];
+  degraded: boolean;
+  fallbackReason: string | null;
+  error?: string;
+}> {
+  const now = options?.now ?? new Date();
+  const state = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+  if (state.status !== "active") {
+    return {
+      ok: false,
+      itemsByAsin: new Map(),
+      queriedAsins: [],
+      degraded: true,
+      fallbackReason: describeCreatorsFallbackReason(state),
+    };
+  }
+
+  const uniqueAsins = Array.from(
+    new Set(
+      asins
+        .map((a) => a.trim().toUpperCase())
+        .filter((a) => isStrictAsin(a))
+    )
+  );
+  const maxBatches = Math.max(1, Math.min(5, options?.maxBatches ?? 3));
+  const cappedAsins = uniqueAsins.slice(0, maxBatches * 10);
+  if (cappedAsins.length === 0) {
+    return {
+      ok: true,
+      itemsByAsin: new Map(),
+      queriedAsins: [],
+      degraded: false,
+      fallbackReason: null,
+    };
+  }
+
+  const partnerTag = env.AMAZON_PARTNER_TAG!.trim();
+  const itemsByAsin = new Map<string, AmazonCreatorsItemSummary>();
+  const queriedAsins: string[] = [];
+  const delayMs = options?.interBatchDelayMs ?? 1050;
+
+  for (let i = 0; i < cappedAsins.length; i += 10) {
+    if (i > 0 && delayMs > 0) {
+      await sleepMs(delayMs);
+    }
+    const chunk = cappedAsins.slice(i, i + 10);
+    const resp = await invokeCreatorsCatalogEndpoint(env, "getItems", {
+      itemIds: chunk,
+      itemIdType: "ASIN",
+      marketplace: AMAZON_CA_MARKETPLACE,
+      partnerTag,
+      resources: [...CREATORS_DEFAULT_RESOURCES],
+    });
+
+    if (!resp.ok) {
+      const errMsg = resp.error || `HTTP ${resp.httpStatus ?? "error"}`;
+      await recordAmazonCreatorsFailure(db, resp.httpStatus, errMsg, now);
+      return {
+        ok: itemsByAsin.size > 0,
+        itemsByAsin,
+        queriedAsins,
+        degraded: true,
+        fallbackReason: errMsg,
+        error: errMsg,
+      };
+    }
+
+    queriedAsins.push(...chunk);
+    const root = asRecord(resp.rawJson);
+    const itemsResult = asRecord(root?.itemsResult);
+    const rawItems = Array.isArray(itemsResult?.items) ? itemsResult.items : [];
+    for (const rawItem of rawItems) {
+      const normalized = normalizeCreatorsItemSummary(rawItem);
+      if (normalized) {
+        itemsByAsin.set(normalized.asin.toUpperCase(), normalized);
+      }
+    }
+  }
+
+  await recordAmazonCreatorsSuccess(db, now);
+  return {
+    ok: true,
+    itemsByAsin,
+    queriedAsins,
+    degraded: false,
+    fallbackReason: null,
+  };
+}
+
+/**
+ * Looks up a single Amazon.ca product by ASIN or URL for real-time price/stock verification
+ * and official features/affiliate link hydration inside AmazonEditorModal.
+ */
+export async function lookupAmazonCreatorsItem(
+  env: WorkerEnv,
+  db: D1Database,
+  query: string,
+  options?: { now?: Date; fallbackPriceSummary?: string }
+): Promise<AmazonCreatorsLookupResponse> {
+  const now = options?.now ?? new Date();
+  const state = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+
+  if (state.status !== "active") {
+    return {
+      ok: false,
+      item: null,
+      priceSummary: null,
+      productInfoText: null,
+      isOutOfStock: false,
+      degraded: true,
+      fallbackReason: describeCreatorsFallbackReason(state),
+      creatorsState: state,
+    };
+  }
+
+  let asin = extractAmazonAsinFromInput(query);
+  if (!asin && /^https?:\/\/(?:amzn\.to|a\.co)\//i.test(query.trim())) {
+    asin = await resolveShortAmazonLinkToAsin(query);
+  }
+
+  if (!asin) {
+    return {
+      ok: false,
+      item: null,
+      priceSummary: null,
+      productInfoText: null,
+      isOutOfStock: false,
+      degraded: false,
+      creatorsState: state,
+      error: "無法從輸入內容辨識 ASIN，請貼上 10 碼 ASIN 或完整的 amazon.ca 商品網址。",
+    };
+  }
+
+  const resp = await invokeCreatorsCatalogEndpoint(env, "getItems", {
+    itemIds: [asin],
+    itemIdType: "ASIN",
+    marketplace: AMAZON_CA_MARKETPLACE,
+    partnerTag: env.AMAZON_PARTNER_TAG!.trim(),
+    resources: [...CREATORS_DEFAULT_RESOURCES],
+  });
+
+  if (!resp.ok) {
+    const errMsg = resp.error || `HTTP ${resp.httpStatus ?? "error"}`;
+    await recordAmazonCreatorsFailure(db, resp.httpStatus, errMsg, now);
+    const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+    return {
+      ok: false,
+      item: null,
+      priceSummary: null,
+      productInfoText: null,
+      isOutOfStock: false,
+      degraded: true,
+      fallbackReason: describeCreatorsFallbackReason(nextState) ?? errMsg,
+      creatorsState: nextState,
+      error: errMsg,
+    };
+  }
+
+  await recordAmazonCreatorsSuccess(db, now);
+  const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+
+  const root = asRecord(resp.rawJson);
+  const itemsResult = asRecord(root?.itemsResult);
+  const rawItems = Array.isArray(itemsResult?.items) ? itemsResult.items : [];
+  const item = rawItems.length > 0 ? normalizeCreatorsItemSummary(rawItems[0]) : null;
+
+  if (!item) {
+    return {
+      ok: false,
+      item: null,
+      priceSummary: null,
+      productInfoText: null,
+      isOutOfStock: false,
+      degraded: false,
+      creatorsState: nextState,
+      error: `Amazon.ca 查無此商品 (${asin})，可能已下架或非加拿大站商品。`,
+    };
+  }
+
+  return {
+    ok: true,
+    item,
+    priceSummary: buildCreatorsPriceSummary(item) || null,
+    productInfoText: buildCreatorsProductInfoText(item, options?.fallbackPriceSummary),
+    isOutOfStock: isCreatorsItemOutOfStock(item),
+    degraded: false,
+    creatorsState: nextState,
+  };
+}
+
+/**
+ * Official Amazon.ca keyword/category/discount search via Creators API `searchItems` (Scheme C).
+ */
+export async function searchAmazonCreatorsItems(
+  env: WorkerEnv,
+  db: D1Database,
+  params: {
+    keywords: string;
+    searchIndex?: string;
+    minSavingPercent?: number;
+    sortBy?: AmazonCreatorsSortBy;
+    itemCount?: number;
+    itemPage?: number;
+    now?: Date;
+  }
+): Promise<AmazonCreatorsSearchResponse> {
+  const now = params.now ?? new Date();
+  const itemPage = Math.max(1, Math.min(10, Math.round(params.itemPage ?? 1)));
+  const state = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+
+  if (state.status !== "active") {
+    return {
+      ok: false,
+      items: [],
+      totalResultCount: null,
+      itemPage,
+      degraded: true,
+      fallbackReason: describeCreatorsFallbackReason(state),
+      creatorsState: state,
+    };
+  }
+
+  const keywords = params.keywords.trim();
+  if (!keywords) {
+    return {
+      ok: false,
+      items: [],
+      totalResultCount: null,
+      itemPage,
+      degraded: false,
+      creatorsState: state,
+      error: "請輸入搜尋關鍵字",
+    };
+  }
+
+  const itemCount = Math.max(1, Math.min(10, Math.round(params.itemCount ?? 10)));
+  const searchIndex = (params.searchIndex ?? "All").trim() || "All";
+  const body: Record<string, unknown> = {
+    keywords,
+    searchIndex,
+    itemCount,
+    itemPage,
+    marketplace: AMAZON_CA_MARKETPLACE,
+    partnerTag: env.AMAZON_PARTNER_TAG!.trim(),
+    resources: [...CREATORS_DEFAULT_RESOURCES],
+  };
+
+  if (
+    typeof params.minSavingPercent === "number" &&
+    Number.isFinite(params.minSavingPercent) &&
+    params.minSavingPercent >= 1 &&
+    params.minSavingPercent <= 99
+  ) {
+    body.minSavingPercent = Math.round(params.minSavingPercent);
+  }
+
+  if (params.sortBy && params.sortBy.trim()) {
+    body.sortBy = params.sortBy.trim();
+  }
+
+  const resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", body);
+
+  if (!resp.ok) {
+    const errMsg = resp.error || `HTTP ${resp.httpStatus ?? "error"}`;
+    await recordAmazonCreatorsFailure(db, resp.httpStatus, errMsg, now);
+    const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+    return {
+      ok: false,
+      items: [],
+      totalResultCount: null,
+      itemPage,
+      degraded: true,
+      fallbackReason: describeCreatorsFallbackReason(nextState) ?? errMsg,
+      creatorsState: nextState,
+      error: errMsg,
+    };
+  }
+
+  await recordAmazonCreatorsSuccess(db, now);
+  const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+
+  const root = asRecord(resp.rawJson);
+  const searchResult = asRecord(root?.searchResult);
+  const rawItems = Array.isArray(searchResult?.items) ? searchResult.items : [];
+  const items = rawItems
+    .map((entry) => normalizeCreatorsItemSummary(entry))
+    .filter((entry): entry is AmazonCreatorsItemSummary => Boolean(entry));
+  const totalResultCount = asNumber(searchResult?.totalResultCount);
+
+  return {
+    ok: true,
+    items,
+    totalResultCount,
+    itemPage,
+    degraded: false,
+    creatorsState: nextState,
+  };
+}
+

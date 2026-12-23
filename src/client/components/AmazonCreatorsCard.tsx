@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -7,25 +8,53 @@ import {
   Copy,
   ExternalLink,
   Loader2,
+  RotateCcw,
   ShoppingBag,
   X,
   XCircle,
   Zap,
 } from "lucide-react";
-import type { AmazonCreatorsTestResult, SystemStatus } from "../../shared/types";
+import type {
+  AmazonCreatorsRuntimeState,
+  AmazonCreatorsTestResult,
+  SystemStatus,
+} from "../../shared/types";
 import { ApiError, api } from "../api";
+import { formatVancouverTime } from "../utils";
 
 interface AmazonCreatorsCardProps {
   secrets: SystemStatus["secrets"];
+  creatorsState: AmazonCreatorsRuntimeState;
+  onToggleEnabled: (enabled: boolean) => void;
   onRefresh: () => Promise<void>;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-export function AmazonCreatorsCard({ secrets, onRefresh, notify }: AmazonCreatorsCardProps) {
+export function AmazonCreatorsCard({
+  secrets,
+  creatorsState,
+  onToggleEnabled,
+  onRefresh,
+  notify,
+}: AmazonCreatorsCardProps) {
   const [queryInput, setQueryInput] = useState("");
   const [testing, setTesting] = useState(false);
+  const [resettingCooldown, setResettingCooldown] = useState(false);
   const [result, setResult] = useState<AmazonCreatorsTestResult | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
+
+  async function handleResetCooldown() {
+    setResettingCooldown(true);
+    try {
+      await api.resetAmazonCreatorsCooldown();
+      notify("success", "已解除冷卻狀態並恢復 Amazon Creators API");
+      await onRefresh();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "解除冷卻失敗");
+    } finally {
+      setResettingCooldown(false);
+    }
+  }
 
   async function handleRunTest(e?: React.FormEvent) {
     if (e) e.preventDefault();
@@ -111,6 +140,16 @@ export function AmazonCreatorsCard({ secrets, onRefresh, notify }: AmazonCreator
               <XCircle className="h-3 w-3" /> 未設定
             </span>
           )}
+          {creatorsState.status === "cooldown" && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+              <AlertTriangle className="h-3 w-3" /> 自動降級中
+            </span>
+          )}
+          {creatorsState.status === "disabled" && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+              已手動停用
+            </span>
+          )}
         </div>
 
         <button
@@ -128,6 +167,49 @@ export function AmazonCreatorsCard({ secrets, onRefresh, notify }: AmazonCreator
           )}
         </button>
       </div>
+
+      {/* Integration toggle & fallback status */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={creatorsState.enabled}
+            onChange={(e) => onToggleEnabled(e.target.checked)}
+            className="rounded border-slate-300"
+          />
+          套用到 Amazon 分頁（若無資格或異常將自動降級回基礎模式）
+        </label>
+        {creatorsState.lastSuccessAt && (
+          <span className="text-[11px] text-slate-400">
+            上次成功：{formatVancouverTime(creatorsState.lastSuccessAt)}
+          </span>
+        )}
+      </div>
+
+      {creatorsState.status === "cooldown" && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+          <div className="space-y-0.5 min-w-0 flex-1">
+            <p className="font-semibold">
+              已自動降級為 CamelCamelCamel 基礎模式
+              {creatorsState.cooldownUntil
+                ? `（預計至 ${formatVancouverTime(creatorsState.cooldownUntil)}）`
+                : ""}
+            </p>
+            {creatorsState.lastError && (
+              <p className="text-[10px] text-amber-800/90 break-all">{creatorsState.lastError}</p>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={resettingCooldown}
+            onClick={() => void handleResetCooldown()}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+          >
+            <RotateCcw className={`h-3 w-3 ${resettingCooldown ? "animate-spin" : ""}`} />
+            解除冷卻
+          </button>
+        </div>
+      )}
 
       {/* Secrets checklist */}
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
