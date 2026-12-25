@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  Info,
   Loader2,
   Search,
   Sparkles,
@@ -18,7 +17,6 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
-import { AmazonProductDetailsPopup } from "./AmazonProductDetailsPopup";
 
 interface AmazonOfficialSearchPanelProps {
   creatorsState: AmazonCreatorsRuntimeState;
@@ -121,7 +119,6 @@ export function AmazonOfficialSearchPanel({
   const [usedFallbackKeyword, setUsedFallbackKeyword] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
-  const [detailsItem, setDetailsItem] = useState<AmazonCreatorsItemSummary | null>(null);
 
   const canSearch = Boolean(
     keywords.trim() || searchIndex !== "All" || minDiscount > 0 || sortBy !== ""
@@ -404,15 +401,6 @@ export function AmazonOfficialSearchPanel({
                         </div>
 
                         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setDetailsItem(item)}
-                            title="查看 Creators API 商品詳情與變體價格"
-                            aria-label="查看 Creators API 商品詳情"
-                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
-                          >
-                            <Info className="h-3.5 w-3.5" />
-                          </button>
                           <a
                             href={href}
                             target="_blank"
@@ -470,15 +458,6 @@ export function AmazonOfficialSearchPanel({
           </>
         )}
       </div>
-
-      <AmazonProductDetailsPopup
-        open={Boolean(detailsItem)}
-        asin={detailsItem?.asin ?? null}
-        knownItem={detailsItem}
-        fallbackTitle={detailsItem?.title ?? null}
-        onStateChange={onStateChange}
-        onClose={() => setDetailsItem(null)}
-      />
     </section>
   );
 }

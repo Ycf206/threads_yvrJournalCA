@@ -5,7 +5,6 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
-  type AmazonCreatorsItemSummary,
   type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
@@ -62,7 +61,6 @@ import {
 import {
   buildCreatorsPriceSummary,
   computeAmazonCreatorsRuntimeState,
-  getAmazonCreatorsItemDetails,
   getAmazonCreatorsRuntimeState,
   isCreatorsItemOutOfStock,
   lookupAmazonCreatorsItem,
@@ -3414,24 +3412,6 @@ app.post("/api/amazon/creators/lookup", async (c) => {
   return c.json(result, 200);
 });
 
-app.post("/api/amazon/creators/details", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as {
-    asin?: string;
-    knownItem?: AmazonCreatorsItemSummary | null;
-  };
-  const asin = typeof body.asin === "string" ? body.asin.trim() : "";
-  if (!asin) {
-    return c.json({ ok: false, error: "請提供有效的 ASIN" }, 400);
-  }
-
-  const result = await getAmazonCreatorsItemDetails(c.env, c.env.DB, {
-    asin,
-    knownItem: body.knownItem && typeof body.knownItem === "object" ? body.knownItem : null,
-  });
-
-  return c.json(result, 200);
-});
-
 app.post("/api/amazon/creators/search", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     keywords?: string;
@@ -3620,6 +3600,7 @@ app.post("/api/amazon/generate", async (c) => {
         originalPrice: String(rawSf.originalPrice ?? "").trim().slice(0, 60),
         savingsAmount: String(rawSf.savingsAmount ?? "").trim().slice(0, 60),
         discountPercent: String(rawSf.discountPercent ?? "").trim().slice(0, 60),
+        lowestPriceDays: String(rawSf.lowestPriceDays ?? "").trim().slice(0, 60),
         dealBadge: String(rawSf.dealBadge ?? "").trim().slice(0, 120),
         dealPercentClaimed: String(rawSf.dealPercentClaimed ?? "").trim().slice(0, 40),
         dealStartTime: String(rawSf.dealStartTime ?? "").trim().slice(0, 80),
@@ -3639,11 +3620,13 @@ app.post("/api/amazon/generate", async (c) => {
   const dealOptions: AmazonDealOptions | undefined =
     body.dealOptions && typeof body.dealOptions === "object"
       ? {
+          useCoupon: Boolean(body.dealOptions.useCoupon),
+          couponSavings: String(body.dealOptions.couponSavings ?? "").trim().slice(0, 60),
           usePromoCode: Boolean(body.dealOptions.usePromoCode),
           promoCode: String(body.dealOptions.promoCode ?? "").trim().slice(0, 80),
           promoDiscount: String(body.dealOptions.promoDiscount ?? "").trim().slice(0, 60),
-          useCoupon: Boolean(body.dealOptions.useCoupon),
-          couponSavings: String(body.dealOptions.couponSavings ?? "").trim().slice(0, 60),
+          useOtherPromo: Boolean(body.dealOptions.useOtherPromo),
+          otherPromoText: String(body.dealOptions.otherPromoText ?? "").trim().slice(0, 240),
         }
       : undefined;
 

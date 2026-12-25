@@ -42,11 +42,9 @@ import {
   CREATORS_LWA_TOKEN_URL_NA,
   extractAmazonAsinFromInput,
   extractAmazonAsinsFromInput,
-  getAmazonCreatorsItemDetails,
   isCreatorsItemOutOfStock,
   lookupAmazonCreatorsItem,
   normalizeCreatorsItemSummary,
-  normalizeCreatorsVariationSummary,
   searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
 } from "../services/amazonCreators";
@@ -1160,7 +1158,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       },
     });
     expect(userPrompt).toContain("原價 $69.99，現特價 $49.99 (29% OFF)");
-    expect(userPrompt).toContain("結帳時使用優惠碼");
+    expect(userPrompt).toContain("結帳輸入優惠碼");
     expect(userPrompt).toContain("SAVE20");
     expect(userPrompt).toContain("20% OFF");
     expect(userPrompt).toContain("優惠券（Coupon）");
@@ -3165,7 +3163,7 @@ describe("Thread chain & first-reply link helpers", () => {
     ).toEqual(["p2"]);
   });
 
-  it("retains Amazon deal tombstones for 7 days, extracts extended Creators deal/variation metadata, and supports structured Amazon prompts", async () => {
+  it("retains Amazon deal tombstones for 7 days, extracts Creators deal metadata, and builds structured Amazon prompts with lowest-price days & promo checkboxes", async () => {
     expect(getAmazonTombstoneCutoffDate(new Date("2026-12-25T18:00:00.000Z"))).toBe("2026-12-18");
 
     const normalized = normalizeCreatorsItemSummary({
@@ -3177,20 +3175,14 @@ describe("Thread chain & first-reply link helpers", () => {
         byLineInfo: { brand: { displayValue: "Sony" } },
         features: { displayValues: ["30-hour battery", "Multipoint connection"] },
       },
-      browseNodeInfo: {
-        browseNodes: [{ displayName: "Over-Ear Headphones" }],
-      },
       offersV2: {
         listings: [
           {
             isBuyBoxWinner: true,
-            type: "LIGHTNING_DEAL",
-            condition: { value: "New", subCondition: "New" },
-            availability: { type: "IN_STOCK", message: "In Stock", minOrderQuantity: 1, maxOrderQuantity: 3 },
+            availability: { message: "In Stock" },
             merchantInfo: { name: "Amazon.ca" },
             dealDetails: {
               badge: "Limited time deal",
-              accessType: "PRIME_EXCLUSIVE",
               startTime: "2026-12-25T08:00:00Z",
               endTime: "2026-12-26T07:59:59Z",
               percentClaimed: 68,
@@ -3198,7 +3190,6 @@ describe("Thread chain & first-reply link helpers", () => {
             price: {
               money: { displayAmount: "$348.00", amount: 348, currency: "CAD" },
               savingBasis: {
-                savingBasisTypeLabel: "List Price",
                 money: { displayAmount: "$499.99", amount: 499.99, currency: "CAD" },
               },
               savings: {
@@ -3212,39 +3203,9 @@ describe("Thread chain & first-reply link helpers", () => {
     });
 
     expect(normalized?.dealBadge).toBe("Limited time deal");
-    expect(normalized?.dealAccessType).toBe("PRIME_EXCLUSIVE");
     expect(normalized?.dealStartTime).toBe("2026-12-25T08:00:00Z");
     expect(normalized?.dealEndTime).toBe("2026-12-26T07:59:59Z");
     expect(normalized?.dealPercentClaimed).toBe(68);
-    expect(normalized?.listingType).toBe("LIGHTNING_DEAL");
-    expect(normalized?.condition).toBe("New");
-    expect(normalized?.browseNodes).toEqual(["Over-Ear Headphones"]);
-
-    const variation = normalizeCreatorsVariationSummary(
-      {
-        variationsResult: {
-          variationSummary: {
-            variationCount: 4,
-            variationDimensions: [{ displayName: "Colour" }],
-            price: {
-              lowestPrice: { money: { displayAmount: "$329.00", amount: 329, currency: "CAD" } },
-              highestPrice: { money: { displayAmount: "$398.00", amount: 398, currency: "CAD" } },
-            },
-          },
-        },
-      },
-      "B09XS7PAR1"
-    );
-    expect(variation).toEqual({
-      parentAsin: "B09XS7PAR1",
-      variationCount: 4,
-      lowestPriceDisplay: "$329.00",
-      lowestPriceAmount: 329,
-      highestPriceDisplay: "$398.00",
-      highestPriceAmount: 398,
-      currency: "CAD",
-      variationDimensions: ["Colour"],
-    });
 
     const structuredPrompt = buildAmazonUserPrompt({
       productTitle: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
@@ -3256,20 +3217,40 @@ describe("Thread chain & first-reply link helpers", () => {
         originalPrice: "$499.99",
         savingsAmount: "$151.99",
         discountPercent: "30%",
+        lowestPriceDays: "90",
         dealBadge: "Limited time deal",
         dealPercentClaimed: "68%",
         dealStartTime: "2026-12-25T08:00:00Z",
         dealEndTime: "2026-12-26T07:59:59Z",
-        extraPromo: "結帳勾選 $20 OFF 優惠券",
+      },
+      dealOptions: {
+        useCoupon: true,
+        couponSavings: "$20",
+        usePromoCode: true,
+        promoCode: "SONY10",
+        promoDiscount: "10% OFF",
+        useOtherPromo: true,
+        otherPromoText: "Subscribe & Save 再減 5%",
       },
     });
     expect(structuredPrompt).toContain("品牌：Sony");
     expect(structuredPrompt).toContain("現價：$348.00");
     expect(structuredPrompt).toContain("原價：$499.99");
     expect(structuredPrompt).toContain("折扣百分比：30%");
+    expect(structuredPrompt).toContain("目前價格紀錄：近 90 天最低價");
     expect(structuredPrompt).toContain("活動已被搶購百分比：68%");
-    expect(structuredPrompt).toContain("結帳勾選 $20 OFF 優惠券");
+    expect(structuredPrompt).toContain("頁面優惠券（Coupon）：勾選商品頁面優惠券可再節省 $20");
+    expect(structuredPrompt).toContain("結帳輸入優惠碼：輸入優惠碼「SONY10」可享額外優惠 10% OFF");
+    expect(structuredPrompt).toContain("其他額外優惠：Subscribe & Save 再減 5%");
     expect(structuredPrompt).toContain("【商品重點介紹】");
+
+    const customLowestPrompt = buildAmazonUserPrompt({
+      productTitle: "Sony WH-1000XM5",
+      productInfo: "",
+      paidLink: "",
+      structuredFields: { lowestPriceDays: "歷史最低價" },
+    });
+    expect(customLowestPrompt).toContain("目前價格紀錄：歷史最低價");
 
     // Keyword-less Creators API filter search tries keyword-less first, falls back on 400 without cooldown
     clearAmazonCreatorsTokenCache();
@@ -3360,22 +3341,6 @@ describe("Thread chain & first-reply link helpers", () => {
           }),
           { status: 200, headers: { "Content-Type": "application/json" } }
         )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            variationsResult: {
-              variationSummary: {
-                variationCount: 2,
-                price: {
-                  lowestPrice: { money: { displayAmount: "$299.00", amount: 299, currency: "CAD" } },
-                  highestPrice: { money: { displayAmount: "$349.00", amount: 349, currency: "CAD" } },
-                },
-              },
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
       );
 
     try {
@@ -3389,15 +3354,6 @@ describe("Thread chain & first-reply link helpers", () => {
       expect(searchRes.usedFallbackKeyword).toBe("electronics");
       expect(searchRes.items).toHaveLength(1);
       expect(searchRes.creatorsState.status).toBe("active");
-
-      const detailsRes = await getAmazonCreatorsItemDetails(fullEnv, fakeDb, {
-        asin: "B09XS7JWHH",
-        knownItem: normalized,
-        now: new Date("2026-12-25T16:01:00.000Z"),
-      });
-      expect(detailsRes.ok).toBe(true);
-      expect(detailsRes.variationSummary?.lowestPriceDisplay).toBe("$299.00");
-      expect(detailsRes.variationSummary?.highestPriceDisplay).toBe("$349.00");
     } finally {
       fetchSpy.mockRestore();
       clearAmazonCreatorsTokenCache();

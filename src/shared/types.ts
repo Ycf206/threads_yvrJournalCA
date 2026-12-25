@@ -379,13 +379,15 @@ export interface FlippFlyer {
   updated_at: string;
 }
 
-/** Optional extra discount options for Amazon deal post generation (legacy compatible) */
+/** Optional extra discount options for Amazon deal post generation */
 export interface AmazonDealOptions {
+  useCoupon?: boolean;
+  couponSavings?: string;
   usePromoCode?: boolean;
   promoCode?: string;
   promoDiscount?: string;
-  useCoupon?: boolean;
-  couponSavings?: string;
+  useOtherPromo?: boolean;
+  otherPromoText?: string;
 }
 
 /** Structured product pricing & promotion fields extracted from Amazon Creators API / RSS */
@@ -395,6 +397,7 @@ export interface AmazonStructuredFields {
   originalPrice?: string;
   savingsAmount?: string;
   discountPercent?: string;
+  lowestPriceDays?: string;
   dealBadge?: string;
   dealPercentClaimed?: string;
   dealStartTime?: string;
@@ -477,46 +480,16 @@ export interface AmazonCreatorsItemSummary {
   priceAmount: number | null;
   currency: string | null;
   savingBasisDisplay: string | null;
-  savingBasisType?: string | null;
   savingsAmountDisplay: string | null;
   savingsPercent: number | null;
   availability: string | null;
-  availabilityType?: string | null;
-  minOrderQuantity?: number | null;
-  maxOrderQuantity?: number | null;
   dealBadge: string | null;
-  dealAccessType?: string | null;
   dealStartTime?: string | null;
   dealEndTime?: string | null;
   dealPercentClaimed?: number | null;
-  listingType?: string | null;
-  condition?: string | null;
   merchantName: string | null;
   isBuyBoxWinner: boolean | null;
-  browseNodes?: string[];
   features: string[];
-}
-
-export interface AmazonCreatorsVariationSummary {
-  parentAsin: string | null;
-  variationCount: number | null;
-  lowestPriceDisplay: string | null;
-  lowestPriceAmount: number | null;
-  highestPriceDisplay: string | null;
-  highestPriceAmount: number | null;
-  currency: string | null;
-  variationDimensions: string[];
-}
-
-export interface AmazonCreatorsDetailsResponse {
-  ok: boolean;
-  item: AmazonCreatorsItemSummary | null;
-  variationSummary: AmazonCreatorsVariationSummary | null;
-  variationError?: string | null;
-  degraded: boolean;
-  fallbackReason?: string | null;
-  creatorsState: AmazonCreatorsRuntimeState;
-  error?: string;
 }
 
 export interface AmazonCreatorsTestResult {

@@ -1,7 +1,6 @@
 import type {
   AmazonCreatorsAuthVersion,
   AmazonCreatorsCooldownReason,
-  AmazonCreatorsDetailsResponse,
   AmazonCreatorsItemSummary,
   AmazonCreatorsLookupResponse,
   AmazonCreatorsOperation,
@@ -9,7 +8,6 @@ import type {
   AmazonCreatorsSearchResponse,
   AmazonCreatorsSortBy,
   AmazonCreatorsTestResult,
-  AmazonCreatorsVariationSummary,
 } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { upsertSettingsBatch } from "../lib/settings";
@@ -34,16 +32,7 @@ export const CREATORS_DEFAULT_RESOURCES = [
   "offersV2.listings.dealDetails",
   "offersV2.listings.isBuyBoxWinner",
   "offersV2.listings.merchantInfo",
-  "offersV2.listings.condition",
-  "offersV2.listings.type",
-  "browseNodeInfo.browseNodes",
   "parentASIN",
-] as const;
-
-export const CREATORS_VARIATION_RESOURCES = [
-  "variationSummary.price.lowestPrice",
-  "variationSummary.price.highestPrice",
-  "variationSummary.variationDimension",
 ] as const;
 
 const CATEGORY_FALLBACK_KEYWORDS: Record<string, string> = {
@@ -237,28 +226,6 @@ export function normalizeCreatorsItemSummary(rawItem: unknown): AmazonCreatorsIt
   const availability = asRecord(preferredListing?.availability);
   const dealDetails = asRecord(preferredListing?.dealDetails);
   const merchantInfo = asRecord(preferredListing?.merchantInfo);
-  const conditionObj = asRecord(preferredListing?.condition);
-  const browseNodeInfo = asRecord(item.browseNodeInfo);
-  const rawBrowseNodes = Array.isArray(browseNodeInfo?.browseNodes)
-    ? browseNodeInfo.browseNodes
-    : [];
-  const browseNodes = Array.from(
-    new Set(
-      rawBrowseNodes
-        .map((bn) => {
-          const rec = asRecord(bn);
-          return asString(rec?.displayName) ?? asString(rec?.contextFreeName);
-        })
-        .filter((name): name is string => Boolean(name))
-    )
-  ).slice(0, 5);
-
-  const conditionVal = asString(conditionObj?.value);
-  const subConditionVal = asString(conditionObj?.subCondition);
-  const conditionLabel =
-    conditionVal && subConditionVal && subConditionVal !== conditionVal
-      ? `${conditionVal} (${subConditionVal})`
-      : conditionVal;
 
   return {
     asin,
@@ -272,93 +239,20 @@ export function normalizeCreatorsItemSummary(rawItem: unknown): AmazonCreatorsIt
     currency: asString(priceMoney?.currency) ?? asString(price?.currency),
     savingBasisDisplay:
       asString(savingBasisMoney?.displayAmount) ?? asString(savingBasis?.displayAmount),
-    savingBasisType:
-      asString(savingBasis?.savingBasisTypeLabel) ?? asString(savingBasis?.savingBasisType),
     savingsAmountDisplay:
       asString(savingsMoney?.displayAmount) ?? asString(savings?.displayAmount),
     savingsPercent: asNumber(savings?.percentage),
     availability: asString(availability?.message) ?? asString(availability?.type),
-    availabilityType: asString(availability?.type),
-    minOrderQuantity: asNumber(availability?.minOrderQuantity),
-    maxOrderQuantity: asNumber(availability?.maxOrderQuantity),
     dealBadge: asString(dealDetails?.badge),
-    dealAccessType: asString(dealDetails?.accessType),
     dealStartTime: asString(dealDetails?.startTime),
     dealEndTime: asString(dealDetails?.endTime),
     dealPercentClaimed: asNumber(dealDetails?.percentClaimed),
-    listingType: asString(preferredListing?.type),
-    condition: conditionLabel,
     merchantName: asString(merchantInfo?.name),
     isBuyBoxWinner:
       typeof preferredListing?.isBuyBoxWinner === "boolean"
         ? preferredListing.isBuyBoxWinner
         : null,
-    browseNodes,
     features,
-  };
-}
-
-export function normalizeCreatorsVariationSummary(
-  rawJson: unknown,
-  fallbackParentAsin?: string | null
-): AmazonCreatorsVariationSummary | null {
-  const root = asRecord(rawJson);
-  const variationsResult = asRecord(root?.variationsResult);
-  const summary = asRecord(variationsResult?.variationSummary);
-  if (!summary) return null;
-
-  const priceObj = asRecord(summary.price);
-  const lowest = asRecord(priceObj?.lowestPrice);
-  const lowestMoney = asRecord(lowest?.money);
-  const highest = asRecord(priceObj?.highestPrice);
-  const highestMoney = asRecord(highest?.money);
-
-  const dimsRaw = Array.isArray(summary.variationDimensions)
-    ? summary.variationDimensions
-    : Array.isArray(summary.variationDimension)
-      ? summary.variationDimension
-      : [];
-  const variationDimensions = dimsRaw
-    .map((d) => {
-      if (typeof d === "string") return d.trim();
-      const rec = asRecord(d);
-      return asString(rec?.displayName) ?? asString(rec?.name);
-    })
-    .filter((d): d is string => Boolean(d));
-
-  const lowestPriceDisplay =
-    asString(lowestMoney?.displayAmount) ?? asString(lowest?.displayAmount);
-  const lowestPriceAmount = asNumber(lowestMoney?.amount) ?? asNumber(lowest?.amount);
-  const highestPriceDisplay =
-    asString(highestMoney?.displayAmount) ?? asString(highest?.displayAmount);
-  const highestPriceAmount = asNumber(highestMoney?.amount) ?? asNumber(highest?.amount);
-  const currency =
-    asString(lowestMoney?.currency) ??
-    asString(lowest?.currency) ??
-    asString(highestMoney?.currency) ??
-    asString(highest?.currency);
-  const variationCount = asNumber(summary.variationCount);
-
-  if (
-    !lowestPriceDisplay &&
-    lowestPriceAmount === null &&
-    !highestPriceDisplay &&
-    highestPriceAmount === null &&
-    variationDimensions.length === 0 &&
-    variationCount === null
-  ) {
-    return null;
-  }
-
-  return {
-    parentAsin: fallbackParentAsin ?? null,
-    variationCount,
-    lowestPriceDisplay,
-    lowestPriceAmount,
-    highestPriceDisplay,
-    highestPriceAmount,
-    currency,
-    variationDimensions,
   };
 }
 
@@ -1284,142 +1178,6 @@ export async function lookupAmazonCreatorsItem(
     productInfoText: buildCreatorsProductInfoText(item, options?.fallbackPriceSummary),
     featuresText: buildCreatorsFeaturesText(item) || null,
     isOutOfStock: isCreatorsItemOutOfStock(item),
-    degraded: false,
-    creatorsState: nextState,
-  };
-}
-
-/**
- * Fetches rich Creators API details for a single ASIN on demand (triggered from the Info popup),
- * including `variationSummary.price.lowestPrice` and `variationSummary.price.highestPrice`
- * via `getVariations`. When `knownItem` is supplied, skips redundant `getItems` lookup.
- */
-export async function getAmazonCreatorsItemDetails(
-  env: WorkerEnv,
-  db: D1Database,
-  params: {
-    asin: string;
-    knownItem?: AmazonCreatorsItemSummary | null;
-    now?: Date;
-  }
-): Promise<AmazonCreatorsDetailsResponse> {
-  const now = params.now ?? new Date();
-  const state = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
-
-  if (state.status !== "active") {
-    return {
-      ok: Boolean(params.knownItem),
-      item: params.knownItem ?? null,
-      variationSummary: null,
-      variationError: null,
-      degraded: true,
-      fallbackReason: describeCreatorsFallbackReason(state),
-      creatorsState: state,
-    };
-  }
-
-  const asin = extractAmazonAsinFromInput(params.asin);
-  if (!asin) {
-    return {
-      ok: false,
-      item: null,
-      variationSummary: null,
-      degraded: false,
-      creatorsState: state,
-      error: "無法辨識有效的 10 碼 ASIN",
-    };
-  }
-
-  const partnerTag = env.AMAZON_PARTNER_TAG!.trim();
-  let item = params.knownItem ?? null;
-  let calledItemsApi = false;
-
-  if (!item) {
-    const itemResp = await invokeCreatorsCatalogEndpoint(env, "getItems", {
-      itemIds: [asin],
-      itemIdType: "ASIN",
-      marketplace: AMAZON_CA_MARKETPLACE,
-      partnerTag,
-      resources: [...CREATORS_DEFAULT_RESOURCES],
-    });
-    calledItemsApi = true;
-
-    if (!itemResp.ok) {
-      const errMsg = itemResp.error || `HTTP ${itemResp.httpStatus ?? "error"}`;
-      if (itemResp.httpStatus !== 400) {
-        await recordAmazonCreatorsFailure(db, itemResp.httpStatus, errMsg, now);
-      }
-      const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
-      return {
-        ok: false,
-        item: null,
-        variationSummary: null,
-        degraded: itemResp.httpStatus !== 400,
-        fallbackReason: describeCreatorsFallbackReason(nextState) ?? errMsg,
-        creatorsState: nextState,
-        error: errMsg,
-      };
-    }
-
-    const root = asRecord(itemResp.rawJson);
-    const itemsResult = asRecord(root?.itemsResult);
-    const rawItems = Array.isArray(itemsResult?.items) ? itemsResult.items : [];
-    item = rawItems.length > 0 ? normalizeCreatorsItemSummary(rawItems[0]) : null;
-  }
-
-  if (!item) {
-    const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
-    return {
-      ok: false,
-      item: null,
-      variationSummary: null,
-      degraded: false,
-      creatorsState: nextState,
-      error: `Amazon.ca 查無此商品 (${asin})`,
-    };
-  }
-
-  // Respect Amazon Creators API 1 TPS rate limit if we just called getItems in the same request
-  if (calledItemsApi) {
-    await sleepMs(1050);
-  }
-
-  const targetVariationAsin = item.parentAsin || item.asin;
-  let variationSummary: AmazonCreatorsVariationSummary | null = null;
-  let variationError: string | null = null;
-
-  const varResp = await invokeCreatorsCatalogEndpoint(env, "getVariations", {
-    asin: targetVariationAsin,
-    marketplace: AMAZON_CA_MARKETPLACE,
-    partnerTag,
-    variationCount: 1,
-    variationPage: 1,
-    resources: [...CREATORS_VARIATION_RESOURCES],
-  });
-
-  if (varResp.ok) {
-    variationSummary = normalizeCreatorsVariationSummary(varResp.rawJson, item.parentAsin);
-    await recordAmazonCreatorsSuccess(db, now);
-  } else if (varResp.httpStatus === 400 || varResp.httpStatus === 404) {
-    // Non-variant standalone items return HTTP 400 InvalidParameterValue on getVariations;
-    // do NOT trip circuit breaker — mark cleanly as no variations.
-    variationError = null;
-    if (calledItemsApi) {
-      await recordAmazonCreatorsSuccess(db, now);
-    }
-  } else {
-    variationError = varResp.error || `HTTP ${varResp.httpStatus ?? "error"}`;
-    if (varResp.httpStatus === 401 || varResp.httpStatus === 403 || varResp.httpStatus === 429) {
-      await recordAmazonCreatorsFailure(db, varResp.httpStatus, variationError, now);
-    }
-  }
-
-  const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
-  return {
-    ok: true,
-    item,
-    variationSummary,
-    variationError,
     degraded: false,
     creatorsState: nextState,
   };

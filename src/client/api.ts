@@ -1,6 +1,4 @@
 import type {
-  AmazonCreatorsDetailsResponse,
-  AmazonCreatorsItemSummary,
   AmazonCreatorsLookupResponse,
   AmazonCreatorsOperation,
   AmazonCreatorsRuntimeState,
@@ -645,14 +643,6 @@ export const api = {
     fallbackPriceSummary?: string;
   }) =>
     request<AmazonCreatorsLookupResponse>("/api/amazon/creators/lookup", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  getAmazonCreatorsDetails: (payload: {
-    asin: string;
-    knownItem?: AmazonCreatorsItemSummary | null;
-  }) =>
-    request<AmazonCreatorsDetailsResponse>("/api/amazon/creators/details", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

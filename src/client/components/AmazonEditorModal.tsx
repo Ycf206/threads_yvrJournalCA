@@ -5,7 +5,6 @@ import {
   Eraser,
   ExternalLink,
   Flame,
-  Info,
   Link2,
   Loader2,
   RefreshCw,
@@ -22,12 +21,12 @@ import {
   type AmazonCreatorsItemSummary,
   type AmazonCreatorsRuntimeState,
   type AmazonDeal,
+  type AmazonDealOptions,
   type AmazonStructuredFields,
   type Channel,
 } from "../../shared/types";
 import { api } from "../api";
 import { buildPreviewContent, extractFirstHttpUrl, formatVancouverTime } from "../utils";
-import { AmazonProductDetailsPopup } from "./AmazonProductDetailsPopup";
 import { CharCapacityBar } from "./composer/CharCapacityBar";
 import { ComposerMediaManager } from "./composer/ComposerMediaManager";
 import { ThreadsPreviewCard, type PreviewReplyItem } from "./composer/ThreadsPreviewCard";
@@ -57,11 +56,22 @@ const EMPTY_STRUCTURED_FIELDS: Required<AmazonStructuredFields> = {
   originalPrice: "",
   savingsAmount: "",
   discountPercent: "",
+  lowestPriceDays: "",
   dealBadge: "",
   dealPercentClaimed: "",
   dealStartTime: "",
   dealEndTime: "",
   extraPromo: "",
+};
+
+const EMPTY_DEAL_OPTIONS: Required<AmazonDealOptions> = {
+  useCoupon: false,
+  couponSavings: "",
+  usePromoCode: false,
+  promoCode: "",
+  promoDiscount: "",
+  useOtherPromo: false,
+  otherPromoText: "",
 };
 
 function findShoppingChannel(channels: Channel[]): Channel | null {
@@ -147,6 +157,7 @@ function buildInitialStructuredFieldsFromDeal(
     originalPrice: deal.original_price?.trim() ?? "",
     savingsAmount,
     discountPercent,
+    lowestPriceDays: "",
     dealBadge: deal.deal_badge?.trim() ?? "",
     dealPercentClaimed: "",
     dealStartTime: "",
@@ -157,7 +168,7 @@ function buildInitialStructuredFieldsFromDeal(
 
 function buildStructuredFieldsFromCreatorsItem(
   item: AmazonCreatorsItemSummary,
-  prevExtraPromo = ""
+  prevLowestPriceDays = ""
 ): Required<AmazonStructuredFields> {
   const curNum = item.priceAmount ?? parsePriceNumber(item.priceDisplay);
   const origNum = parsePriceNumber(item.savingBasisDisplay);
@@ -182,11 +193,12 @@ function buildStructuredFieldsFromCreatorsItem(
     originalPrice: item.savingBasisDisplay?.trim() ?? "",
     savingsAmount,
     discountPercent,
+    lowestPriceDays: prevLowestPriceDays,
     dealBadge: item.dealBadge?.trim() ?? "",
     dealPercentClaimed: claimedPct,
     dealStartTime: formatDealIsoToInput(item.dealStartTime),
     dealEndTime: formatDealIsoToInput(item.dealEndTime),
-    extraPromo: prevExtraPromo,
+    extraPromo: "",
   };
 }
 
@@ -231,10 +243,14 @@ export function AmazonEditorModal({
       : extractFeaturesOnlyFromDeal(deal)
   );
 
-  // Manual URL/ASIN quick lookup + live Creators API verification + product details popup
+  // 額外優惠選項（勾選：頁面優惠券、結帳輸入優惠碼、其他優惠）
+  const [dealOptions, setDealOptions] = useState<Required<AmazonDealOptions>>({
+    ...EMPTY_DEAL_OPTIONS,
+  });
+
+  // Manual URL/ASIN quick lookup + live Creators API verification
   const [manualLookupInput, setManualLookupInput] = useState("");
   const [manualLookupBusy, setManualLookupBusy] = useState(false);
-  const [detailsPopupOpen, setDetailsPopupOpen] = useState(false);
   const [liveVerify, setLiveVerify] = useState<LiveVerifyState>(() => ({
     status: deal?.creators_item ? "verified" : "idle",
     item: deal?.creators_item ?? null,
@@ -286,7 +302,7 @@ export function AmazonEditorModal({
 
       if (forceApply || !structuredDirtyRef.current) {
         setStructuredFields((prev) =>
-          buildStructuredFieldsFromCreatorsItem(item, prev.extraPromo)
+          buildStructuredFieldsFromCreatorsItem(item, prev.lowestPriceDays)
         );
       }
 
@@ -435,7 +451,6 @@ export function AmazonEditorModal({
     }
   }
 
-  const activeAsin = liveVerify.item?.asin || deal?.asin || null;
   const cleanPaidLink = paidLink.trim().replace(/^Paid\s+link\s*:\s*/i, "").trim();
   const effectiveLinkInFirstReply = Boolean(cleanPaidLink && linkInFirstReply);
   const appendPaidLinkToBody = Boolean(cleanPaidLink && !linkInFirstReply);
@@ -501,6 +516,7 @@ export function AmazonEditorModal({
         ? buildStructuredFieldsFromCreatorsItem(liveVerify.item)
         : buildInitialStructuredFieldsFromDeal(deal)
     );
+    setDealOptions({ ...EMPTY_DEAL_OPTIONS });
     setProductInfo(liveVerify.featuresText || extractFeaturesOnlyFromDeal(deal));
     setContent("");
     history.resetHistory("");
@@ -522,6 +538,7 @@ export function AmazonEditorModal({
         paidLink: cleanPaidLink,
         channelId: selectedChannel?.id ?? null,
         structuredFields,
+        dealOptions,
       });
       history.recordVersion(content, res.content);
       setContent(res.content);
@@ -614,7 +631,6 @@ export function AmazonEditorModal({
   // Keyboard shortcuts: Esc to close, Cmd/Ctrl+Enter to publish
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (detailsPopupOpen) return;
       if (e.key === "Escape" && !publishing && !generating) {
         onClose();
         return;
@@ -626,7 +642,7 @@ export function AmazonEditorModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [detailsPopupOpen, publishing, generating, onClose, handlePublish]);
+  }, [publishing, generating, onClose, handlePublish]);
 
   const shouldRenderPreview = isDesktop || mobilePane === "preview";
 
@@ -674,17 +690,6 @@ export function AmazonEditorModal({
                 預覽
               </button>
             </div>
-            {activeAsin && (
-              <button
-                type="button"
-                onClick={() => setDetailsPopupOpen(true)}
-                title="查看 Creators API 商品詳情與子變體價格"
-                aria-label="查看 Creators API 商品詳情"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-              >
-                <Info className="h-4 w-4" />
-              </button>
-            )}
             <button
               type="button"
               onClick={handleResetForm}
@@ -878,32 +883,21 @@ export function AmazonEditorModal({
                     </span>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {(structuredDirtyRef.current || productInfoDirtyRef.current) && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          productTitleDirtyRef.current = false;
-                          structuredDirtyRef.current = false;
-                          productInfoDirtyRef.current = false;
-                          applyCreatorsItemToFields(liveVerify.item!, true);
-                          notify("info", "已套用官方即時商品資料");
-                        }}
-                        className="rounded-md border border-current/25 bg-white/80 px-2 py-0.5 text-[10px] font-semibold hover:bg-white"
-                      >
-                        套用最新資料
-                      </button>
-                    )}
+                  {(structuredDirtyRef.current || productInfoDirtyRef.current) && (
                     <button
                       type="button"
-                      onClick={() => setDetailsPopupOpen(true)}
-                      title="檢視完整 Creators API 商品與變體詳情"
-                      aria-label="檢視完整商品詳情"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-current/20 bg-white/80 hover:bg-white"
+                      onClick={() => {
+                        productTitleDirtyRef.current = false;
+                        structuredDirtyRef.current = false;
+                        productInfoDirtyRef.current = false;
+                        applyCreatorsItemToFields(liveVerify.item!, true);
+                        notify("info", "已套用官方即時商品資料");
+                      }}
+                      className="shrink-0 rounded-md border border-current/25 bg-white/80 px-2 py-0.5 text-[10px] font-semibold hover:bg-white"
                     >
-                      <Info className="h-3.5 w-3.5" />
+                      套用最新資料
                     </button>
-                  </div>
+                  )}
                 </div>
               )}
 
@@ -1021,8 +1015,8 @@ export function AmazonEditorModal({
                 </div>
               </div>
 
-              {/* 3.4: Split Structured Price & Promo Input Grid (replaces old 優惠選項 checkboxes) */}
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              {/* Structured Price, Lowest-Price Record & Promo Input Grid */}
+              <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">商品價格與促銷資料</span>
                   {hasAnyStructuredData && (
@@ -1077,17 +1071,26 @@ export function AmazonEditorModal({
                     mono
                   />
                   <StructuredFieldInput
-                    label="活動已被搶購 %"
-                    value={structuredFields.dealPercentClaimed}
-                    onChange={(v) => updateStructuredField("dealPercentClaimed", v)}
-                    placeholder="例：38%"
-                    mono
+                    label="多少天最低價"
+                    value={structuredFields.lowestPriceDays}
+                    onChange={(v) => updateStructuredField("lowestPriceDays", v)}
+                    placeholder="例：30 或 歷史最低"
                   />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
                   <StructuredFieldInput
                     label="促銷活動徽章"
                     value={structuredFields.dealBadge}
                     onChange={(v) => updateStructuredField("dealBadge", v)}
                     placeholder="例：Limited time deal"
+                  />
+                  <StructuredFieldInput
+                    label="活動已被搶購 %"
+                    value={structuredFields.dealPercentClaimed}
+                    onChange={(v) => updateStructuredField("dealPercentClaimed", v)}
+                    placeholder="例：38%"
+                    mono
                   />
                   <StructuredFieldInput
                     label="促銷開始時間"
@@ -1103,12 +1106,115 @@ export function AmazonEditorModal({
                   />
                 </div>
 
-                <StructuredFieldInput
-                  label="額外優惠補充（優惠券／優惠碼，API 不提供頁面勾選優惠券）"
-                  value={structuredFields.extraPromo}
-                  onChange={(v) => updateStructuredField("extraPromo", v)}
-                  placeholder="選填：如「勾選頁面優惠券再減 $10」或「結帳輸入優惠碼 SAVE20 享額外 20% OFF」"
-                />
+                {/* Extra Promo Options Checkboxes (Coupon, Promo Code, Other) */}
+                <div className="space-y-2 border-t border-slate-200/80 pt-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-slate-600">額外優惠選項</span>
+                    {(dealOptions.useCoupon ||
+                      dealOptions.usePromoCode ||
+                      dealOptions.useOtherPromo) && (
+                      <button
+                        type="button"
+                        onClick={() => setDealOptions({ ...EMPTY_DEAL_OPTIONS })}
+                        title="清除額外優惠選項"
+                        aria-label="清除額外優惠選項"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+                      >
+                        <Eraser className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 1. 頁面優惠券 */}
+                  <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={dealOptions.useCoupon}
+                        onChange={(e) =>
+                          setDealOptions((prev) => ({ ...prev, useCoupon: e.target.checked }))
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      />
+                      頁面優惠券
+                    </label>
+                    {dealOptions.useCoupon && (
+                      <div className="mt-2">
+                        <StructuredFieldInput
+                          label="優惠金額"
+                          value={dealOptions.couponSavings}
+                          onChange={(v) =>
+                            setDealOptions((prev) => ({ ...prev, couponSavings: v }))
+                          }
+                          placeholder="例：$10 或 15% OFF"
+                          mono
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2. 結帳輸入優惠碼 */}
+                  <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={dealOptions.usePromoCode}
+                        onChange={(e) =>
+                          setDealOptions((prev) => ({ ...prev, usePromoCode: e.target.checked }))
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      />
+                      結帳輸入優惠碼
+                    </label>
+                    {dealOptions.usePromoCode && (
+                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <StructuredFieldInput
+                          label="優惠碼"
+                          value={dealOptions.promoCode}
+                          onChange={(v) => setDealOptions((prev) => ({ ...prev, promoCode: v }))}
+                          placeholder="例：SAVE20"
+                          mono
+                        />
+                        <StructuredFieldInput
+                          label="優惠碼優惠"
+                          value={dealOptions.promoDiscount}
+                          onChange={(v) =>
+                            setDealOptions((prev) => ({ ...prev, promoDiscount: v }))
+                          }
+                          placeholder="例：20% OFF 或 減 $15"
+                          mono
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 3. 其他優惠 */}
+                  <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">
+                    <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-800">
+                      <input
+                        type="checkbox"
+                        checked={dealOptions.useOtherPromo}
+                        onChange={(e) =>
+                          setDealOptions((prev) => ({ ...prev, useOtherPromo: e.target.checked }))
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                      />
+                      其他優惠
+                    </label>
+                    {dealOptions.useOtherPromo && (
+                      <div className="mt-2">
+                        <StructuredFieldInput
+                          label="其他優惠說明"
+                          value={dealOptions.otherPromoText}
+                          onChange={(v) =>
+                            setDealOptions((prev) => ({ ...prev, otherPromoText: v }))
+                          }
+                          placeholder="例：Subscribe & Save 再減 10% / 買二送一"
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
 
               {/* Product Info (商品重點 ONLY) */}
@@ -1275,15 +1381,6 @@ export function AmazonEditorModal({
           </div>
         </div>
       </div>
-
-      <AmazonProductDetailsPopup
-        open={detailsPopupOpen}
-        asin={activeAsin}
-        knownItem={liveVerify.item}
-        fallbackTitle={productTitle || deal?.title || null}
-        onStateChange={setCreatorsState}
-        onClose={() => setDetailsPopupOpen(false)}
-      />
     </div>
   );
 }

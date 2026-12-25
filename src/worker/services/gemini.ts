@@ -978,7 +978,7 @@ export function buildAmazonGeminiSystemInstruction(params: {
       params.maxBodyLength,
       "系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元"
     ),
-    "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方另有提供【額外優惠選項】（例如結帳優惠碼或頁面優惠券），務必一併清楚寫出優惠碼、額外折扣或優惠券節省金額與使用方式，切勿遺漏（若下方風格清單對標題或價格格式另有要求，請優先依風格清單執行）。",
+    "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方有提供【目前價格紀錄】（例如近 30 天最低價／歷史最低價）或【額外優惠選項】（例如頁面優惠券、結帳優惠碼或其他優惠），務必一併清楚寫出低價紀錄、優惠碼、額外折扣、優惠券節省金額與使用方式，切勿遺漏（若下方風格清單對標題或價格格式另有要求，請優先依風格清單執行）。",
     "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
   );
 
@@ -1017,6 +1017,11 @@ export function buildAmazonUserPrompt(params: {
     if (sf.originalPrice?.trim()) structuredLines.push(`- 原價：${sf.originalPrice.trim()}`);
     if (sf.savingsAmount?.trim()) structuredLines.push(`- 節省差額：${sf.savingsAmount.trim()}`);
     if (sf.discountPercent?.trim()) structuredLines.push(`- 折扣百分比：${sf.discountPercent.trim()}`);
+    if (sf.lowestPriceDays?.trim()) {
+      const rawLowest = sf.lowestPriceDays.trim();
+      const formattedLowest = /^\d+$/.test(rawLowest) ? `近 ${rawLowest} 天最低價` : rawLowest;
+      structuredLines.push(`- 目前價格紀錄：${formattedLowest}`);
+    }
     if (sf.dealBadge?.trim()) structuredLines.push(`- 促銷活動徽章：${sf.dealBadge.trim()}`);
     if (sf.dealPercentClaimed?.trim()) {
       structuredLines.push(`- 活動已被搶購百分比：${sf.dealPercentClaimed.trim()}`);
@@ -1029,26 +1034,33 @@ export function buildAmazonUserPrompt(params: {
   }
 
   const dealLines: string[] = [];
+  if (params.dealOptions?.useCoupon) {
+    const savings = params.dealOptions.couponSavings?.trim() ?? "";
+    if (savings) {
+      dealLines.push(`- 頁面優惠券（Coupon）：勾選商品頁面優惠券可再節省 ${savings}`);
+    } else {
+      dealLines.push("- 頁面優惠券（Coupon）：請提醒讀者記得勾選商品頁面的優惠券");
+    }
+  }
+
   if (params.dealOptions?.usePromoCode) {
     const code = params.dealOptions.promoCode?.trim() ?? "";
     const discount = params.dealOptions.promoDiscount?.trim() ?? "";
     if (code && discount) {
-      dealLines.push(`- 結帳時使用優惠碼：輸入優惠碼「${code}」可享額外優惠 ${discount}`);
+      dealLines.push(`- 結帳輸入優惠碼：輸入優惠碼「${code}」可享額外優惠 ${discount}`);
     } else if (code) {
-      dealLines.push(`- 結帳時使用優惠碼：結帳時輸入優惠碼「${code}」`);
+      dealLines.push(`- 結帳輸入優惠碼：結帳時輸入優惠碼「${code}」`);
     } else if (discount) {
-      dealLines.push(`- 結帳時使用優惠碼：可享額外優惠 ${discount}`);
+      dealLines.push(`- 結帳輸入優惠碼：可享額外優惠 ${discount}`);
     } else {
-      dealLines.push("- 結帳時使用優惠碼（請提醒讀者結帳時套用商品頁面顯示的優惠碼）");
+      dealLines.push("- 結帳輸入優惠碼（請提醒讀者結帳時套用商品頁面顯示的優惠碼）");
     }
   }
 
-  if (params.dealOptions?.useCoupon) {
-    const savings = params.dealOptions.couponSavings?.trim() ?? "";
-    if (savings) {
-      dealLines.push(`- 優惠券（Coupon）：勾選商品頁面優惠券可再節省 ${savings}`);
-    } else {
-      dealLines.push("- 優惠券（Coupon）：請提醒讀者記得勾選商品頁面的優惠券");
+  if (params.dealOptions?.useOtherPromo) {
+    const otherText = params.dealOptions.otherPromoText?.trim() ?? "";
+    if (otherText) {
+      dealLines.push(`- 其他額外優惠：${otherText}`);
     }
   }
 
