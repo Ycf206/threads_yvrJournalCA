@@ -267,6 +267,7 @@ export interface AmazonDealsSyncResult {
   todayDate: string;
   syncedAt: string;
   prunedExpired: number;
+  skippedDisabled?: boolean;
   enrichedCount?: number;
   creatorsFallback?: boolean;
   feeds: Record<
@@ -295,6 +296,7 @@ export function getAmazonTombstoneCutoffDate(now: Date = new Date()): string {
  * Syncs due CamelCamelCamel CA RSS feeds into `amazon_deals`:
  * - Per-feed smart cadence: `recent` every 10m, `popular` every 1h, `daily` every 6h
  *   (all 3 feeds sync immediately on manual refresh or Vancouver midnight rollover).
+ * - Respects `amazon_camel_enabled` (paused when false — still cleans up expired rows without calling CamelCamelCamel).
  * - Purges previous-day un-published/un-deleted rows (`fetched_date < today`), while retaining
  *   `is_deleted = 1` / `status = 'published'` tombstones for 7 days so multi-day `daily` chart
  *   items that were already published or deleted never reappear the next day.
@@ -316,6 +318,7 @@ export async function syncAmazonDeals(
     db.prepare(
       `SELECT key, value FROM system_settings
        WHERE key IN (
+         'amazon_camel_enabled',
          'amazon_deals_last_sync_date',
          'amazon_deals_last_synced_at',
          'amazon_deals_sync_at_popular',
@@ -349,10 +352,27 @@ export async function syncAmazonDeals(
       r.value,
     ])
   );
+  const camelEnabled = (metaMap.get("amazon_camel_enabled") ?? "false") === "true";
   const lastSyncDate = metaMap.get("amazon_deals_last_sync_date") ?? null;
   const isNewDay = lastSyncDate !== todayDate;
   const prunedExpired =
     Number(pruneActiveRes.meta?.changes ?? 0) + Number(pruneTombRes.meta?.changes ?? 0);
+
+  const feedSummary: AmazonDealsSyncResult["feeds"] = {
+    popular: { ok: true, fetched: 0, inserted: 0, skipped: true },
+    recent: { ok: true, fetched: 0, inserted: 0, skipped: true },
+    daily: { ok: true, fetched: 0, inserted: 0, skipped: true },
+  };
+
+  if (!camelEnabled) {
+    return {
+      todayDate,
+      syncedAt: metaMap.get("amazon_deals_last_synced_at") ?? nowIso,
+      prunedExpired,
+      skippedDisabled: true,
+      feeds: feedSummary,
+    };
+  }
 
   const dueFeeds = AMAZON_DEAL_FEEDS.filter(
     (feed) =>
@@ -360,12 +380,6 @@ export async function syncAmazonDeals(
       isNewDay ||
       isAmazonFeedDue(metaMap.get(feed.syncSettingKey), feed.syncIntervalMinutes, nowMs)
   );
-
-  const feedSummary: AmazonDealsSyncResult["feeds"] = {
-    popular: { ok: true, fetched: 0, inserted: 0, skipped: true },
-    recent: { ok: true, fetched: 0, inserted: 0, skipped: true },
-    daily: { ok: true, fetched: 0, inserted: 0, skipped: true },
-  };
 
   if (dueFeeds.length === 0) {
     return {

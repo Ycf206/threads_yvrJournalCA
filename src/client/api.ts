@@ -98,6 +98,7 @@ export interface AmazonDealsResponse {
   daily: AmazonDeal[];
   todayDate: string;
   lastSyncedAt: string | null;
+  camelEnabled?: boolean;
   creatorsState?: AmazonCreatorsRuntimeState;
 }
 

@@ -777,11 +777,16 @@ export function App() {
                   <AmazonTab
                     initialStyleReference={status.amazonStyleReference}
                     initialWritingRules={status.amazonWritingRules}
+                    initialCamelEnabled={status.amazonCamelEnabled}
                     initialCreatorsState={status.amazonCreators}
+                    secrets={status.secrets}
                     refreshSignal={refreshSignal}
                     removedDealNotice={removedAmazonDealNotice}
                     onOpenAmazonEditor={handleOpenAmazonEditor}
                     onStyleSettingsSaved={handleAmazonStyleSaved}
+                    onRefreshStatus={async () => {
+                      await loadBootstrap({ silent: true });
+                    }}
                     notify={notify}
                   />
                 )}

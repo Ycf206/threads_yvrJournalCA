@@ -403,6 +403,7 @@ async function buildSystemStatusFromData(
     publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
     amazonWritingRules: settings.amazon_writing_rules,
+    amazonCamelEnabled: settings.amazon_camel_enabled,
     amazonCreators: computeAmazonCreatorsRuntimeState(env, {
       enabled: settings.amazon_creators_enabled,
       cooldownUntil: settings.amazon_creators_cooldown_until,
@@ -755,6 +756,7 @@ app.put("/api/settings", async (c) => {
     geminiWritingRules: string[];
     amazonStyleReference: string;
     amazonWritingRules: string[];
+    amazonCamelEnabled: boolean;
     amazonCreatorsEnabled: boolean;
     eventStyleReference: string;
     eventWritingRules: string[];
@@ -824,6 +826,9 @@ app.put("/api/settings", async (c) => {
       .filter(Boolean)
       .slice(0, 30);
     updates.push(["amazon_writing_rules", JSON.stringify(cleaned)]);
+  }
+  if (typeof body.amazonCamelEnabled === "boolean") {
+    updates.push(["amazon_camel_enabled", String(body.amazonCamelEnabled)]);
   }
   if (typeof body.amazonCreatorsEnabled === "boolean") {
     updates.push(["amazon_creators_enabled", String(body.amazonCreatorsEnabled)]);
@@ -3314,6 +3319,7 @@ app.get("/api/amazon/deals", async (c) => {
   const metaRows = await c.env.DB.prepare(
     `SELECT key, value FROM system_settings
      WHERE key IN (
+       'amazon_camel_enabled',
        'amazon_deals_last_synced_at',
        'amazon_deals_last_sync_date',
        'amazon_deals_sync_at_popular',
@@ -3322,6 +3328,7 @@ app.get("/api/amazon/deals", async (c) => {
      )`
   ).all<{ key: string; value: string }>();
   const metaMap = new Map(metaRows.results.map((r) => [r.key, r.value]));
+  const camelEnabled = (metaMap.get("amazon_camel_enabled") ?? "false") === "true";
   let lastSyncedAt = metaMap.get("amazon_deals_last_synced_at") ?? null;
   const lastSyncDate = metaMap.get("amazon_deals_last_sync_date") ?? null;
 
@@ -3331,7 +3338,7 @@ app.get("/api/amazon/deals", async (c) => {
       isAmazonFeedDue(metaMap.get(feed.syncSettingKey), feed.syncIntervalMinutes, nowMs)
     );
 
-  if (anyFeedDue) {
+  if (camelEnabled && anyFeedDue) {
     try {
       const synced = await syncAmazonDeals(c.env.DB, { env: c.env, now, manual: false });
       lastSyncedAt = synced.syncedAt;
@@ -3352,6 +3359,7 @@ app.get("/api/amazon/deals", async (c) => {
   return c.json({
     ...listed,
     lastSyncedAt,
+    camelEnabled,
     creatorsState,
   });
 });
@@ -3359,6 +3367,12 @@ app.get("/api/amazon/deals", async (c) => {
 app.post("/api/amazon/deals/sync", async (c) => {
   try {
     const result = await syncAmazonDeals(c.env.DB, { env: c.env, manual: true });
+    if (result.skippedDisabled) {
+      return c.json(
+        { ok: false, error: "CamelCamelCamel 同步目前已暫停，請先於右上角 Amazon 設定開啟後再手動同步" },
+        400
+      );
+    }
     const creatorsState = await getAmazonCreatorsRuntimeState(c.env.DB, c.env);
     return c.json({ ok: true, ...result, creatorsState });
   } catch (err) {

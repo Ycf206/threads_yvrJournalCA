@@ -23,6 +23,7 @@ interface AmazonOfficialSearchPanelProps {
   onSelectItemForEditor: (syntheticDeal: AmazonDeal) => void;
   onStateChange: (nextState: AmazonCreatorsRuntimeState) => void;
   onSwitchToDeals: () => void;
+  onOpenSettings?: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -104,6 +105,7 @@ export function AmazonOfficialSearchPanel({
   onSelectItemForEditor,
   onStateChange,
   onSwitchToDeals,
+  onOpenSettings,
   notify,
 }: AmazonOfficialSearchPanelProps) {
   const [keywords, setKeywords] = useState("");
@@ -179,9 +181,9 @@ export function AmazonOfficialSearchPanel({
                     : "Amazon Creators API 暫時進入冷卻狀態（已自動降級）"}
             </p>
             <p className="text-amber-800/90 leading-relaxed">
-              系統已自動切換為 <strong>CamelCamelCamel 基礎模式</strong>，不影響「優惠清單」與手動建立帖文。
+              你可以於右上角「Amazon 設定」調整 Amazon Creators API 開關、測試連線或解除冷卻。
               {creatorsState.cooldownUntil && (
-                <> 預計於 {formatVancouverTime(creatorsState.cooldownUntil)} 後自動重試，或隨時至「設定」頁重新檢測恢復。</>
+                <> 預計於 {formatVancouverTime(creatorsState.cooldownUntil)} 後自動重試。</>
               )}
             </p>
             {creatorsState.lastError && (
@@ -191,7 +193,16 @@ export function AmazonOfficialSearchPanel({
             )}
           </div>
         </div>
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end gap-2">
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-amber-900 hover:bg-amber-100"
+            >
+              開啟 Amazon 設定
+            </button>
+          )}
           <button
             type="button"
             onClick={onSwitchToDeals}

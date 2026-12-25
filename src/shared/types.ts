@@ -523,25 +523,73 @@ export interface AmazonCreatorsRuntimeState {
   lastSuccessAt: string | null;
 }
 
+/**
+ * Official SearchIndex allowlist for Amazon Canada (www.amazon.ca) Creators API.
+ * Source: https://affiliate-program.amazon.com/creatorsapi/docs/en-us/locale-reference/canada
+ */
+export const AMAZON_CA_VALID_SEARCH_INDICES = [
+  "All",
+  "Apparel",
+  "Automotive",
+  "Baby",
+  "Beauty",
+  "Books",
+  "Classical",
+  "Electronics",
+  "EverythingElse",
+  "ForeignBooks",
+  "GardenAndOutdoor",
+  "GiftCards",
+  "GroceryAndGourmetFood",
+  "Handmade",
+  "HealthPersonalCare",
+  "HomeAndKitchen",
+  "Industrial",
+  "Jewelry",
+  "KindleStore",
+  "Luggage",
+  "LuxuryBeauty",
+  "MobileApps",
+  "MoviesAndTV",
+  "Music",
+  "MusicalInstruments",
+  "OfficeProducts",
+  "PetSupplies",
+  "Shoes",
+  "Software",
+  "SportsAndOutdoors",
+  "ToolsAndHomeImprovement",
+  "ToysAndGames",
+  "VHS",
+  "VideoGames",
+  "Watches",
+] as const;
+
+export type AmazonCaSearchIndex = (typeof AMAZON_CA_VALID_SEARCH_INDICES)[number];
+
 export const AMAZON_CREATORS_SEARCH_CATEGORIES: ReadonlyArray<{
-  value: string;
+  value: AmazonCaSearchIndex;
   label: string;
 }> = [
   { value: "All", label: "全部分類" },
-  { value: "Electronics", label: "電子產品" },
-  { value: "Computers", label: "電腦周邊" },
+  { value: "Electronics", label: "電子與電腦" },
   { value: "HomeAndKitchen", label: "居家廚房" },
-  { value: "Kitchen", label: "廚具餐廚" },
+  { value: "GroceryAndGourmetFood", label: "食品雜貨" },
   { value: "Beauty", label: "美妝保養" },
   { value: "HealthPersonalCare", label: "健康個護" },
-  { value: "Fashion", label: "服飾鞋包" },
+  { value: "Apparel", label: "服飾配件" },
+  { value: "Shoes", label: "鞋履手袋" },
+  { value: "Luggage", label: "箱包旅遊" },
   { value: "SportsAndOutdoors", label: "運動戶外" },
+  { value: "GardenAndOutdoor", label: "園藝庭院" },
+  { value: "ToolsAndHomeImprovement", label: "工具家裝" },
+  { value: "Automotive", label: "汽車用品" },
   { value: "ToysAndGames", label: "玩具遊戲" },
   { value: "Baby", label: "嬰幼兒" },
   { value: "PetSupplies", label: "寵物用品" },
   { value: "OfficeProducts", label: "辦公文具" },
-  { value: "ToolsAndHomeImprovement", label: "工具家裝" },
   { value: "VideoGames", label: "電玩遊戲" },
+  { value: "Books", label: "圖書" },
 ];
 
 export type AmazonCreatorsSortBy =
@@ -590,6 +638,7 @@ export interface SystemStatus {
   publishedPostsCount: number;
   amazonStyleReference: string;
   amazonWritingRules: string[];
+  amazonCamelEnabled: boolean;
   amazonCreators: AmazonCreatorsRuntimeState;
   eventStyleReference: string;
   eventWritingRules: string[];

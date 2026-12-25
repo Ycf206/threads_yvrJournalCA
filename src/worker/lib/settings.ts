@@ -28,6 +28,7 @@ export interface SettingsMap {
   gemini_file_search_last_error: string | null;
   amazon_style_reference: string;
   amazon_writing_rules: string[];
+  amazon_camel_enabled: boolean;
   amazon_creators_enabled: boolean;
   amazon_creators_cooldown_until: string | null;
   amazon_creators_cooldown_reason: "ineligible" | "rate_limit" | "error" | null;
@@ -188,6 +189,7 @@ export function parseSettingsRows(
     gemini_file_search_last_error: raw.get("gemini_file_search_last_error")?.trim() || null,
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
+    amazon_camel_enabled: (raw.get("amazon_camel_enabled") ?? "false") === "true",
     amazon_creators_enabled: (raw.get("amazon_creators_enabled") ?? "true") !== "false",
     amazon_creators_cooldown_until: raw.get("amazon_creators_cooldown_until")?.trim() || null,
     amazon_creators_cooldown_reason: (() => {

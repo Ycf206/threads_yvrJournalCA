@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { estimateFreeTierQuota } from "../../shared/quota";
 import {
+  AMAZON_CA_VALID_SEARCH_INDICES,
+  AMAZON_CREATORS_SEARCH_CATEGORIES,
   DEFAULT_AMAZON_WRITING_RULES,
   DEFAULT_EVENT_WRITING_RULES,
   DEFAULT_FLYER_WRITING_RULES,
@@ -29,12 +31,14 @@ import {
   isAmazonFeedDue,
   parseCamelPubDate,
   parseCamelRssXml,
+  syncAmazonDeals,
 } from "../services/amazonDeals";
 import {
   AMAZON_CA_MARKETPLACE,
   buildCreatorsCatalogRequest,
   buildCreatorsPriceSummary,
   buildCreatorsProductInfoText,
+  CATEGORY_FALLBACK_KEYWORDS,
   classifyAmazonCreatorsFailure,
   clearAmazonCreatorsTokenCache,
   computeAmazonCreatorsRuntimeState,
@@ -44,6 +48,7 @@ import {
   extractAmazonAsinsFromInput,
   isCreatorsItemOutOfStock,
   lookupAmazonCreatorsItem,
+  normalizeAmazonCaSearchIndex,
   normalizeCreatorsItemSummary,
   searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
@@ -3497,6 +3502,140 @@ describe("Thread chain & first-reply link helpers", () => {
       expect(updateCalls).toHaveLength(1);
       expect(updateCalls[0].args[0]).toBe("ch_traffic");
       expect(updateCalls[0].args[8]).toBe("apr_regen_1");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("ensures every Amazon Creators search category is valid for www.amazon.ca and maps legacy US indices cleanly", () => {
+    const validSet = new Set<string>(AMAZON_CA_VALID_SEARCH_INDICES);
+    expect(AMAZON_CREATORS_SEARCH_CATEGORIES.length).toBeGreaterThanOrEqual(12);
+    for (const cat of AMAZON_CREATORS_SEARCH_CATEGORIES) {
+      expect(validSet.has(cat.value)).toBe(true);
+      expect(CATEGORY_FALLBACK_KEYWORDS[cat.value]?.trim()).toBeTruthy();
+    }
+
+    // Legacy US-only indices must never be forwarded verbatim to www.amazon.ca
+    expect(normalizeAmazonCaSearchIndex("Kitchen")).toBe("HomeAndKitchen");
+    expect(normalizeAmazonCaSearchIndex("Computers")).toBe("Electronics");
+    expect(normalizeAmazonCaSearchIndex("Fashion")).toBe("Apparel");
+    expect(normalizeAmazonCaSearchIndex("NonExistentCategory")).toBe("All");
+    expect(normalizeAmazonCaSearchIndex("HomeAndKitchen")).toBe("HomeAndKitchen");
+  });
+
+  it("remaps legacy Kitchen category to HomeAndKitchen and retries on HTTP 400 ValidationException when keywords are omitted", async () => {
+    clearAmazonCreatorsTokenCache();
+    const settingsStore = new Map<string, string>([["amazon_creators_enabled", "true"]]);
+    const fakeDb = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          all: async () => ({
+            results: Array.from(settingsStore.entries()).map(([key, value]) => ({ key, value })),
+          }),
+          run: async () => ({ meta: { changes: 1 } }),
+          sql,
+          args,
+        }),
+        all: async () => ({
+          results: Array.from(settingsStore.entries()).map(([key, value]) => ({ key, value })),
+        }),
+      }),
+      batch: async (stmts: Array<{ sql?: string; args?: unknown[] }>) => {
+        for (const stmt of stmts) {
+          if (stmt.sql?.includes("INSERT INTO system_settings") && stmt.args) {
+            settingsStore.set(String(stmt.args[0]), String(stmt.args[1]));
+          }
+        }
+        return stmts.map(() => ({ meta: { changes: 1 } }));
+      },
+    } as unknown as D1Database;
+
+    const env = {
+      AMAZON_CREDENTIAL_ID: "cred-id-ca",
+      AMAZON_CREDENTIAL_SECRET: "cred-secret-ca",
+      AMAZON_PARTNER_TAG: "yvrjournal-20",
+    } as unknown as Parameters<typeof searchAmazonCreatorsItems>[0];
+
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.includes("/oauth2/token") || url.includes("/auth/o2/token")) {
+          return new Response(JSON.stringify({ access_token: "tok-ca-val", expires_in: 3600 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        sentPayloads.push(body);
+        if (!body.keywords) {
+          return new Response(
+            JSON.stringify({ type: "ValidationException", message: "Request validation failed." }),
+            { status: 400, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            searchResult: {
+              totalResultCount: 1,
+              items: [
+                {
+                  asin: "B00KITCHEN1",
+                  itemInfo: { title: { displayValue: "Instant Pot Duo 7-in-1" } },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      });
+
+    try {
+      const res = await searchAmazonCreatorsItems(env, fakeDb, {
+        searchIndex: "Kitchen",
+        sortBy: "Featured",
+        now: new Date("2026-12-25T16:00:00.000Z"),
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.usedFallbackKeyword).toBe("home kitchen");
+      expect(res.items).toHaveLength(1);
+      expect(sentPayloads).toHaveLength(2);
+      expect(sentPayloads[0].searchIndex).toBe("HomeAndKitchen");
+      expect(sentPayloads[1].searchIndex).toBe("HomeAndKitchen");
+      expect(sentPayloads[1].keywords).toBe("home kitchen");
+    } finally {
+      fetchSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
+    }
+  });
+
+  it("skips CamelCamelCamel RSS network requests when amazon_camel_enabled is false", async () => {
+    const fakeDb = {
+      prepare: (sql: string) => ({
+        bind: () => ({ sql }),
+        sql,
+      }),
+      batch: async () => [
+        { results: [{ key: "amazon_camel_enabled", value: "false" }] },
+        { meta: { changes: 2 } },
+        { meta: { changes: 0 } },
+      ],
+    } as unknown as D1Database;
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    try {
+      const result = await syncAmazonDeals(fakeDb, {
+        manual: false,
+        now: new Date("2026-12-25T16:00:00.000Z"),
+      });
+      expect(result.skippedDisabled).toBe(true);
+      expect(result.prunedExpired).toBe(2);
+      expect(result.feeds.popular.skipped).toBe(true);
+      expect(result.feeds.recent.skipped).toBe(true);
+      expect(result.feeds.daily.skipped).toBe(true);
+      expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }

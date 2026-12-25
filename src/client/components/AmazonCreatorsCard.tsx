@@ -153,35 +153,46 @@ export function AmazonCreatorsCard({
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={testing}
-          onClick={() => void handleRunTest()}
-          title="測試 Amazon Creators API 連線"
-          aria-label="測試 Amazon Creators API 連線"
-          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-amber-700 hover:bg-amber-50 disabled:opacity-50"
-        >
-          {testing ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Zap className="h-3.5 w-3.5" />
-          )}
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={testing}
+            onClick={() => void handleRunTest()}
+            title="測試 Amazon Creators API 連線"
+            aria-label="測試 Amazon Creators API 連線"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+          >
+            {testing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Zap className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={creatorsState.enabled}
+            aria-label="切換 Amazon Creators API 開關"
+            onClick={() => onToggleEnabled(!creatorsState.enabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none ${
+              creatorsState.enabled ? "bg-emerald-600" : "bg-slate-300"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                creatorsState.enabled ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
       </div>
 
-      {/* Integration toggle & fallback status */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-        <label className="inline-flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={creatorsState.enabled}
-            onChange={(e) => onToggleEnabled(e.target.checked)}
-            className="rounded border-slate-300"
-          />
-          套用到 Amazon 分頁（若無資格或異常將自動降級回基礎模式）
-        </label>
+      {/* Integration description & last success */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <p>開啟後啟用官方 Amazon.ca 搜尋與 ASIN 即時補價（異常或無資格時自動進入冷卻降級）。</p>
         {creatorsState.lastSuccessAt && (
-          <span className="text-[11px] text-slate-400">
+          <span className="shrink-0 text-slate-400">
             上次成功：{formatVancouverTime(creatorsState.lastSuccessAt)}
           </span>
         )}

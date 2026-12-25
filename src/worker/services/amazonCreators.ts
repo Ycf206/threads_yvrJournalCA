@@ -1,13 +1,15 @@
-import type {
-  AmazonCreatorsAuthVersion,
-  AmazonCreatorsCooldownReason,
-  AmazonCreatorsItemSummary,
-  AmazonCreatorsLookupResponse,
-  AmazonCreatorsOperation,
-  AmazonCreatorsRuntimeState,
-  AmazonCreatorsSearchResponse,
-  AmazonCreatorsSortBy,
-  AmazonCreatorsTestResult,
+import {
+  AMAZON_CA_VALID_SEARCH_INDICES,
+  type AmazonCaSearchIndex,
+  type AmazonCreatorsAuthVersion,
+  type AmazonCreatorsCooldownReason,
+  type AmazonCreatorsItemSummary,
+  type AmazonCreatorsLookupResponse,
+  type AmazonCreatorsOperation,
+  type AmazonCreatorsRuntimeState,
+  type AmazonCreatorsSearchResponse,
+  type AmazonCreatorsSortBy,
+  type AmazonCreatorsTestResult,
 } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { upsertSettingsBatch } from "../lib/settings";
@@ -35,22 +37,43 @@ export const CREATORS_DEFAULT_RESOURCES = [
   "parentASIN",
 ] as const;
 
-const CATEGORY_FALLBACK_KEYWORDS: Record<string, string> = {
+const AMAZON_CA_SEARCH_INDEX_SET = new Set<string>(AMAZON_CA_VALID_SEARCH_INDICES);
+
+// Maps deprecated US-only SearchIndex values (e.g. from stale clients) to valid amazon.ca equivalents
+const LEGACY_CA_SEARCH_INDEX_ALIASES: Record<string, AmazonCaSearchIndex> = {
+  Kitchen: "HomeAndKitchen",
+  Computers: "Electronics",
+  Fashion: "Apparel",
+};
+
+export function normalizeAmazonCaSearchIndex(raw?: string): AmazonCaSearchIndex {
+  const trimmed = (raw ?? "All").trim() || "All";
+  if (AMAZON_CA_SEARCH_INDEX_SET.has(trimmed)) {
+    return trimmed as AmazonCaSearchIndex;
+  }
+  return LEGACY_CA_SEARCH_INDEX_ALIASES[trimmed] ?? "All";
+}
+
+export const CATEGORY_FALLBACK_KEYWORDS: Record<string, string> = {
   All: "deal",
   Electronics: "electronics",
-  Computers: "computer",
   HomeAndKitchen: "home kitchen",
-  Kitchen: "kitchen",
+  GroceryAndGourmetFood: "grocery",
   Beauty: "beauty",
   HealthPersonalCare: "health",
-  Fashion: "fashion",
+  Apparel: "clothing",
+  Shoes: "shoes",
+  Luggage: "luggage",
   SportsAndOutdoors: "sports",
+  GardenAndOutdoor: "garden",
+  ToolsAndHomeImprovement: "tools",
+  Automotive: "car",
   ToysAndGames: "toys",
   Baby: "baby",
   PetSupplies: "pet",
   OfficeProducts: "office",
-  ToolsAndHomeImprovement: "tools",
   VideoGames: "video games",
+  Books: "books",
 };
 
 export const DEFAULT_CREATORS_TEST_KEYWORDS = "Sony headphones";
@@ -1221,7 +1244,7 @@ export async function searchAmazonCreatorsItems(
 
   const keywords = (params.keywords ?? "").trim();
   const brand = (params.brand ?? "").trim();
-  const searchIndex = (params.searchIndex ?? "All").trim() || "All";
+  const searchIndex = normalizeAmazonCaSearchIndex(params.searchIndex);
   const hasMinDiscount =
     typeof params.minSavingPercent === "number" &&
     Number.isFinite(params.minSavingPercent) &&
@@ -1268,13 +1291,13 @@ export async function searchAmazonCreatorsItems(
   let resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
 
   // If caller submitted dropdown filters without keywords and Creators API rejects missing primary
-  // search parameter with HTTP 400, retry once with a category-matched broad keyword.
+  // search parameter with HTTP 400 (e.g. ValidationException / MissingParameter), retry once with a category-matched broad keyword.
   if (
     !resp.ok &&
     resp.httpStatus === 400 &&
     !keywords &&
     !brand &&
-    /MissingParameter|InvalidParameter|at least one|keywords|search parameter/i.test(
+    /MissingParameter|InvalidParameter|ValidationException|at least one|keywords|search parameter/i.test(
       resp.error || ""
     )
   ) {
