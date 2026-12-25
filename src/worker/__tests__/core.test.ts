@@ -25,6 +25,7 @@ import {
   AMAZON_DEAL_FEEDS,
   deduplicateRecentAgainstDaily,
   extractAsinFromCamelUrl,
+  getAmazonTombstoneCutoffDate,
   isAmazonFeedDue,
   parseCamelPubDate,
   parseCamelRssXml,
@@ -41,9 +42,11 @@ import {
   CREATORS_LWA_TOKEN_URL_NA,
   extractAmazonAsinFromInput,
   extractAmazonAsinsFromInput,
+  getAmazonCreatorsItemDetails,
   isCreatorsItemOutOfStock,
   lookupAmazonCreatorsItem,
   normalizeCreatorsItemSummary,
+  normalizeCreatorsVariationSummary,
   searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
 } from "../services/amazonCreators";
@@ -62,6 +65,7 @@ import {
   parse604NowEventsJson,
   parseActiveVancouverEventsHtml,
   parseDestinationVancouverEvents,
+  parseDriveBcEventsJson,
   parseEcccWeatherAlertsJson,
   parseHtmlListings,
   parseMonthDayRange,
@@ -133,10 +137,10 @@ import {
   isTransientThreadsError,
   parsePostInsightsMetrics,
   pruneInsightsCache,
+  selectDeletedLocalPostIds,
   splitInsightsDateChunks,
 } from "../services/threads";
 import {
-  GEMINI_QUICK_REFINE_CHIPS,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
   type Post,
@@ -1181,8 +1185,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
   });
 
   it("supports draft-aware refinement and richer article extraction", () => {
-    expect(GEMINI_QUICK_REFINE_CHIPS.length).toBeGreaterThanOrEqual(4);
-
     const sysPrompt = buildGeminiSystemInstruction({
       maxBodyLength: 420,
       channel: null,
@@ -3077,6 +3079,325 @@ describe("Thread chain & first-reply link helpers", () => {
       expect(second.degraded).toBe(true);
       expect(second.creatorsState.status).toBe("cooldown");
       expect(fetchSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      fetchSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
+    }
+  });
+
+  it("parses DriveBC Open511 Lower Mainland events with active/cutoff filtering and structured summary", () => {
+    const payload = JSON.stringify({
+      events: [
+        {
+          id: "drivebc.ca/DBC-8001",
+          status: "ACTIVE",
+          event_type: "INCIDENT",
+          severity: "MAJOR",
+          updated: "2026-12-25T16:30:00-08:00",
+          description: "Vehicle incident on Highway 1 eastbound near Brunette Ave. Left lane blocked.",
+          roads: [
+            {
+              name: "Highway 1",
+              from: "Brunette Ave",
+              to: "Port Mann Bridge",
+              direction: "E",
+              state: "SOME_LANES_CLOSED",
+            },
+          ],
+          areas: [{ name: "Lower Mainland District" }],
+        },
+        {
+          id: "drivebc.ca/DBC-8002",
+          status: "ARCHIVED",
+          event_type: "CONSTRUCTION",
+          severity: "MINOR",
+          updated: "2026-12-25T17:00:00-08:00",
+          description: "Cleared road work should be skipped.",
+        },
+        {
+          id: "drivebc.ca/DBC-8003",
+          status: "ACTIVE",
+          event_type: "ROAD_CONDITION",
+          severity: "MINOR",
+          updated: "2026-12-23T10:00:00-08:00",
+          description: "Stale event older than retention cutoff should be skipped.",
+        },
+      ],
+    });
+
+    const items = parseDriveBcEventsJson(payload, 10, "2026-12-25T08:00:00.000Z");
+    expect(items).toHaveLength(1);
+    expect(items[0].externalId).toBe("drivebc:DBC-8001");
+    expect(items[0].title).toContain("[Highway 1]");
+    expect(items[0].priceText).toBe("重大路況");
+    expect(items[0].url).toBe("https://www.drivebc.ca/#drivebc-DBC-8001");
+    expect(items[0].summary).toContain("交通事故");
+    expect(items[0].summary).toContain("Highway 1");
+    expect(items[0].metadata?.articleText).toContain("Left lane blocked");
+  });
+
+  it("selects locally deleted Threads posts cleanly for both full and partial scans", () => {
+    const localPosts = [
+      { id: "p1", threads_post_id: "t1", published_at: "2026-12-25T10:00:00.000Z", created_at: "2026-12-25T10:00:00.000Z" },
+      { id: "p2", threads_post_id: "t2", published_at: "2026-12-24T10:00:00.000Z", created_at: "2026-12-24T10:00:00.000Z" },
+      { id: "p3", threads_post_id: "t3", published_at: "2026-12-20T10:00:00.000Z", created_at: "2026-12-20T10:00:00.000Z" },
+    ];
+    const liveIds = new Set(["t1"]);
+
+    // Full scan deletes every post absent from live Threads account
+    expect(
+      selectDeletedLocalPostIds({
+        localPosts,
+        liveIds,
+        reachedEnd: true,
+        oldestSyncedTimestampIso: "2026-12-23T00:00:00.000Z",
+      })
+    ).toEqual(["p2", "p3"]);
+
+    // Partial scan deletes only posts inside scanned window [oldestSyncedTimestampIso, now]
+    expect(
+      selectDeletedLocalPostIds({
+        localPosts,
+        liveIds,
+        reachedEnd: false,
+        oldestSyncedTimestampIso: "2026-12-23T00:00:00.000Z",
+      })
+    ).toEqual(["p2"]);
+  });
+
+  it("retains Amazon deal tombstones for 7 days, extracts extended Creators deal/variation metadata, and supports structured Amazon prompts", async () => {
+    expect(getAmazonTombstoneCutoffDate(new Date("2026-12-25T18:00:00.000Z"))).toBe("2026-12-18");
+
+    const normalized = normalizeCreatorsItemSummary({
+      asin: "B09XS7JWHH",
+      parentASIN: "B09XS7PAR1",
+      detailPageURL: "https://www.amazon.ca/dp/B09XS7JWHH?tag=yvrjournal-20",
+      itemInfo: {
+        title: { displayValue: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones" },
+        byLineInfo: { brand: { displayValue: "Sony" } },
+        features: { displayValues: ["30-hour battery", "Multipoint connection"] },
+      },
+      browseNodeInfo: {
+        browseNodes: [{ displayName: "Over-Ear Headphones" }],
+      },
+      offersV2: {
+        listings: [
+          {
+            isBuyBoxWinner: true,
+            type: "LIGHTNING_DEAL",
+            condition: { value: "New", subCondition: "New" },
+            availability: { type: "IN_STOCK", message: "In Stock", minOrderQuantity: 1, maxOrderQuantity: 3 },
+            merchantInfo: { name: "Amazon.ca" },
+            dealDetails: {
+              badge: "Limited time deal",
+              accessType: "PRIME_EXCLUSIVE",
+              startTime: "2026-12-25T08:00:00Z",
+              endTime: "2026-12-26T07:59:59Z",
+              percentClaimed: 68,
+            },
+            price: {
+              money: { displayAmount: "$348.00", amount: 348, currency: "CAD" },
+              savingBasis: {
+                savingBasisTypeLabel: "List Price",
+                money: { displayAmount: "$499.99", amount: 499.99, currency: "CAD" },
+              },
+              savings: {
+                percentage: 30,
+                money: { displayAmount: "$151.99", amount: 151.99, currency: "CAD" },
+              },
+            },
+          },
+        ],
+      },
+    });
+
+    expect(normalized?.dealBadge).toBe("Limited time deal");
+    expect(normalized?.dealAccessType).toBe("PRIME_EXCLUSIVE");
+    expect(normalized?.dealStartTime).toBe("2026-12-25T08:00:00Z");
+    expect(normalized?.dealEndTime).toBe("2026-12-26T07:59:59Z");
+    expect(normalized?.dealPercentClaimed).toBe(68);
+    expect(normalized?.listingType).toBe("LIGHTNING_DEAL");
+    expect(normalized?.condition).toBe("New");
+    expect(normalized?.browseNodes).toEqual(["Over-Ear Headphones"]);
+
+    const variation = normalizeCreatorsVariationSummary(
+      {
+        variationsResult: {
+          variationSummary: {
+            variationCount: 4,
+            variationDimensions: [{ displayName: "Colour" }],
+            price: {
+              lowestPrice: { money: { displayAmount: "$329.00", amount: 329, currency: "CAD" } },
+              highestPrice: { money: { displayAmount: "$398.00", amount: 398, currency: "CAD" } },
+            },
+          },
+        },
+      },
+      "B09XS7PAR1"
+    );
+    expect(variation).toEqual({
+      parentAsin: "B09XS7PAR1",
+      variationCount: 4,
+      lowestPriceDisplay: "$329.00",
+      lowestPriceAmount: 329,
+      highestPriceDisplay: "$398.00",
+      highestPriceAmount: 398,
+      currency: "CAD",
+      variationDimensions: ["Colour"],
+    });
+
+    const structuredPrompt = buildAmazonUserPrompt({
+      productTitle: "Sony WH-1000XM5 Wireless Noise Cancelling Headphones",
+      productInfo: "- 30-hour battery\n- Multipoint connection",
+      paidLink: "https://www.amazon.ca/dp/B09XS7JWHH?tag=yvrjournal-20",
+      structuredFields: {
+        brand: "Sony",
+        currentPrice: "$348.00",
+        originalPrice: "$499.99",
+        savingsAmount: "$151.99",
+        discountPercent: "30%",
+        dealBadge: "Limited time deal",
+        dealPercentClaimed: "68%",
+        dealStartTime: "2026-12-25T08:00:00Z",
+        dealEndTime: "2026-12-26T07:59:59Z",
+        extraPromo: "結帳勾選 $20 OFF 優惠券",
+      },
+    });
+    expect(structuredPrompt).toContain("品牌：Sony");
+    expect(structuredPrompt).toContain("現價：$348.00");
+    expect(structuredPrompt).toContain("原價：$499.99");
+    expect(structuredPrompt).toContain("折扣百分比：30%");
+    expect(structuredPrompt).toContain("活動已被搶購百分比：68%");
+    expect(structuredPrompt).toContain("結帳勾選 $20 OFF 優惠券");
+    expect(structuredPrompt).toContain("【商品重點介紹】");
+
+    // Keyword-less Creators API filter search tries keyword-less first, falls back on 400 without cooldown
+    clearAmazonCreatorsTokenCache();
+    const settingsStore = new Map<string, string>([["amazon_creators_enabled", "true"]]);
+    const fakeDb = {
+      prepare(sql: string) {
+        return {
+          bind(...binds: unknown[]) {
+            return {
+              sql,
+              binds,
+              async all() {
+                if (sql.includes("FROM system_settings")) {
+                  return {
+                    results: Array.from(settingsStore.entries()).map(([key, value]) => ({
+                      key,
+                      value,
+                    })),
+                  };
+                }
+                return { results: [] };
+              },
+              async run() {
+                if (sql.includes("INSERT INTO system_settings") && binds.length >= 2) {
+                  settingsStore.set(String(binds[0]), String(binds[1]));
+                }
+                return { meta: { changes: 1 } };
+              },
+            };
+          },
+          async all() {
+            if (sql.includes("FROM system_settings")) {
+              return {
+                results: Array.from(settingsStore.entries()).map(([key, value]) => ({
+                  key,
+                  value,
+                })),
+              };
+            }
+            return { results: [] };
+          },
+        };
+      },
+      async batch(stmts: Array<{ sql: string; binds?: unknown[] }>) {
+        for (const s of stmts) {
+          if (s.sql.includes("INSERT INTO system_settings") && s.binds && s.binds.length >= 2) {
+            settingsStore.set(String(s.binds[0]), String(s.binds[1]));
+          }
+        }
+        return stmts.map(() => ({ meta: { changes: 1 } }));
+      },
+    } as unknown as D1Database;
+
+    const fullEnv = {
+      AMAZON_CREDENTIAL_ID: "cred-id-1",
+      AMAZON_CREDENTIAL_SECRET: "cred-secret-1",
+      AMAZON_PARTNER_TAG: "yvrjournal-20",
+    } as unknown as Parameters<typeof searchAmazonCreatorsItems>[0];
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ access_token: "tok-kwless", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            errors: [{ code: "MissingParameter", message: "At least one of keywords or brand is required" }],
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            searchResult: {
+              totalResultCount: 1,
+              items: [
+                {
+                  asin: "B09XS7JWHH",
+                  itemInfo: { title: { displayValue: "Sony Headphones" } },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            variationsResult: {
+              variationSummary: {
+                variationCount: 2,
+                price: {
+                  lowestPrice: { money: { displayAmount: "$299.00", amount: 299, currency: "CAD" } },
+                  highestPrice: { money: { displayAmount: "$349.00", amount: 349, currency: "CAD" } },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+    try {
+      const searchRes = await searchAmazonCreatorsItems(fullEnv, fakeDb, {
+        searchIndex: "Electronics",
+        minSavingPercent: 30,
+        sortBy: "Featured",
+        now: new Date("2026-12-25T16:00:00.000Z"),
+      });
+      expect(searchRes.ok).toBe(true);
+      expect(searchRes.usedFallbackKeyword).toBe("electronics");
+      expect(searchRes.items).toHaveLength(1);
+      expect(searchRes.creatorsState.status).toBe("active");
+
+      const detailsRes = await getAmazonCreatorsItemDetails(fullEnv, fakeDb, {
+        asin: "B09XS7JWHH",
+        knownItem: normalized,
+        now: new Date("2026-12-25T16:01:00.000Z"),
+      });
+      expect(detailsRes.ok).toBe(true);
+      expect(detailsRes.variationSummary?.lowestPriceDisplay).toBe("$299.00");
+      expect(detailsRes.variationSummary?.highestPriceDisplay).toBe("$349.00");
     } finally {
       fetchSpy.mockRestore();
       clearAmazonCreatorsTokenCache();

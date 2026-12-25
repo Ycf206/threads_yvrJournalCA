@@ -2,6 +2,7 @@ import {
   DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
   type AmazonDealOptions,
+  type AmazonStructuredFields,
   type Channel,
   type FeedItem,
   type FlippFlyerItem,
@@ -992,8 +993,9 @@ export function buildAmazonGeminiSystemInstruction(params: {
 }
 
 /**
- * Builds the structured user prompt for Amazon post generation, preserving original price /
- * discount info while explicitly appending any checked promo-code or coupon deal options.
+ * Builds the structured user prompt for Amazon post generation, combining structured price/promo
+ * fields (brand, current/original price, savings, discount %, deal badge, percent claimed, promo
+ * window, extra coupon/promo note) with product highlight bullet points.
  */
 export function buildAmazonUserPrompt(params: {
   productTitle?: string;
@@ -1001,10 +1003,30 @@ export function buildAmazonUserPrompt(params: {
   paidLink: string;
   customInstruction?: string;
   dealOptions?: AmazonDealOptions;
+  structuredFields?: AmazonStructuredFields;
 }): string {
   const cleanTitle = params.productTitle?.trim() ?? "";
   const cleanInfo = params.productInfo.trim();
   const cleanPaidLink = params.paidLink.trim();
+  const sf = params.structuredFields;
+
+  const structuredLines: string[] = [];
+  if (sf) {
+    if (sf.brand?.trim()) structuredLines.push(`- 品牌：${sf.brand.trim()}`);
+    if (sf.currentPrice?.trim()) structuredLines.push(`- 現價：${sf.currentPrice.trim()}`);
+    if (sf.originalPrice?.trim()) structuredLines.push(`- 原價：${sf.originalPrice.trim()}`);
+    if (sf.savingsAmount?.trim()) structuredLines.push(`- 節省差額：${sf.savingsAmount.trim()}`);
+    if (sf.discountPercent?.trim()) structuredLines.push(`- 折扣百分比：${sf.discountPercent.trim()}`);
+    if (sf.dealBadge?.trim()) structuredLines.push(`- 促銷活動徽章：${sf.dealBadge.trim()}`);
+    if (sf.dealPercentClaimed?.trim()) {
+      structuredLines.push(`- 活動已被搶購百分比：${sf.dealPercentClaimed.trim()}`);
+    }
+    if (sf.dealStartTime?.trim()) structuredLines.push(`- 促銷開始時間：${sf.dealStartTime.trim()}`);
+    if (sf.dealEndTime?.trim()) structuredLines.push(`- 促銷結束時間：${sf.dealEndTime.trim()}`);
+    if (sf.extraPromo?.trim()) {
+      structuredLines.push(`- 額外優惠說明（優惠券／優惠碼等）：${sf.extraPromo.trim()}`);
+    }
+  }
 
   const dealLines: string[] = [];
   if (params.dealOptions?.usePromoCode) {
@@ -1032,7 +1054,12 @@ export function buildAmazonUserPrompt(params: {
 
   const userPromptParts = [
     cleanTitle ? `【Amazon 產品標題】：${cleanTitle}` : "",
-    cleanInfo ? `【Amazon 產品內容與優惠資訊】：\n${cleanInfo}` : "",
+    structuredLines.length > 0
+      ? `【Amazon 商品價格與促銷資訊】：\n${structuredLines.join("\n")}`
+      : "",
+    cleanInfo
+      ? `${structuredLines.length > 0 ? "【商品重點介紹】" : "【Amazon 產品內容與優惠資訊】"}：\n${cleanInfo}`
+      : "",
     dealLines.length > 0
       ? `【額外優惠選項（請在原有的原價及優惠百分比之外，一併清楚加入帖文）】：\n${dealLines.join("\n")}`
       : "",
@@ -1056,6 +1083,7 @@ export async function generateAmazonPostWithGemini(
     channel: Channel | null;
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
+    structuredFields?: AmazonStructuredFields;
     amazonWritingRules?: string[];
     preloadedSettings?: SettingsMap;
   }
@@ -1087,6 +1115,7 @@ export async function generateAmazonPostWithGemini(
     paidLink: cleanPaidLink,
     customInstruction: params.customInstruction,
     dealOptions: params.dealOptions,
+    structuredFields: params.structuredFields,
   });
 
   const { text: rawText } = await invokeGeminiOrThrow(db, runtime, {

@@ -8,6 +8,7 @@ import {
   FileText,
   Image as ImageIcon,
   ImagePlus,
+  Layers,
   Link2,
   Loader2,
   MessageSquarePlus,
@@ -16,13 +17,11 @@ import {
   Save,
   Send,
   Sparkles,
-  Tag,
   Trash2,
   X,
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
-  GEMINI_QUICK_REFINE_CHIPS,
   MAX_THREAD_CHAIN_REPLIES,
   type ApprovalItem,
   type Channel,
@@ -44,7 +43,7 @@ import {
 } from "./composer/useComposerMedia";
 import { useLinkPreview } from "./composer/useLinkPreview";
 
-type ActiveToolPanel = "ai" | "link" | "media" | "thread" | "tag" | null;
+type ActiveToolPanel = "ai" | "link" | "media" | "thread" | null;
 
 const MANUAL_DRAFT_STORAGE_KEY = "yvr_manual_post_draft_v1";
 const MAX_GEMINI_REF_IMAGES = 4;
@@ -156,7 +155,6 @@ export function PostEditorModal({
   const [geminiRefImages, setGeminiRefImages] = useState<ComposerImageItem[]>([]);
   const [uploadingRefCount, setUploadingRefCount] = useState(0);
   const [regenerating, setRegenerating] = useState(false);
-  const [activeQuickChip, setActiveQuickChip] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [savingApproval, setSavingApproval] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
@@ -457,7 +455,7 @@ export function PostEditorModal({
     setGeminiRefImages((prev) => prev.filter((img) => img.id !== id));
   }
 
-  async function handleGenerateManual(overrideInstruction?: string, chipLabel?: string) {
+  async function handleGenerateManual(overrideInstruction?: string) {
     const targetUrl = sourceUrl.trim();
     const trimmedManual = manualSourceText.trim();
     const trimmedCustom = (overrideInstruction ?? "").trim();
@@ -472,7 +470,6 @@ export function PostEditorModal({
     }
 
     setRegenerating(true);
-    setActiveQuickChip(chipLabel ?? null);
     try {
       const res = await api.generateManualPost({
         url: targetUrl || undefined,
@@ -493,23 +490,17 @@ export function PostEditorModal({
         (res.cleanedReferenceImages ?? 0) > 0
           ? `（已清除 ${res.cleanedReferenceImages} 張 R2 參考圖）`
           : "";
-      notify(
-        "success",
-        chipLabel
-          ? `已依「${chipLabel}」重新生成${refSuffix}`
-          : `已以 ${res.model} 生成帖文${refSuffix}`
-      );
+      notify("success", `已以 ${res.model} 生成帖文${refSuffix}`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成帖文失敗");
     } finally {
       setRegenerating(false);
-      setActiveQuickChip(null);
     }
   }
 
-  async function handleRegenerate(overrideInstruction?: string, chipLabel?: string) {
+  async function handleRegenerate(overrideInstruction?: string) {
     if (!draft?.feed_item_id) {
-      await handleGenerateManual(overrideInstruction, chipLabel);
+      await handleGenerateManual(overrideInstruction);
       return;
     }
     const refKeys = geminiRefImages
@@ -518,7 +509,6 @@ export function PostEditorModal({
     const effectiveInstruction = (overrideInstruction ?? customInstruction).trim();
     const currentDraft = content.trim();
     setRegenerating(true);
-    setActiveQuickChip(chipLabel ?? null);
     try {
       const res = await api.generatePostFromFeed(draft.feed_item_id, {
         channelId: channelId || null,
@@ -537,17 +527,11 @@ export function PostEditorModal({
         (res.cleanedReferenceImages ?? 0) > 0
           ? `（已清除 ${res.cleanedReferenceImages} 張 R2 參考圖）`
           : "";
-      notify(
-        "success",
-        chipLabel
-          ? `已依「${chipLabel}」重新生成${refSuffix}`
-          : `已以 Gemini 重新生成${refSuffix}`
-      );
+      notify("success", `已以 Gemini 重新生成${refSuffix}`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
     } finally {
       setRegenerating(false);
-      setActiveQuickChip(null);
     }
   }
 
@@ -903,7 +887,31 @@ export function PostEditorModal({
               </div>
             )}
 
-            {/* 1. Primary Content-First Post Body Editor */}
+            {/* 1. Always-Visible Metadata Row: 分台 (Left) + Threads 主題標籤 (Right) */}
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="min-w-0">
+                <label className="mb-1 flex items-center gap-1 text-xs font-medium text-slate-600">
+                  <Layers className="h-3.5 w-3.5 shrink-0" />
+                  <span>分台</span>
+                </label>
+                <select
+                  aria-label="選擇分台"
+                  value={channelId}
+                  onChange={(e) => setChannelId(e.target.value)}
+                  className="h-9 sm:h-[34px] w-full rounded-xl border border-slate-300 bg-white px-2.5 text-base sm:text-xs font-medium text-slate-800 hover:border-slate-400 focus:border-slate-900 focus:outline-none"
+                >
+                  <option value="">不指定分台</option>
+                  {channels.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {ch.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <TopicTagCombobox value={topicTag} onChange={setTopicTag} label="主題標籤" />
+            </div>
+
+            {/* 2. Primary Content-First Post Body Editor */}
             <div className="space-y-1.5">
               <CharCapacityBar
                 label="帖文內容"
@@ -920,6 +928,8 @@ export function PostEditorModal({
                   const next = history.stepNext();
                   if (next !== null) setContent(next);
                 }}
+                copyText={finalPreviewText.trim() || content.trim()}
+                onCopied={() => notify("success", "已複製帖文內容")}
               />
               <textarea
                 rows={isManualMode && !content.trim() ? 5 : 7}
@@ -939,40 +949,29 @@ export function PostEditorModal({
               />
             </div>
 
-            {/* 2. Compact Action Pills Toolbar */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {/* Inline Channel Select Pill */}
-              <select
-                aria-label="選擇分台"
-                value={channelId}
-                onChange={(e) => setChannelId(e.target.value)}
-                className="h-8 max-w-[116px] rounded-full border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:border-slate-400 focus:border-slate-900 focus:outline-none"
-              >
-                <option value="">不指定分台</option>
-                {channels.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {ch.name}
-                  </option>
-                ))}
-              </select>
-
-              {/* AI Rewrite / Generate Pill */}
+            {/* 3. Structured Tool Drawer Bar: AI 改寫 / 連結 / 圖片 / 串文 */}
+            <div
+              className={`grid gap-1.5 ${
+                isEventMode ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-4"
+              }`}
+            >
+              {/* AI Rewrite / Generate */}
               {!isEventMode && (
                 <button
                   type="button"
                   onClick={() => togglePanel("ai")}
-                  className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                  className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition ${
                     activePanel === "ai"
                       ? "border-indigo-600 bg-indigo-600 text-white shadow-2xs"
                       : "border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100"
                   }`}
                 >
                   {regenerating ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                   ) : (
-                    <Sparkles className="h-3.5 w-3.5" />
+                    <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   )}
-                  <span>{isManualMode ? "AI 生成" : "AI 改寫"}</span>
+                  <span className="truncate">{isManualMode ? "AI 生成" : "AI 改寫"}</span>
                   {geminiRefImages.length > 0 && (
                     <span
                       className={`rounded-full px-1 font-mono text-[10px] font-bold ${
@@ -987,11 +986,11 @@ export function PostEditorModal({
                 </button>
               )}
 
-              {/* Link Placement Pill */}
+              {/* Link Placement */}
               <button
                 type="button"
                 onClick={() => togglePanel("link")}
-                className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition ${
                   activePanel === "link"
                     ? "border-slate-900 bg-slate-900 text-white"
                     : effectiveLinkInFirstReply
@@ -1001,7 +1000,7 @@ export function PostEditorModal({
                         : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <Link2 className="h-3.5 w-3.5" />
+                <Link2 className="h-3.5 w-3.5 shrink-0" />
                 <span>連結</span>
                 <span
                   className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
@@ -1018,11 +1017,11 @@ export function PostEditorModal({
                 </span>
               </button>
 
-              {/* Media / Images Pill */}
+              {/* Media / Images */}
               <button
                 type="button"
                 onClick={() => togglePanel("media")}
-                className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition ${
                   activePanel === "media"
                     ? "border-slate-900 bg-slate-900 text-white"
                     : effectiveMediaType === "IMAGE"
@@ -1030,7 +1029,7 @@ export function PostEditorModal({
                       : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <ImageIcon className="h-3.5 w-3.5" />
+                <ImageIcon className="h-3.5 w-3.5 shrink-0" />
                 <span>圖片</span>
                 {media.images.length > 0 && (
                   <span
@@ -1047,11 +1046,11 @@ export function PostEditorModal({
                 )}
               </button>
 
-              {/* Thread Chain Pill */}
+              {/* Thread Chain */}
               <button
                 type="button"
                 onClick={() => togglePanel("thread")}
-                className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
+                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition ${
                   activePanel === "thread"
                     ? "border-slate-900 bg-slate-900 text-white"
                     : nonEmptyThreadReplies.length > 0
@@ -1059,7 +1058,7 @@ export function PostEditorModal({
                       : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                 }`}
               >
-                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
                 <span>串文</span>
                 {nonEmptyThreadReplies.length > 0 && (
                   <span
@@ -1073,24 +1072,9 @@ export function PostEditorModal({
                   </span>
                 )}
               </button>
-
-              {/* Topic Tag Pill */}
-              <button
-                type="button"
-                onClick={() => togglePanel("tag")}
-                title={`Threads 主題標籤：${topicTag.trim() || DEFAULT_TOPIC_TAG}`}
-                className={`inline-flex h-8 max-w-[140px] items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition ${
-                  activePanel === "tag"
-                    ? "border-slate-900 bg-slate-900 text-white"
-                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                }`}
-              >
-                <Tag className="h-3 w-3 shrink-0" />
-                <span className="truncate">{topicTag.trim() || DEFAULT_TOPIC_TAG}</span>
-              </button>
             </div>
 
-            {/* 3. Expandable Active Tool Panel */}
+            {/* 4. Expandable Active Tool Panel */}
             {activePanel === "ai" && !isEventMode && (
               <div className="space-y-2 rounded-xl border border-indigo-100 bg-indigo-50/60 p-2.5 sm:p-3">
                 <input
@@ -1259,35 +1243,6 @@ export function PostEditorModal({
                         <Sparkles className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                       )}
                     </button>
-                  </div>
-                )}
-
-                {/* Quick one-click refinement chips */}
-                {(!isManualMode || canRunGemini || Boolean(content.trim())) && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {GEMINI_QUICK_REFINE_CHIPS.map((chip) => {
-                      const chipEnabled = isManualMode
-                        ? canRunGemini || Boolean(content.trim())
-                        : canRunGemini;
-                      const isRunningChip = regenerating && activeQuickChip === chip.label;
-                      return (
-                        <button
-                          key={chip.label}
-                          type="button"
-                          disabled={regenerating || uploadingRefImage || !chipEnabled}
-                          onClick={() => void handleRegenerate(chip.instruction, chip.label)}
-                          title={chip.instruction}
-                          className="inline-flex items-center gap-1 rounded-full border border-indigo-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-indigo-800 transition hover:border-indigo-400 hover:bg-indigo-100/70 disabled:opacity-40"
-                        >
-                          {isRunningChip ? (
-                            <Loader2 className="h-3 w-3 animate-spin text-indigo-600" />
-                          ) : (
-                            <Sparkles className="h-2.5 w-2.5 text-indigo-500" />
-                          )}
-                          <span>{chip.label}</span>
-                        </button>
-                      );
-                    })}
                   </div>
                 )}
 
@@ -1479,12 +1434,6 @@ export function PostEditorModal({
                     </div>
                   );
                 })}
-              </div>
-            )}
-
-            {activePanel === "tag" && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <TopicTagCombobox value={topicTag} onChange={setTopicTag} />
               </div>
             )}
           </div>

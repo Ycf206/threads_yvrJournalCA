@@ -1344,11 +1344,6 @@ export const EventsTab = memo(function EventsTab({
             </div>
 
             <div className="flex items-center gap-2 text-xs">
-              {lastSyncedAt && (
-                <span className="hidden xl:inline font-mono text-[11px] text-slate-400">
-                  更新於 {formatVancouverTime(lastSyncedAt)}
-                </span>
-              )}
               <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700">
                 本月 {activeEvents.length} 項
               </span>
@@ -1625,9 +1620,7 @@ export const EventsTab = memo(function EventsTab({
             ) : displayedEvents.length === 0 ? (
               <div className="px-5 py-10 text-center space-y-2.5">
                 <p className="text-xs sm:text-sm font-medium text-slate-600">
-                  {listScope === "day"
-                    ? `${formatSelectedDateHeading(selectedDate)} 目前沒有活動資料`
-                    : `${formatMonthHeading(currentMonth)} 目前沒有活動資料`}
+                  目前沒有活動資料
                 </p>
                 {listScope === "day" && activeEvents.length > 0 ? (
                   <button

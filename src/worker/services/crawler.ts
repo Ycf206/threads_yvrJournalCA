@@ -527,6 +527,172 @@ export function parseTranslinkBannerJson(
   return candidates;
 }
 
+const DRIVEBC_EVENT_TYPE_LABELS: Record<string, string> = {
+  INCIDENT: "交通事故／突發事件",
+  CONSTRUCTION: "道路施工",
+  SPECIAL_EVENT: "特別活動封路",
+  ROAD_CONDITION: "路況／天氣影響",
+  WEATHER_CONDITION: "天氣路況",
+};
+
+const DRIVEBC_SEVERITY_LABELS: Record<string, string> = {
+  MAJOR: "重大影響",
+  MODERATE: "中度影響",
+  MINOR: "輕微影響",
+};
+
+/**
+ * Parses BC DriveBC Open511 JSON events (e.g. Lower Mainland District `area_id=drivebc.ca/1`).
+ * Filters to ACTIVE events, respects today's Vancouver retention cutoff on `updated || created`,
+ * prioritizes newest/major incidents first, and packs full official description in `metadata.articleText`.
+ */
+export function parseDriveBcEventsJson(
+  jsonText: string,
+  maxItems = 20,
+  cutoffIso?: string
+): CrawledItemCandidate[] {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    return [];
+  }
+  if (!raw || typeof raw !== "object") return [];
+  const events = (raw as { events?: unknown }).events;
+  if (!Array.isArray(events) || events.length === 0) return [];
+
+  const cutoffMs = cutoffIso ? Date.parse(cutoffIso) : NaN;
+  const severityRank: Record<string, number> = { MAJOR: 3, MODERATE: 2, MINOR: 1 };
+
+  const sorted = [...events].sort((a, b) => {
+    const recA = (a && typeof a === "object" ? a : {}) as Record<string, unknown>;
+    const recB = (b && typeof b === "object" ? b : {}) as Record<string, unknown>;
+    const tA = Date.parse(String(recA.updated ?? recA.created ?? "")) || 0;
+    const tB = Date.parse(String(recB.updated ?? recB.created ?? "")) || 0;
+    if (tB !== tA) return tB - tA;
+    const sA = severityRank[String(recA.severity ?? "").toUpperCase()] ?? 0;
+    const sB = severityRank[String(recB.severity ?? "").toUpperCase()] ?? 0;
+    return sB - sA;
+  });
+
+  const candidates: CrawledItemCandidate[] = [];
+  for (const entry of sorted) {
+    if (candidates.length >= maxItems) break;
+    if (!entry || typeof entry !== "object") continue;
+    const ev = entry as Record<string, unknown>;
+    const status = String(ev.status ?? "").trim().toUpperCase();
+    if (status && status !== "ACTIVE") continue;
+
+    const updatedIso =
+      parseDateSafe(String(ev.updated ?? "")) ?? parseDateSafe(String(ev.created ?? ""));
+    if (Number.isFinite(cutoffMs) && updatedIso) {
+      if (Date.parse(updatedIso) < cutoffMs) continue;
+    }
+
+    const rawId = String(ev.id ?? "").trim();
+    const shortId = rawId.replace(/^drivebc\.ca\//i, "").trim();
+    const eventType = String(ev.event_type ?? ev.headline ?? "").trim().toUpperCase();
+    const severity = String(ev.severity ?? "").trim().toUpperCase();
+    const description = stripHtmlTags(String(ev.description ?? ev["+ivr_message"] ?? "")).trim();
+    if (!description) continue;
+
+    const roadsRaw = Array.isArray(ev.roads) ? ev.roads : [];
+    const roadEntries = roadsRaw
+      .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === "object"))
+      .map((r) => ({
+        name: stripHtmlTags(String(r.name ?? "")).trim(),
+        from: stripHtmlTags(String(r.from ?? "")).trim(),
+        to: stripHtmlTags(String(r.to ?? "")).trim(),
+        direction: stripHtmlTags(String(r.direction ?? "")).trim(),
+        state: stripHtmlTags(String(r.state ?? "")).trim(),
+      }));
+    const primaryRoad = roadEntries[0];
+    const roadLabel =
+      (primaryRoad?.name && primaryRoad.name !== "Other Roads"
+        ? primaryRoad.name
+        : primaryRoad?.from || primaryRoad?.name) || "Lower Mainland";
+
+    const areasRaw = Array.isArray(ev.areas) ? ev.areas : [];
+    const areaNames = areasRaw
+      .map((a) =>
+        a && typeof a === "object" ? stripHtmlTags(String((a as Record<string, unknown>).name ?? "")).trim() : ""
+      )
+      .filter(Boolean);
+
+    const typeLabel = DRIVEBC_EVENT_TYPE_LABELS[eventType] ?? (eventType || "路況更新");
+    const severityLabel = DRIVEBC_SEVERITY_LABELS[severity] ?? "";
+    const firstSentence =
+      description
+        .split(/(?:\.\s+|\n)/)
+        .map((s) => s.trim())
+        .find((s) => s.length >= 12) ?? description.slice(0, 120);
+
+    const title = `[${roadLabel}] ${firstSentence.replace(/\.$/, "")}`.slice(0, 260);
+
+    const summaryParts: string[] = [];
+    summaryParts.push(
+      `事件類型：${typeLabel}${severityLabel ? `（${severityLabel}）` : ""}`
+    );
+    if (roadEntries.length > 0) {
+      const roadLine = roadEntries
+        .map((r) => {
+          const seg = [r.name, r.from && r.from !== r.name ? r.from : "", r.to ? `至 ${r.to}` : ""]
+            .filter(Boolean)
+            .join(" ");
+          const dir = r.direction && r.direction !== "NONE" ? `（${r.direction}）` : "";
+          return `${seg}${dir}`.trim();
+        })
+        .filter(Boolean)
+        .join("；");
+      if (roadLine) summaryParts.push(`影響路段：${roadLine}`);
+    }
+    if (primaryRoad?.state && primaryRoad.state !== "ALL_LANES_OPEN") {
+      summaryParts.push(`車道狀態：${primaryRoad.state}`);
+    }
+    if (areaNames.length > 0) {
+      summaryParts.push(`區域：${areaNames.join("、")}`);
+    }
+    if (updatedIso) {
+      summaryParts.push(`最後更新：${updatedIso}`);
+    }
+    summaryParts.push(description);
+    const fullSummary = summaryParts.join("\n");
+
+    const badge =
+      severity === "MAJOR"
+        ? "重大路況"
+        : eventType === "INCIDENT"
+          ? "交通事故"
+          : eventType === "ROAD_CONDITION" || eventType === "WEATHER_CONDITION"
+            ? "路況提醒"
+            : null;
+
+    const stableKey = shortId || `${roadLabel}-${updatedIso ?? candidates.length + 1}`;
+    candidates.push({
+      externalId: `drivebc:${stableKey}`,
+      title,
+      summary: fullSummary.slice(0, 1200),
+      url: `https://www.drivebc.ca/#drivebc-${encodeURIComponent(stableKey)}`,
+      affiliateUrl: null,
+      imageUrl: null,
+      author: "DriveBC",
+      priceText: badge,
+      publishedAt: updatedIso ?? new Date().toISOString(),
+      metadata: {
+        parser: "drivebc_events",
+        eventId: rawId || stableKey,
+        eventType,
+        severity: severity || null,
+        road: roadLabel,
+        areas: areaNames,
+        ...(fullSummary.length >= 80 ? { articleText: fullSummary.slice(0, 4500) } : {}),
+      },
+    });
+  }
+
+  return candidates;
+}
+
 const ECCC_PUBLIC_ALERTS_URL = "https://weather.gc.ca/en/location/index.html?coords=49.245,-123.115";
 
 const ECCC_RISK_COLOR_LABELS: Record<string, string> = {
@@ -1941,6 +2107,7 @@ async function fetchUrlCandidates(
   const isJsonParser =
     parser === "translink_alerts" ||
     parser === "translink_banner" ||
+    parser === "drivebc_events" ||
     parser === "eccc_weather_alerts" ||
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
@@ -2006,6 +2173,9 @@ async function fetchUrlCandidates(
   }
   if (parser === "translink_banner") {
     return parseTranslinkBannerJson(bodyText, maxItems);
+  }
+  if (parser === "drivebc_events") {
+    return parseDriveBcEventsJson(bodyText, maxItems, cutoffIso);
   }
   if (parser === "eccc_weather_alerts") {
     return parseEcccWeatherAlertsJson(bodyText, maxItems);

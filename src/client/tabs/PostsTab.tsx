@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpDown,
   Calendar,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
   Eye,
   FileDown,
@@ -87,6 +89,7 @@ export function PostsTab({
   const [editChannelId, setEditChannelId] = useState<string>("");
   const [editTopicTag, setEditTopicTag] = useState("");
   const [showEditInfo, setShowEditInfo] = useState(false);
+  const [copiedEditContent, setCopiedEditContent] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [restoringPostId, setRestoringPostId] = useState<string | null>(null);
   const [exportPdfOpen, setExportPdfOpen] = useState(false);
@@ -183,19 +186,24 @@ export function PostsTab({
         hasMore = batch.hasMore;
       }
 
+      const deletedNote =
+        typeof res.deletedPosts === "number" && res.deletedPosts > 0
+          ? `、移除 ${res.deletedPosts} 篇已刪除帖文`
+          : "";
       if (allErrors.length > 0) {
         notify(
           "info",
-          `同步完成（匯入 ${res.importedPosts} 篇、更新 ${totalSyncedMetrics} 篇數據），有 ${allErrors.length} 項提醒`
+          `同步完成（更新 ${res.importedPosts} 篇${deletedNote}、同步 ${totalSyncedMetrics} 篇數據），有 ${allErrors.length} 項提醒`
         );
       } else {
         notify(
           "success",
-          `已同步 Threads（最新 ${targetLimit} 篇）：匯入 ${res.importedPosts} 篇、更新 ${totalSyncedMetrics} 篇數據`
+          `已同步 Threads（最新 ${targetLimit} 篇）：更新 ${res.importedPosts} 篇${deletedNote}、同步 ${totalSyncedMetrics} 篇數據`
         );
       }
       setPage(1);
       await loadPosts();
+      onPostUpdated?.();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "同步 Threads 帖文失敗");
     } finally {
@@ -785,13 +793,40 @@ export function PostsTab({
               <div>
                 <div className="mb-1 flex items-center justify-between">
                   <label className="text-xs font-medium text-slate-700">帖文內容</label>
-                  <span
-                    className={`font-mono text-xs ${
-                      editContent.trim().length > 500 ? "font-semibold text-amber-600" : "text-slate-400"
-                    }`}
-                  >
-                    {editContent.trim().length} / 500
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`font-mono text-xs ${
+                        editContent.trim().length > 500 ? "font-semibold text-amber-600" : "text-slate-400"
+                      }`}
+                    >
+                      {editContent.trim().length} / 500
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!editContent.trim()}
+                      onClick={async () => {
+                        const clean = editContent.trim();
+                        if (!clean) return;
+                        try {
+                          await navigator.clipboard.writeText(clean);
+                          setCopiedEditContent(true);
+                          window.setTimeout(() => setCopiedEditContent(false), 1500);
+                          notify("success", "已複製帖文內容");
+                        } catch {
+                          notify("error", "複製失敗");
+                        }
+                      }}
+                      title={copiedEditContent ? "已複製帖文內容" : "複製帖文內容"}
+                      aria-label="複製帖文內容"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-35"
+                    >
+                      {copiedEditContent ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   rows={7}

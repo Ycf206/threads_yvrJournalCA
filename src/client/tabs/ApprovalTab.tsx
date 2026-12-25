@@ -1,6 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
+  Check,
+  Copy,
   CornerDownRight,
   Edit3,
   ExternalLink,
@@ -91,6 +93,7 @@ export const ApprovalTab = memo(function ApprovalTab({
   const [busyPublishIds, setBusyPublishIds] = useState<Record<string, boolean>>({});
   const [busyRejectIds, setBusyRejectIds] = useState<Record<string, boolean>>({});
   const [busyLinkIds, setBusyLinkIds] = useState<Record<string, boolean>>({});
+  const [copiedCardId, setCopiedCardId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
@@ -450,6 +453,35 @@ export const ApprovalTab = memo(function ApprovalTab({
     [notify]
   );
 
+  const handleCopyPreviewText = useCallback(
+    async (id: string, text: string) => {
+      const clean = text.trim();
+      if (!clean) return;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(clean);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = clean;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        setCopiedCardId(id);
+        window.setTimeout(() => {
+          setCopiedCardId((curr) => (curr === id ? null : curr));
+        }, 1500);
+        notify("success", "已複製帖文內容");
+      } catch {
+        notify("error", "複製文字失敗");
+      }
+    },
+    [notify]
+  );
+
   const handleReject = useCallback(
     async (item: ApprovalItem) => {
       setBusyRejectIds((prev) => ({ ...prev, [item.id]: true }));
@@ -458,13 +490,20 @@ export const ApprovalTab = memo(function ApprovalTab({
         setEditingId(null);
       }
       try {
-        await api.rejectApproval(item.id);
+        const res = await api.rejectApproval(item.id);
+        const nextToday =
+          typeof res.todayGeneratedCount === "number"
+            ? res.todayGeneratedCount
+            : Math.max(0, todayGenerated - 1);
+        setTodayGenerated(nextToday);
         setItems((prev) => {
           const next = prev.filter((it) => it.id !== item.id);
-          onCountsChanged({ pendingCount: next.length, todayGeneratedCount: todayGenerated });
+          const nextPending =
+            typeof res.pendingCount === "number" ? res.pendingCount : next.length;
+          onCountsChanged({ pendingCount: nextPending, todayGeneratedCount: nextToday });
           return next;
         });
-        notify("info", "已否決此審批帖文（原項目仍保留於資訊分頁）");
+        notify("info", "已否決此審批帖文（不佔每日限額，原項目仍保留於資訊分頁）");
       } catch (err) {
         hiddenIdsRef.current.delete(item.id);
         notify("error", err instanceof Error ? err.message : "否決失敗");
@@ -487,11 +526,19 @@ export const ApprovalTab = memo(function ApprovalTab({
     setRejectingAll(true);
     try {
       const res = await api.rejectAllApprovals();
+      const nextToday =
+        typeof res.todayGeneratedCount === "number"
+          ? res.todayGeneratedCount
+          : Math.max(0, todayGenerated - res.rejectedCount);
       for (const it of items) hiddenIdsRef.current.add(it.id);
       setItems([]);
       setEditingId(null);
-      onCountsChanged({ pendingCount: 0, todayGeneratedCount: todayGenerated });
-      notify("info", `已否決 ${res.rejectedCount} 則待審批帖文`);
+      setTodayGenerated(nextToday);
+      onCountsChanged({
+        pendingCount: typeof res.pendingCount === "number" ? res.pendingCount : 0,
+        todayGeneratedCount: nextToday,
+      });
+      notify("info", `已否決 ${res.rejectedCount} 則待審批帖文（已釋出對應每日限額）`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "全部否決失敗");
     } finally {
@@ -990,9 +1037,25 @@ export const ApprovalTab = memo(function ApprovalTab({
                     </span>
                   </div>
 
-                  {/* Desktop/Tablet Action Icon Buttons: Quick Inline Edit, Full Edit, Publish, Reject */}
+                  {/* Desktop/Tablet Action Icon Buttons: Copy, Quick Inline Edit, Full Edit, Publish, Reject */}
                   {!isEditing && (
                     <div className="hidden sm:flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCopyPreviewText(item.id, previewText);
+                        }}
+                        title={copiedCardId === item.id ? "已複製帖文內容" : "複製帖文內容"}
+                        aria-label="複製帖文內容"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-indigo-600"
+                      >
+                        {copiedCardId === item.id ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         disabled={isBusy}
@@ -1130,17 +1193,33 @@ export const ApprovalTab = memo(function ApprovalTab({
                         </div>
                       )}
 
-                      <span
-                        className={`ml-auto font-mono text-xs ${
-                          isOverLimit
-                            ? "font-semibold text-rose-600"
-                            : charCount > 450
-                              ? "text-amber-600"
-                              : "text-slate-500"
-                        }`}
-                      >
-                        {charCount}/500
-                      </span>
+                      <div className="ml-auto flex items-center gap-1.5">
+                        <span
+                          className={`font-mono text-xs ${
+                            isOverLimit
+                              ? "font-semibold text-rose-600"
+                              : charCount > 450
+                                ? "text-amber-600"
+                                : "text-slate-500"
+                          }`}
+                        >
+                          {charCount}/500
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!previewText.trim()}
+                          onClick={() => void handleCopyPreviewText(item.id, previewText)}
+                          title={copiedCardId === item.id ? "已複製帖文內容" : "複製帖文內容"}
+                          aria-label="複製帖文內容"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-35"
+                        >
+                          {copiedCardId === item.id ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
 
                     <textarea

@@ -265,11 +265,15 @@ export async function getThreadsProfile(accessToken: string): Promise<ThreadsPro
   return (await resp.json()) as ThreadsProfile;
 }
 
-export async function fetchUserThreadsPosts(
+export async function fetchUserThreadsPostsWithPaging(
   accessToken: string,
   userId: string,
   limit = 50
-): Promise<RemoteThreadsPost[]> {
+): Promise<{
+  posts: RemoteThreadsPost[];
+  reachedEnd: boolean;
+  nextCursor: string | null;
+}> {
   const capped = Math.max(1, Math.min(100, Math.floor(limit)));
   const fields =
     "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,thumbnail_url,topic_tag,is_quote_post";
@@ -278,17 +282,22 @@ export async function fetchUserThreadsPosts(
 
   const collected: RemoteThreadsPost[] = [];
   const seenIds = new Set<string>();
+  let nextCursor: string | null = null;
+  let reachedEnd = false;
 
   for (let page = 0; page < 3 && nextUrl && collected.length < capped; page++) {
     const resp = await fetch(nextUrl, { signal: AbortSignal.timeout(14_000) });
     if (!resp.ok) {
-      if (collected.length > 0) break;
+      if (collected.length > 0) {
+        reachedEnd = false;
+        break;
+      }
       const err = (await resp.text()).slice(0, 300);
       throw new Error(`讀取 Threads 過往帖文失敗 (HTTP ${resp.status}): ${err}`);
     }
     const data = (await resp.json()) as {
       data?: RemoteThreadsPost[];
-      paging?: { next?: string };
+      paging?: { next?: string; cursors?: { after?: string } };
     };
     const items = Array.isArray(data.data) ? data.data : [];
     for (const item of items) {
@@ -298,10 +307,110 @@ export async function fetchUserThreadsPosts(
       if (collected.length >= capped) break;
     }
     nextUrl = data.paging?.next ?? null;
-    if (items.length === 0) break;
+    nextCursor = data.paging?.cursors?.after?.trim() || null;
+    if (!nextUrl || items.length === 0) {
+      reachedEnd = true;
+      nextCursor = null;
+      break;
+    }
   }
 
-  return collected;
+  return { posts: collected, reachedEnd, nextCursor };
+}
+
+export async function fetchUserThreadsPosts(
+  accessToken: string,
+  userId: string,
+  limit = 50
+): Promise<RemoteThreadsPost[]> {
+  const res = await fetchUserThreadsPostsWithPaging(accessToken, userId, limit);
+  return res.posts;
+}
+
+/**
+ * Fetches remaining live post IDs (lightweight `fields=id&limit=100` pages) so sync can
+ * accurately detect and remove locally cached posts that were deleted directly on Threads.
+ */
+async function fetchRemainingThreadsPostIds(
+  accessToken: string,
+  userId: string,
+  initialAfterCursor: string,
+  maxPages = 6
+): Promise<{ ids: string[]; oldestTimestamp: string | null; reachedEnd: boolean }> {
+  const ids: string[] = [];
+  let cursor: string | null = initialAfterCursor;
+  let oldestTimestamp: string | null = null;
+  let reachedEnd = false;
+
+  for (let page = 0; page < maxPages && cursor; page++) {
+    const url = `${THREADS_API_BASE}/${encodeURIComponent(userId)}/threads?fields=id,timestamp&limit=100&after=${encodeURIComponent(cursor)}&access_token=${encodeURIComponent(accessToken)}`;
+    const resp = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+    if (!resp.ok) {
+      return { ids, oldestTimestamp, reachedEnd: false };
+    }
+    const data = (await resp.json()) as {
+      data?: Array<{ id?: string; timestamp?: string }>;
+      paging?: { next?: string; cursors?: { after?: string } };
+    };
+    const items = Array.isArray(data.data) ? data.data : [];
+    for (const item of items) {
+      if (item?.id) ids.push(item.id);
+      if (item?.timestamp) {
+        const tsIso = new Date(item.timestamp).toISOString();
+        if (!oldestTimestamp || tsIso < oldestTimestamp) {
+          oldestTimestamp = tsIso;
+        }
+      }
+    }
+    const nextAfter = data.paging?.cursors?.after?.trim() || null;
+    if (!data.paging?.next || !nextAfter || items.length === 0) {
+      reachedEnd = true;
+      break;
+    }
+    cursor = nextAfter;
+  }
+
+  return { ids, oldestTimestamp, reachedEnd };
+}
+
+/**
+ * Pure helper selecting local published post row IDs that were deleted on Threads:
+ * - When `reachedEnd` is true (all live Threads posts fetched), removes EVERY local published post
+ *   whose `threads_post_id` is absent from `liveIds`.
+ * - When `reachedEnd` is false (account exceeds scan cap), removes only missing posts whose
+ *   timestamp falls within the covered `[oldestSyncedTimestampIso, now]` window so older history
+ *   beyond the scanned window is preserved safely.
+ */
+export function selectDeletedLocalPostIds(params: {
+  localPosts: Array<{
+    id: string;
+    threads_post_id: string | null;
+    published_at: string | null;
+    created_at: string;
+  }>;
+  liveIds: Set<string>;
+  reachedEnd: boolean;
+  oldestSyncedTimestampIso: string | null;
+}): string[] {
+  const { localPosts, liveIds, reachedEnd, oldestSyncedTimestampIso } = params;
+  const toDelete: string[] = [];
+
+  for (const row of localPosts) {
+    const remoteId = row.threads_post_id?.trim() || "";
+    if (remoteId && liveIds.has(remoteId)) {
+      continue;
+    }
+    if (reachedEnd) {
+      toDelete.push(row.id);
+      continue;
+    }
+    const postTs = row.published_at || row.created_at;
+    if (oldestSyncedTimestampIso && postTs && postTs >= oldestSyncedTimestampIso) {
+      toDelete.push(row.id);
+    }
+  }
+
+  return toDelete;
 }
 
 /**
@@ -1496,6 +1605,7 @@ export async function syncThreadsAnalytics(
   }
 ): Promise<{
   importedPosts: number;
+  deletedPosts: number;
   syncedPosts: number;
   accountSynced: boolean;
   nextMetricsOffset: number;
@@ -1527,6 +1637,7 @@ export async function syncThreadsAnalytics(
       const remaining = Math.max(1, Math.ceil((MANUAL_SYNC_COOLDOWN_MS - elapsedMs) / 1000));
       return {
         importedPosts: 0,
+        deletedPosts: 0,
         syncedPosts: 0,
         accountSynced: false,
         nextMetricsOffset: 0,
@@ -1545,6 +1656,7 @@ export async function syncThreadsAnalytics(
   );
   const errors: string[] = [];
   let importedPosts = 0;
+  let deletedPosts = 0;
 
   const userId = await resolveThreadsUserId(db, env, tokenInfo.token);
 
@@ -1557,14 +1669,28 @@ export async function syncThreadsAnalytics(
     errors.push(...rangeRes.errors);
   }
 
-  // 2. Import/update published posts from the user's Threads account
+  // 2. Import/overwrite published posts from the user's live Threads account & prune deleted posts
   try {
     await sleep(200);
-    const [remotePosts, channelsRes] = await Promise.all([
-      fetchUserThreadsPosts(tokenInfo.token, userId, syncLimit),
+    const [remoteRes, channelsRes, localPostsRes] = await Promise.all([
+      fetchUserThreadsPostsWithPaging(tokenInfo.token, userId, syncLimit),
       db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
+      db
+        .prepare(
+          `SELECT id, threads_post_id, published_at, created_at
+           FROM posts
+           WHERE status = 'published'`
+        )
+        .all<{
+          id: string;
+          threads_post_id: string | null;
+          published_at: string | null;
+          created_at: string;
+        }>(),
     ]);
+    const remotePosts = remoteRes.posts;
     const channels = channelsRes.results;
+    const localPosts = localPostsRes.results ?? [];
 
     const upsertPostStmt = db.prepare(
       `INSERT INTO posts (
@@ -1575,8 +1701,8 @@ export async function syncThreadsAnalytics(
       ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
         content = CASE WHEN excluded.content != '' THEN excluded.content ELSE posts.content END,
         media_type = excluded.media_type,
-        image_url = COALESCE(excluded.image_url, posts.image_url),
-        topic_tag = COALESCE(excluded.topic_tag, posts.topic_tag),
+        image_url = excluded.image_url,
+        topic_tag = excluded.topic_tag,
         threads_permalink = COALESCE(excluded.threads_permalink, posts.threads_permalink),
         published_at = COALESCE(excluded.published_at, posts.published_at),
         channel_id = COALESCE(excluded.channel_id, posts.channel_id),
@@ -1585,13 +1711,20 @@ export async function syncThreadsAnalytics(
     );
 
     const postStatements: D1PreparedStatement[] = [];
+    const liveIds = new Set<string>();
+    let oldestSyncedTimestampIso: string | null = null;
+
     for (const rp of remotePosts) {
       if (!rp.id) continue;
+      liveIds.add(rp.id);
       const text = (rp.text ?? "").trim();
       const mediaUrl = rp.media_url || rp.thumbnail_url || null;
       const normalizedMediaType: "TEXT" | "IMAGE" = mediaUrl ? "IMAGE" : "TEXT";
       const detectedChannelId = text ? detectChannelIdFromText(text, channels) : null;
       const publishedAt = rp.timestamp ? new Date(rp.timestamp).toISOString() : nowIso;
+      if (!oldestSyncedTimestampIso || publishedAt < oldestSyncedTimestampIso) {
+        oldestSyncedTimestampIso = publishedAt;
+      }
 
       postStatements.push(
         upsertPostStmt.bind(
@@ -1610,9 +1743,44 @@ export async function syncThreadsAnalytics(
       );
     }
 
-    if (postStatements.length > 0) {
-      await db.batch(postStatements);
-      importedPosts = postStatements.length;
+    for (let i = 0; i < postStatements.length; i += 50) {
+      await db.batch(postStatements.slice(i, i + 50));
+    }
+    importedPosts = postStatements.length;
+
+    // Fetch remaining live IDs (lightweight id-only pages) so posts deleted on Threads are pruned cleanly
+    let finalReachedEnd = remoteRes.reachedEnd;
+    if (!finalReachedEnd && remoteRes.nextCursor && localPosts.length > remotePosts.length) {
+      const extra = await fetchRemainingThreadsPostIds(
+        tokenInfo.token,
+        userId,
+        remoteRes.nextCursor,
+        6
+      );
+      for (const id of extra.ids) liveIds.add(id);
+      if (extra.oldestTimestamp && (!oldestSyncedTimestampIso || extra.oldestTimestamp < oldestSyncedTimestampIso)) {
+        oldestSyncedTimestampIso = extra.oldestTimestamp;
+      }
+      finalReachedEnd = extra.reachedEnd;
+    }
+
+    const deletedLocalIds = selectDeletedLocalPostIds({
+      localPosts,
+      liveIds,
+      reachedEnd: finalReachedEnd,
+      oldestSyncedTimestampIso,
+    });
+
+    if (deletedLocalIds.length > 0) {
+      for (let i = 0; i < deletedLocalIds.length; i += 40) {
+        const chunk = deletedLocalIds.slice(i, i + 40);
+        const placeholders = chunk.map(() => "?").join(",");
+        await db
+          .prepare(`DELETE FROM posts WHERE id IN (${placeholders})`)
+          .bind(...chunk)
+          .run();
+      }
+      deletedPosts = deletedLocalIds.length;
     }
 
     // Reconcile any remaining stored posts whose channel_id disagrees with the leading 【XX台】 prefix in content
@@ -1653,16 +1821,18 @@ export async function syncThreadsAnalytics(
   freshCache.lastSyncAt = nowIso;
   await saveInsightsCache(db, freshCache);
 
+  const deletedNote = deletedPosts > 0 ? `、移除 ${deletedPosts} 篇已刪除帖文` : "";
   await writeLog(
     db,
     errors.length > 0 ? "warn" : "success",
     "threads",
-    `已同步 Threads（上限 ${syncLimit} 篇）：匯入 ${importedPosts} 篇帖文、更新 ${metricsBatch.syncedPosts} 篇最新數據${accountSynced ? "及帳號分析" : ""}`,
+    `已同步 Threads（上限 ${syncLimit} 篇）：更新 ${importedPosts} 篇帖文${deletedNote}、同步 ${metricsBatch.syncedPosts} 篇最新數據${accountSynced ? "及帳號分析" : ""}`,
     {
       syncLimit,
       fromDate,
       toDate,
       importedPosts,
+      deletedPosts,
       syncedPosts: metricsBatch.syncedPosts,
       skippedEmpty: metricsBatch.skippedEmpty,
       accountSynced,
@@ -1674,6 +1844,7 @@ export async function syncThreadsAnalytics(
 
   return {
     importedPosts,
+    deletedPosts,
     syncedPosts: metricsBatch.syncedPosts,
     accountSynced,
     nextMetricsOffset: metricsBatch.nextOffset,

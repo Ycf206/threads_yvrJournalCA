@@ -1,4 +1,5 @@
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, ChevronLeft, ChevronRight, Copy } from "lucide-react";
 
 interface CharCapacityBarProps {
   label?: string;
@@ -11,6 +12,9 @@ interface CharCapacityBarProps {
   canStepNext?: boolean;
   onStepPrev?: () => void;
   onStepNext?: () => void;
+  /** Optional text to copy via one-click copy icon button */
+  copyText?: string;
+  onCopied?: () => void;
   /** Optional right-side extra slot (e.g. direct Gemini generate icon button) */
   rightSlot?: React.ReactNode;
 }
@@ -25,11 +29,49 @@ export function CharCapacityBar({
   canStepNext = false,
   onStepPrev,
   onStepNext,
+  copyText,
+  onCopied,
   rightSlot,
 }: CharCapacityBarProps) {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const isOverLimit = charCount > maxChars;
   const isNearLimit = !isOverLimit && charCount > Math.round(maxChars * 0.9);
   const pct = Math.min(100, Math.round((charCount / maxChars) * 100));
+  const cleanCopyText = (copyText ?? "").trim();
+
+  async function handleCopy() {
+    if (!cleanCopyText) return;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(cleanCopyText);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = cleanCopyText;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      setCopied(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
+      onCopied?.();
+    } catch {
+      // Ignore clipboard failures silently
+    }
+  }
 
   return (
     <div className="space-y-1">
@@ -68,7 +110,7 @@ export function CharCapacityBar({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <span
             className={`text-xs font-mono ${
               isOverLimit
@@ -81,6 +123,22 @@ export function CharCapacityBar({
             {charCount} / {maxChars}
             {isOverLimit && ` (+${charCount - maxChars})`}
           </span>
+          {copyText !== undefined && (
+            <button
+              type="button"
+              disabled={!cleanCopyText}
+              onClick={() => void handleCopy()}
+              title={copied ? "已複製帖文內容" : "複製帖文內容"}
+              aria-label="複製帖文內容"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-35"
+            >
+              {copied ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
           {rightSlot}
         </div>
       </div>

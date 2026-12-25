@@ -281,12 +281,23 @@ export interface AmazonDealsSyncResult {
   >;
 }
 
+export const AMAZON_TOMBSTONE_RETENTION_DAYS = 7;
+
+export function getAmazonTombstoneCutoffDate(now: Date = new Date()): string {
+  const today = getVancouverDateString(now);
+  const [y, m, d] = today.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d - AMAZON_TOMBSTONE_RETENTION_DAYS, 12, 0, 0))
+    .toISOString()
+    .slice(0, 10);
+}
+
 /**
  * Syncs due CamelCamelCamel CA RSS feeds into `amazon_deals`:
  * - Per-feed smart cadence: `recent` every 10m, `popular` every 1h, `daily` every 6h
  *   (all 3 feeds sync immediately on manual refresh or Vancouver midnight rollover).
- * - Purges previous-day rows (`fetched_date < today` and non-today pubDates for strict feeds).
- * - Preserves `is_deleted = 1` and `status = 'published'` tombstones so removed/published items never reappear.
+ * - Purges previous-day un-published/un-deleted rows (`fetched_date < today`), while retaining
+ *   `is_deleted = 1` / `status = 'published'` tombstones for 7 days so multi-day `daily` chart
+ *   items that were already published or deleted never reappear the next day.
  * - Best-effort batch enrichment via Amazon Creators API (Scheme B) when enabled & healthy;
  *   automatically skips and falls back cleanly to CamelCamelCamel RSS whenever API is ineligible or cooling down.
  */
@@ -298,9 +309,10 @@ export async function syncAmazonDeals(
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
   const todayDate = getVancouverDateString(now);
+  const tombstoneCutoffDate = getAmazonTombstoneCutoffDate(now);
 
-  // 1. Read per-feed sync state & prune previous days' deals on date rollover
-  const [metaBatch, pruneRes] = await db.batch([
+  // 1. Read per-feed sync state, prune previous days' ACTIVE deals, and only purge tombstones > 7 days old
+  const [metaBatch, pruneActiveRes, pruneTombRes] = await db.batch([
     db.prepare(
       `SELECT key, value FROM system_settings
        WHERE key IN (
@@ -314,10 +326,21 @@ export async function syncAmazonDeals(
     db
       .prepare(
         `DELETE FROM amazon_deals
-         WHERE fetched_date < ?
-            OR (feed_key IN ('popular', 'recent') AND pub_date_vancouver < ?)`
+         WHERE is_deleted = 0
+           AND status != 'published'
+           AND (
+             fetched_date < ?
+             OR (feed_key IN ('popular', 'recent') AND pub_date_vancouver < ?)
+           )`
       )
       .bind(todayDate, todayDate),
+    db
+      .prepare(
+        `DELETE FROM amazon_deals
+         WHERE (is_deleted = 1 OR status = 'published')
+           AND fetched_date < ?`
+      )
+      .bind(tombstoneCutoffDate),
   ]);
 
   const metaMap = new Map(
@@ -328,7 +351,8 @@ export async function syncAmazonDeals(
   );
   const lastSyncDate = metaMap.get("amazon_deals_last_sync_date") ?? null;
   const isNewDay = lastSyncDate !== todayDate;
-  const prunedExpired = Number(pruneRes.meta?.changes ?? 0);
+  const prunedExpired =
+    Number(pruneActiveRes.meta?.changes ?? 0) + Number(pruneTombRes.meta?.changes ?? 0);
 
   const dueFeeds = AMAZON_DEAL_FEEDS.filter(
     (feed) =>
@@ -389,31 +413,43 @@ export async function syncAmazonDeals(
     })
   );
 
-  // 3. Check existing (feed_key, guid) & hidden/published ASINs for today so deleted/published items stay hidden
+  // 3. Check existing today keys AND 7-day deleted/published tombstones (by ASIN & GUID) so items
+  // published/deleted yesterday (especially on Camel's multi-day `daily` chart) never reappear!
   const existingKeys = new Set<string>();
   const hiddenAsins = new Set<string>();
+  const hiddenFeedGuids = new Set<string>();
   const { results: existingRows } = await db
     .prepare(
-      `SELECT feed_key, guid, asin, is_deleted, status
+      `SELECT feed_key, guid, asin, is_deleted, status, fetched_date
        FROM amazon_deals
-       WHERE fetched_date = ?`
+       WHERE fetched_date = ?
+          OR ((is_deleted = 1 OR status = 'published') AND fetched_date >= ?)`
     )
-    .bind(todayDate)
+    .bind(todayDate, tombstoneCutoffDate)
     .all<{
       feed_key: string;
       guid: string;
       asin: string | null;
       is_deleted: number;
       status: string;
+      fetched_date: string;
     }>();
 
   for (const row of existingRows) {
-    existingKeys.add(`${row.feed_key}|${row.guid}`);
-    if ((row.is_deleted === 1 || row.status === "published") && row.asin) {
-      hiddenAsins.add(row.asin.toUpperCase());
+    const composite = `${row.feed_key}|${row.guid}`;
+    if (row.fetched_date === todayDate) {
+      existingKeys.add(composite);
+    }
+    if (row.is_deleted === 1 || row.status === "published") {
+      hiddenFeedGuids.add(composite);
+      if (row.asin) {
+        hiddenAsins.add(row.asin.toUpperCase());
+      }
     }
   }
 
+  // Note: Never overwrite Creators-API-enriched full title or prices with truncated Camel RSS values,
+  // and never resurrect is_deleted = 1 or status = 'published' rows!
   const upsertStmt = db.prepare(
     `INSERT INTO amazon_deals (
       id, feed_key, guid, asin, title, price_summary, discount_pct,
@@ -421,18 +457,50 @@ export async function syncAmazonDeals(
       pub_date, pub_date_vancouver, fetched_date, fetched_at, status, is_deleted
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)
     ON CONFLICT(feed_key, guid) DO UPDATE SET
-      title = excluded.title,
-      price_summary = excluded.price_summary,
-      discount_pct = excluded.discount_pct,
-      current_price = excluded.current_price,
-      original_price = excluded.original_price,
-      deal_badge = excluded.deal_badge,
+      title = CASE
+        WHEN amazon_deals.api_enriched_at IS NOT NULL AND amazon_deals.title != ''
+        THEN amazon_deals.title
+        ELSE excluded.title
+      END,
+      price_summary = CASE
+        WHEN amazon_deals.api_enriched_at IS NOT NULL AND amazon_deals.price_summary != ''
+        THEN amazon_deals.price_summary
+        ELSE excluded.price_summary
+      END,
+      discount_pct = CASE
+        WHEN amazon_deals.api_enriched_at IS NOT NULL AND amazon_deals.discount_pct IS NOT NULL
+        THEN amazon_deals.discount_pct
+        ELSE excluded.discount_pct
+      END,
+      current_price = CASE
+        WHEN amazon_deals.api_enriched_at IS NOT NULL AND amazon_deals.current_price IS NOT NULL
+        THEN amazon_deals.current_price
+        ELSE excluded.current_price
+      END,
+      original_price = CASE
+        WHEN amazon_deals.api_enriched_at IS NOT NULL AND amazon_deals.original_price IS NOT NULL
+        THEN amazon_deals.original_price
+        ELSE excluded.original_price
+      END,
+      deal_badge = CASE
+        WHEN amazon_deals.api_enriched_at IS NOT NULL AND amazon_deals.deal_badge IS NOT NULL
+        THEN amazon_deals.deal_badge
+        ELSE excluded.deal_badge
+      END,
       camel_url = excluded.camel_url,
       amazon_url = COALESCE(excluded.amazon_url, amazon_deals.amazon_url),
       pub_date = excluded.pub_date,
       pub_date_vancouver = excluded.pub_date_vancouver,
-      fetched_date = excluded.fetched_date,
-      fetched_at = excluded.fetched_at`
+      fetched_date = CASE
+        WHEN amazon_deals.is_deleted = 1 OR amazon_deals.status = 'published'
+        THEN amazon_deals.fetched_date
+        ELSE excluded.fetched_date
+      END,
+      fetched_at = excluded.fetched_at,
+      is_deleted = CASE
+        WHEN amazon_deals.is_deleted = 1 OR excluded.is_deleted = 1 THEN 1
+        ELSE 0
+      END`
   );
 
   const writeStmts: D1PreparedStatement[] = [];
@@ -454,10 +522,16 @@ export async function syncAmazonDeals(
     for (const item of res.items) {
       const compositeKey = `${item.feedKey}|${item.guid}`;
       const isNew = !existingKeys.has(compositeKey);
-      const alreadyHiddenByAsin = Boolean(item.asin && hiddenAsins.has(item.asin.toUpperCase()));
-      if (isNew && !alreadyHiddenByAsin) {
+      const alreadyHidden =
+        hiddenFeedGuids.has(compositeKey) ||
+        Boolean(item.asin && hiddenAsins.has(item.asin.toUpperCase()));
+      if (isNew && !alreadyHidden) {
         insertedForFeed++;
         totalInserted++;
+      }
+      // If a previous-day tombstone already hides this (feed_key, guid), skip rewriting it completely
+      if (hiddenFeedGuids.has(compositeKey)) {
+        continue;
       }
       writeStmts.push(
         upsertStmt.bind(
@@ -477,7 +551,7 @@ export async function syncAmazonDeals(
           item.pubDateVancouver,
           todayDate,
           nowIso,
-          alreadyHiddenByAsin ? 1 : 0
+          alreadyHidden ? 1 : 0
         )
       );
     }
@@ -603,7 +677,8 @@ export async function enrichPendingAmazonDealsWithCreatorsApi(
 
   const updateEnrichedStmt = db.prepare(
     `UPDATE amazon_deals
-     SET image_url = COALESCE(?, image_url),
+     SET title = CASE WHEN ? != '' AND UPPER(?) != UPPER(asin) THEN ? ELSE title END,
+         image_url = COALESCE(?, image_url),
          brand = COALESCE(?, brand),
          availability = ?,
          is_out_of_stock = ?,
@@ -639,9 +714,13 @@ export async function enrichPendingAmazonDealsWithCreatorsApi(
         typeof item.savingsPercent === "number" && item.savingsPercent > 0
           ? item.savingsPercent
           : null;
+      const officialTitle = (item.title ?? "").trim().slice(0, 500);
 
       stmts.push(
         updateEnrichedStmt.bind(
+          officialTitle,
+          officialTitle,
+          officialTitle,
           item.imageUrl,
           item.brand,
           item.availability,

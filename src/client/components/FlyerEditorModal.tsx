@@ -1100,6 +1100,8 @@ export function FlyerEditorModal({
                   const next = history.stepNext();
                   if (next !== null) setContent(next);
                 }}
+                copyText={finalPreviewText.trim() || content.trim()}
+                onCopied={() => notify("success", "已複製帖文內容")}
               />
               <textarea
                 rows={7}

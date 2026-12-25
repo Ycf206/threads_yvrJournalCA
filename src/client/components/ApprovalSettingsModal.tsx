@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import { Bot, Check, ChevronDown, Loader2, Save, X } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronsLeft,
+  ChevronsRight,
+  Loader2,
+  Save,
+  X,
+} from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
-  GEMINI_MODELS,
   PRESET_TOPIC_TAGS,
   type ApprovalAutomationSettings,
   type DataSource,
@@ -13,7 +23,7 @@ import { api } from "../api";
 interface ApprovalSettingsModalProps {
   open: boolean;
   sources: DataSource[];
-  geminiModel: string;
+  geminiModel?: string;
   settings: ApprovalAutomationSettings;
   todayGeneratedCount: number;
   onClose: () => void;
@@ -24,7 +34,6 @@ interface ApprovalSettingsModalProps {
 export function ApprovalSettingsModal({
   open,
   sources,
-  geminiModel,
   settings,
   todayGeneratedCount,
   onClose,
@@ -47,11 +56,6 @@ export function ApprovalSettingsModal({
     [sources]
   );
 
-  const modelLabel = useMemo(
-    () => GEMINI_MODELS.find((m) => m.id === geminiModel)?.label ?? geminiModel,
-    [geminiModel]
-  );
-
   useEffect(() => {
     if (!open) return;
     setEnabled(settings.enabled);
@@ -67,12 +71,15 @@ export function ApprovalSettingsModal({
   if (!open) return null;
 
   const selectedSet = new Set(selectedSourceIds);
-  const validSelectedCount = feedSources.filter((s) => selectedSet.has(s.id)).length;
+  const availableSources = feedSources.filter((s) => !selectedSet.has(s.id));
+  const whitelistedSources = feedSources.filter((s) => selectedSet.has(s.id));
 
-  function toggleSource(id: string) {
-    setSelectedSourceIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    );
+  function addSourceToWhitelist(id: string) {
+    setSelectedSourceIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+  }
+
+  function removeSourceFromWhitelist(id: string) {
+    setSelectedSourceIds((prev) => prev.filter((x) => x !== id));
   }
 
   async function handleSave() {
@@ -127,9 +134,6 @@ export function ApprovalSettingsModal({
             <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
               審批自動生成設定
             </h3>
-            <span className="hidden sm:inline-flex shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-              跟隨模型：{modelLabel}
-            </span>
           </div>
           <button
             type="button"
@@ -168,12 +172,12 @@ export function ApprovalSettingsModal({
             </label>
 
             <div className="flex items-center gap-2">
-              <div className="flex flex-col text-right">
-                <span className="font-medium text-slate-700 whitespace-nowrap">每日上限</span>
-                <span className="font-mono text-[10px] text-slate-400">
-                  今日 {todayGeneratedCount}/{dailyLimitInput || settings.dailyLimit}
+              <span className="font-medium text-slate-700 whitespace-nowrap">
+                每日上限{" "}
+                <span className="font-mono text-[11px] text-slate-500">
+                  ({todayGeneratedCount}/{dailyLimitInput || settings.dailyLimit})
                 </span>
-              </div>
+              </span>
               <input
                 type="text"
                 inputMode="numeric"
@@ -193,65 +197,114 @@ export function ApprovalSettingsModal({
             </div>
           </div>
 
-          {/* Row 2: Source Whitelist */}
+          {/* Row 2: Dual-List Source Whitelist Transfer (Left: All Available -> Right: Whitelisted) */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-semibold text-slate-800">
-                來源白名單（已選 {validSelectedCount} / {feedSources.length}）
-              </label>
-              <div className="flex items-center gap-1.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setSelectedSourceIds(feedSources.map((s) => s.id))}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                >
-                  全選
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSelectedSourceIds([])}
-                  className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                >
-                  清除
-                </button>
-              </div>
-            </div>
+            <label className="block text-xs font-semibold text-slate-800">來源白名單</label>
 
-            <div className="max-h-48 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white p-2">
-              {feedSources.length === 0 ? (
-                <div className="py-4 text-center text-xs text-slate-400">沒有可選資料來源</div>
-              ) : (
-                <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
-                  {feedSources.map((src) => {
-                    const checked = selectedSet.has(src.id);
-                    return (
-                      <label
-                        key={src.id}
-                        className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer transition ${
-                          checked
-                            ? "border-indigo-200 bg-indigo-50/70 text-slate-900"
-                            : "border-transparent hover:bg-slate-50 text-slate-700"
-                        }`}
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => toggleSource(src.id)}
-                            className="rounded border-slate-300 shrink-0"
-                          />
-                          <span className="truncate font-medium">{src.name}</span>
-                        </span>
-                        {src.category && (
-                          <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">
-                            {src.category}
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })}
+            <div className="grid grid-cols-2 gap-2 sm:gap-3">
+              {/* Left List: Available Sources */}
+              <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
+                <div className="flex items-center justify-between gap-1 border-b border-slate-100 bg-slate-50/80 px-2.5 py-1.5">
+                  <span className="truncate text-[11px] font-semibold text-slate-700">
+                    所有來源 ({availableSources.length})
+                  </span>
+                  <button
+                    type="button"
+                    disabled={availableSources.length === 0}
+                    onClick={() => setSelectedSourceIds(feedSources.map((s) => s.id))}
+                    title="全部加入白名單"
+                    aria-label="全部加入白名單"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-35"
+                  >
+                    <ChevronsRight className="h-3.5 w-3.5" />
+                  </button>
                 </div>
-              )}
+
+                <div className="h-52 overflow-y-auto overflow-x-hidden overscroll-contain divide-y divide-slate-100">
+                  {availableSources.length === 0 ? (
+                    <div className="py-8 text-center text-[11px] text-slate-400">
+                      已全部加入白名單
+                    </div>
+                  ) : (
+                    availableSources.map((src) => (
+                      <div
+                        key={src.id}
+                        className="flex items-center justify-between gap-1.5 px-2 py-1.5 text-[11px] sm:text-xs hover:bg-slate-50"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-slate-800" title={src.name}>
+                            {src.name}
+                          </div>
+                          {src.category && (
+                            <span className="text-[10px] text-slate-400">{src.category}</span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => addSourceToWhitelist(src.id)}
+                          title={`加入「${src.name}」至白名單`}
+                          aria-label={`加入 ${src.name} 至白名單`}
+                          className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                        >
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Right List: Whitelisted Sources */}
+              <div className="flex min-w-0 flex-col overflow-hidden rounded-xl border border-indigo-200/90 bg-indigo-50/20">
+                <div className="flex items-center justify-between gap-1 border-b border-indigo-100 bg-indigo-50/70 px-2.5 py-1.5">
+                  <button
+                    type="button"
+                    disabled={whitelistedSources.length === 0}
+                    onClick={() => setSelectedSourceIds([])}
+                    title="全部移出白名單"
+                    aria-label="全部移出白名單"
+                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-indigo-200 bg-white text-indigo-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-35"
+                  >
+                    <ChevronsLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="truncate text-[11px] font-semibold text-indigo-900">
+                    白名單 ({whitelistedSources.length})
+                  </span>
+                </div>
+
+                <div className="h-52 overflow-y-auto overflow-x-hidden overscroll-contain divide-y divide-indigo-100/80 bg-white">
+                  {whitelistedSources.length === 0 ? (
+                    <div className="py-8 px-2 text-center text-[11px] text-slate-400">
+                      點左側箭頭加入白名單
+                    </div>
+                  ) : (
+                    whitelistedSources.map((src) => (
+                      <div
+                        key={src.id}
+                        className="flex items-center justify-between gap-1.5 px-2 py-1.5 text-[11px] sm:text-xs hover:bg-indigo-50/40"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => removeSourceFromWhitelist(src.id)}
+                          title={`從白名單移出「${src.name}」`}
+                          aria-label={`從白名單移出 ${src.name}`}
+                          className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-white text-indigo-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                        </button>
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-slate-900" title={src.name}>
+                            {src.name}
+                          </div>
+                          {src.category && (
+                            <span className="text-[10px] text-indigo-500">{src.category}</span>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 

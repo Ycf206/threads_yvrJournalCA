@@ -1,4 +1,6 @@
 import type {
+  AmazonCreatorsDetailsResponse,
+  AmazonCreatorsItemSummary,
   AmazonCreatorsLookupResponse,
   AmazonCreatorsOperation,
   AmazonCreatorsRuntimeState,
@@ -7,6 +9,7 @@ import type {
   AmazonCreatorsTestResult,
   AmazonDeal,
   AmazonDealOptions,
+  AmazonStructuredFields,
   AnalyticsSummary,
   ApprovalItem,
   Channel,
@@ -317,12 +320,22 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   rejectApproval: (id: string) =>
-    request<{ ok: boolean; rejectedId: string }>(
+    request<{
+      ok: boolean;
+      rejectedId: string;
+      pendingCount?: number;
+      todayGeneratedCount?: number;
+    }>(
       `/api/approvals/${encodeURIComponent(id)}/reject`,
       { method: "POST" }
     ),
   rejectAllApprovals: () =>
-    request<{ ok: boolean; rejectedCount: number }>("/api/approvals/reject-all", {
+    request<{
+      ok: boolean;
+      rejectedCount: number;
+      pendingCount?: number;
+      todayGeneratedCount?: number;
+    }>("/api/approvals/reject-all", {
       method: "POST",
     }),
 
@@ -635,8 +648,17 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getAmazonCreatorsDetails: (payload: {
+    asin: string;
+    knownItem?: AmazonCreatorsItemSummary | null;
+  }) =>
+    request<AmazonCreatorsDetailsResponse>("/api/amazon/creators/details", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   searchAmazonCreators: (payload: {
-    keywords: string;
+    keywords?: string;
+    brand?: string;
     searchIndex?: string;
     minSavingPercent?: number;
     sortBy?: AmazonCreatorsSortBy;
@@ -679,6 +701,7 @@ export const api = {
     channelId?: string | null;
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
+    structuredFields?: AmazonStructuredFields;
   }) =>
     request<{ ok: boolean; content: string; model: string }>("/api/amazon/generate", {
       method: "POST",
@@ -739,6 +762,7 @@ export const api = {
     request<{
       ok: boolean;
       importedPosts: number;
+      deletedPosts?: number;
       syncedPosts: number;
       accountSynced: boolean;
       nextMetricsOffset?: number;

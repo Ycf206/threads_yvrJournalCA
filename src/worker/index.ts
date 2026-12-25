@@ -5,9 +5,11 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
+  type AmazonCreatorsItemSummary,
   type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
+  type AmazonStructuredFields,
   type AnalyticsSummary,
   type ApprovalItem,
   type Channel,
@@ -52,6 +54,7 @@ import {
 } from "./services/crawler";
 import {
   AMAZON_DEAL_FEEDS,
+  getAmazonTombstoneCutoffDate,
   isAmazonFeedDue,
   listTodayAmazonDeals,
   syncAmazonDeals,
@@ -59,6 +62,7 @@ import {
 import {
   buildCreatorsPriceSummary,
   computeAmazonCreatorsRuntimeState,
+  getAmazonCreatorsItemDetails,
   getAmazonCreatorsRuntimeState,
   isCreatorsItemOutOfStock,
   lookupAmazonCreatorsItem,
@@ -646,7 +650,7 @@ app.get("/api/bootstrap", async (c) => {
     c.env.DB.prepare(
       `SELECT
          COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COUNT(*) AS today_cnt
+         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
        FROM approval_queue
        WHERE generated_date = ?`
     ).bind(todayDate),
@@ -710,7 +714,7 @@ app.get("/api/status", async (c) => {
     c.env.DB.prepare(
       `SELECT
          COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COUNT(*) AS today_cnt
+         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
        FROM approval_queue
        WHERE generated_date = ?`
     ).bind(todayDate),
@@ -1433,11 +1437,12 @@ function shouldAutoFetchFullArticle(url: string): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    // Skip synthetic multi-item fragment URLs (TransLink alerts/banners, ECCC weather alerts) & Flipp flyers
-    if (/^#(?:alert|banner|eccc)-/i.test(parsed.hash)) return false;
+    // Skip synthetic multi-item fragment URLs (TransLink alerts/banners, ECCC weather alerts, DriveBC) & Flipp flyers
+    if (/^#(?:alert|banner|eccc|drivebc)-/i.test(parsed.hash)) return false;
     if (host.includes("flipp.com")) return false;
     if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
     if (host === "weather.gc.ca" || host.endsWith(".weather.gc.ca")) return false;
+    if (host === "drivebc.ca" || host.endsWith(".drivebc.ca")) return false;
     return true;
   } catch {
     return false;
@@ -1887,7 +1892,7 @@ app.get("/api/approvals", async (c) => {
     c.env.DB.prepare(
       `SELECT
          COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COUNT(*) AS today_cnt
+         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
        FROM approval_queue
        WHERE generated_date = ?`
     ).bind(todayDate),
@@ -2024,10 +2029,11 @@ app.put("/api/approvals/:id", async (c) => {
 });
 
 // Rejecting an approval item ONLY removes it from approval_queue (and prevents auto-regeneration);
-// the original feed_item stays untouched in「資訊」分頁.
+// the original feed_item stays untouched in「資訊」分頁, and rejecting frees its daily quota slot.
 app.post("/api/approvals/:id/reject", async (c) => {
   const id = c.req.param("id");
   const now = new Date().toISOString();
+  const todayDate = getVancouverDateString();
   const existing = await c.env.DB.prepare(
     `SELECT id, feed_title FROM approval_queue WHERE id = ?`
   )
@@ -2038,28 +2044,61 @@ app.post("/api/approvals/:id/reject", async (c) => {
     return c.json({ error: "找不到該待審批項目" }, 404);
   }
 
-  await c.env.DB.prepare(
-    `UPDATE approval_queue
-     SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-     WHERE id = ?`
-  )
-    .bind(now, now, id)
-    .run();
+  const [, countsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE approval_queue
+       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+       WHERE id = ?`
+    ).bind(now, now, id),
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
+       FROM approval_queue
+       WHERE generated_date = ?`
+    ).bind(todayDate),
+  ]);
 
-  return c.json({ ok: true, rejectedId: id });
+  const countsRow = countsBatch.results[0] as
+    | { pending_cnt?: number; today_cnt?: number }
+    | undefined;
+
+  return c.json({
+    ok: true,
+    rejectedId: id,
+    pendingCount: Number(countsRow?.pending_cnt ?? 0),
+    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
+  });
 });
 
 app.post("/api/approvals/reject-all", async (c) => {
   const now = new Date().toISOString();
   const todayDate = getVancouverDateString();
-  const res = await c.env.DB.prepare(
-    `UPDATE approval_queue
-     SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-     WHERE status = 'pending' AND generated_date = ?`
-  )
-    .bind(now, now, todayDate)
-    .run();
-  return c.json({ ok: true, rejectedCount: Number(res.meta?.changes ?? 0) });
+  const [updateRes, countsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE approval_queue
+       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+       WHERE status = 'pending' AND generated_date = ?`
+    ).bind(now, now, todayDate),
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
+       FROM approval_queue
+       WHERE generated_date = ?`
+    ).bind(todayDate),
+  ]);
+
+  const countsRow = countsBatch.results[0] as
+    | { pending_cnt?: number; today_cnt?: number }
+    | undefined;
+
+  return c.json({
+    ok: true,
+    rejectedCount: Number(updateRes.meta?.changes ?? 0),
+    pendingCount: Number(countsRow?.pending_cnt ?? 0),
+    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
+  });
 });
 
 // ========================
@@ -3324,10 +3363,12 @@ app.post("/api/amazon/creators/lookup", async (c) => {
         typeof item.savingsPercent === "number" && item.savingsPercent > 0
           ? item.savingsPercent
           : null;
+      const officialTitle = (item.title ?? "").trim().slice(0, 500);
 
       await c.env.DB.prepare(
         `UPDATE amazon_deals
-         SET image_url = COALESCE(?, image_url),
+         SET title = CASE WHEN ? != '' AND UPPER(?) != UPPER(COALESCE(asin, '')) THEN ? ELSE title END,
+             image_url = COALESCE(?, image_url),
              brand = COALESCE(?, brand),
              availability = ?,
              is_out_of_stock = ?,
@@ -3343,6 +3384,9 @@ app.post("/api/amazon/creators/lookup", async (c) => {
          WHERE fetched_date = ? AND (UPPER(asin) = UPPER(?) OR id = ?)`
       )
         .bind(
+          officialTitle,
+          officialTitle,
+          officialTitle,
           item.imageUrl,
           item.brand,
           item.availability,
@@ -3370,9 +3414,28 @@ app.post("/api/amazon/creators/lookup", async (c) => {
   return c.json(result, 200);
 });
 
+app.post("/api/amazon/creators/details", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    asin?: string;
+    knownItem?: AmazonCreatorsItemSummary | null;
+  };
+  const asin = typeof body.asin === "string" ? body.asin.trim() : "";
+  if (!asin) {
+    return c.json({ ok: false, error: "請提供有效的 ASIN" }, 400);
+  }
+
+  const result = await getAmazonCreatorsItemDetails(c.env, c.env.DB, {
+    asin,
+    knownItem: body.knownItem && typeof body.knownItem === "object" ? body.knownItem : null,
+  });
+
+  return c.json(result, 200);
+});
+
 app.post("/api/amazon/creators/search", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     keywords?: string;
+    brand?: string;
     searchIndex?: string;
     minSavingPercent?: number;
     sortBy?: AmazonCreatorsSortBy;
@@ -3382,6 +3445,7 @@ app.post("/api/amazon/creators/search", async (c) => {
 
   const result = await searchAmazonCreatorsItems(c.env, c.env.DB, {
     keywords: typeof body.keywords === "string" ? body.keywords : "",
+    brand: typeof body.brand === "string" ? body.brand : undefined,
     searchIndex: typeof body.searchIndex === "string" ? body.searchIndex : "All",
     minSavingPercent:
       typeof body.minSavingPercent === "number" ? body.minSavingPercent : undefined,
@@ -3540,12 +3604,34 @@ app.post("/api/amazon/generate", async (c) => {
     channelId?: string | null;
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
+    structuredFields?: AmazonStructuredFields;
   };
 
   const productTitle = body.productTitle?.trim() ?? "";
   const productInfo = body.productInfo?.trim() ?? "";
-  if (!productTitle && !productInfo) {
-    return c.json({ error: "請輸入 Amazon 產品標題或產品內容" }, 400);
+  const rawSf =
+    body.structuredFields && typeof body.structuredFields === "object"
+      ? body.structuredFields
+      : null;
+  const structuredFields: AmazonStructuredFields | undefined = rawSf
+    ? {
+        brand: String(rawSf.brand ?? "").trim().slice(0, 120),
+        currentPrice: String(rawSf.currentPrice ?? "").trim().slice(0, 60),
+        originalPrice: String(rawSf.originalPrice ?? "").trim().slice(0, 60),
+        savingsAmount: String(rawSf.savingsAmount ?? "").trim().slice(0, 60),
+        discountPercent: String(rawSf.discountPercent ?? "").trim().slice(0, 60),
+        dealBadge: String(rawSf.dealBadge ?? "").trim().slice(0, 120),
+        dealPercentClaimed: String(rawSf.dealPercentClaimed ?? "").trim().slice(0, 40),
+        dealStartTime: String(rawSf.dealStartTime ?? "").trim().slice(0, 80),
+        dealEndTime: String(rawSf.dealEndTime ?? "").trim().slice(0, 80),
+        extraPromo: String(rawSf.extraPromo ?? "").trim().slice(0, 300),
+      }
+    : undefined;
+  const hasStructuredContent = Boolean(
+    structuredFields && Object.values(structuredFields).some((v) => Boolean(v))
+  );
+  if (!productTitle && !productInfo && !hasStructuredContent) {
+    return c.json({ error: "請輸入 Amazon 產品標題、價格資訊或商品重點" }, 400);
   }
 
   const styleReference = (body.styleReference ?? "").slice(0, 4000);
@@ -3592,6 +3678,7 @@ app.post("/api/amazon/generate", async (c) => {
       channel,
       customInstruction: body.customInstruction,
       dealOptions,
+      structuredFields,
       preloadedSettings,
     });
     return c.json({
@@ -4853,11 +4940,12 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   }
 
   // 1.2 Permanently delete expired Flipp flyer tombstones (after valid_to < todayDate so published/deleted
-  // upcoming & ongoing flyers never resurrect on next day's sync) and archived Amazon deals older than 1 day
+  // upcoming & ongoing flyers never resurrect on next day's sync) and Amazon deal tombstones older than 7 days
+  // (keeping 7-day tombstones ensures multi-day `daily` chart items published/deleted yesterday never reappear)
   try {
     const now = new Date();
     const todayDate = getVancouverDateString(now);
-    const archivedCutoffIso = getVancouverRetentionCutoffIso(1, now);
+    const amazonTombstoneCutoff = getAmazonTombstoneCutoffDate(now);
     const [flyerArchivedRes, amazonArchivedRes] = await env.DB.batch([
       env.DB.prepare(
         `DELETE FROM flipp_flyers
@@ -4867,8 +4955,8 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
       env.DB.prepare(
         `DELETE FROM amazon_deals
          WHERE (is_deleted = 1 OR status = 'published')
-           AND (fetched_date < ? OR COALESCE(deleted_at, fetched_at) < ?)`
-      ).bind(todayDate, archivedCutoffIso),
+           AND fetched_date < ?`
+      ).bind(amazonTombstoneCutoff),
     ]);
     const purgedFlyers = Number(flyerArchivedRes?.meta?.changes ?? 0);
     const purgedDeals = Number(amazonArchivedRes?.meta?.changes ?? 0);
@@ -4877,7 +4965,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
         env.DB,
         "info",
         "system",
-        `每日排程永久刪除已過期防重複紀錄：Flipp 過期傳單 ${purgedFlyers} 筆、Amazon 昨日優惠 ${purgedDeals} 筆`
+        `每日排程永久刪除已過期防重複紀錄：Flipp 過期傳單 ${purgedFlyers} 筆、Amazon 超過 7 天歷史優惠 ${purgedDeals} 筆`
       );
     }
   } catch (err) {

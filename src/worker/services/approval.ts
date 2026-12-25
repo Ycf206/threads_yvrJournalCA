@@ -92,10 +92,11 @@ function canEnrichFeedArticle(url: string): boolean {
   try {
     const parsed = new URL(trimmed);
     const host = parsed.hostname.toLowerCase();
-    if (/^#(?:alert|banner|eccc)-/i.test(parsed.hash)) return false;
+    if (/^#(?:alert|banner|eccc|drivebc)-/i.test(parsed.hash)) return false;
     if (host.includes("flipp.com")) return false;
     if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
     if (host === "weather.gc.ca" || host.endsWith(".weather.gc.ca")) return false;
+    if (host === "drivebc.ca" || host.endsWith(".drivebc.ca")) return false;
     return true;
   } catch {
     return false;
@@ -147,8 +148,18 @@ export async function runAutoApprovalGeneration(
   const now = options?.now ?? new Date();
   const todayDate = getVancouverDateString(now);
 
+  // Daily active quota counts ONLY pending (un-published in queue) + published posts.
+  // Rejected (deleted from approval without publishing) rows do NOT consume daily quota,
+  // while still blocking re-generation of the same feed_item_id via NOT EXISTS below.
   const preQueries: D1PreparedStatement[] = [
-    db.prepare(`SELECT COUNT(*) AS cnt FROM approval_queue WHERE generated_date = ?`).bind(todayDate),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM approval_queue
+         WHERE generated_date = ?
+           AND status IN ('pending', 'published')`
+      )
+      .bind(todayDate),
     db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
   ];
   if (!options?.preloadedSettings) {

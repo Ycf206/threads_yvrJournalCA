@@ -4,6 +4,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  Info,
   Loader2,
   Search,
   Sparkles,
@@ -17,6 +18,7 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { formatVancouverTime } from "../utils";
+import { AmazonProductDetailsPopup } from "./AmazonProductDetailsPopup";
 
 interface AmazonOfficialSearchPanelProps {
   creatorsState: AmazonCreatorsRuntimeState;
@@ -95,6 +97,7 @@ function toSyntheticDeal(item: AmazonCreatorsItemSummary): AmazonDeal {
     features_json: item.features.length > 0 ? JSON.stringify(item.features) : null,
     affiliate_url: item.detailPageUrl,
     api_enriched_at: nowIso,
+    creators_item: item,
   };
 }
 
@@ -115,20 +118,27 @@ export function AmazonOfficialSearchPanel({
   const [hasSearched, setHasSearched] = useState(false);
   const [items, setItems] = useState<AmazonCreatorsItemSummary[]>([]);
   const [totalResultCount, setTotalResultCount] = useState<number | null>(null);
+  const [usedFallbackKeyword, setUsedFallbackKeyword] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [detailsItem, setDetailsItem] = useState<AmazonCreatorsItemSummary | null>(null);
+
+  const canSearch = Boolean(
+    keywords.trim() || searchIndex !== "All" || minDiscount > 0 || sortBy !== ""
+  );
 
   async function runSearch(targetPage: number) {
     const q = keywords.trim();
-    if (!q) {
-      notify("info", "請先輸入關鍵字搜尋加拿大 Amazon 商品");
+    if (!q && searchIndex === "All" && minDiscount === 0 && !sortBy) {
+      notify("info", "請輸入關鍵字，或選擇分類／折扣／排序條件進行搜尋");
       return;
     }
     setSearching(true);
     setErrorMsg(null);
+    setUsedFallbackKeyword(null);
     try {
       const res = await api.searchAmazonCreators({
-        keywords: q,
+        keywords: q || undefined,
         searchIndex,
         minSavingPercent: minDiscount > 0 ? minDiscount : undefined,
         sortBy,
@@ -138,6 +148,7 @@ export function AmazonOfficialSearchPanel({
       onStateChange(res.creatorsState);
       setHasSearched(true);
       setPage(res.itemPage);
+      setUsedFallbackKeyword(res.usedFallbackKeyword ?? null);
       if (!res.ok) {
         setItems([]);
         setTotalResultCount(null);
@@ -215,21 +226,21 @@ export function AmazonOfficialSearchPanel({
               type="text"
               value={keywords}
               onChange={(e) => setKeywords(e.target.value)}
-              placeholder="搜尋加拿大 Amazon.ca 商品（例：Sony headphones、travel adapter、air fryer）..."
+              placeholder="輸入關鍵字（選填，亦可直接透過下方篩選搜尋）..."
               className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
           <button
             type="submit"
-            disabled={searching || !keywords.trim()}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            disabled={searching || !canSearch}
+            title="搜尋 Amazon.ca 商品"
+            aria-label="搜尋 Amazon.ca 商品"
+            className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
           >
             {searching ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" /> 搜尋中
-              </>
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              "搜尋"
+              <Search className="h-4 w-4" />
             )}
           </button>
         </div>
@@ -276,6 +287,12 @@ export function AmazonOfficialSearchPanel({
         </div>
       </form>
 
+      {usedFallbackKeyword && !errorMsg && (
+        <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-1.5 text-[11px] text-indigo-800">
+          Amazon API 需提供至少一項主搜尋條件，已自動依所選分類以關鍵字「{usedFallbackKeyword}」搜尋。
+        </div>
+      )}
+
       {errorMsg && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800">
           {errorMsg}
@@ -291,7 +308,7 @@ export function AmazonOfficialSearchPanel({
           </div>
         ) : !hasSearched ? (
           <div className="px-4 py-10 text-center text-xs text-slate-400">
-            輸入關鍵字並可搭配分類與最低折扣篩選，即時搜尋 Amazon.ca 官方優惠商品。
+            輸入關鍵字或直接選擇分類／折扣／排序條件，點擊搜尋圖示查詢 Amazon.ca 官方商品。
           </div>
         ) : items.length === 0 ? (
           <div className="px-4 py-10 text-center text-xs text-slate-400">
@@ -387,6 +404,15 @@ export function AmazonOfficialSearchPanel({
                         </div>
 
                         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setDetailsItem(item)}
+                            title="查看 Creators API 商品詳情與變體價格"
+                            aria-label="查看 Creators API 商品詳情"
+                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                          >
+                            <Info className="h-3.5 w-3.5" />
+                          </button>
                           <a
                             href={href}
                             target="_blank"
@@ -402,10 +428,9 @@ export function AmazonOfficialSearchPanel({
                             onClick={() => onSelectItemForEditor(toSyntheticDeal(item))}
                             title="以此商品生成 Amazon 帖文"
                             aria-label="以此商品生成 Amazon 帖文"
-                            className="inline-flex h-8 sm:h-7 items-center gap-1 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-2.5 text-xs font-medium text-white hover:from-indigo-700 hover:to-violet-700"
+                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
-                            <span>生成</span>
                           </button>
                         </div>
                       </div>
@@ -445,6 +470,15 @@ export function AmazonOfficialSearchPanel({
           </>
         )}
       </div>
+
+      <AmazonProductDetailsPopup
+        open={Boolean(detailsItem)}
+        asin={detailsItem?.asin ?? null}
+        knownItem={detailsItem}
+        fallbackTitle={detailsItem?.title ?? null}
+        onStateChange={onStateChange}
+        onClose={() => setDetailsItem(null)}
+      />
     </section>
   );
 }

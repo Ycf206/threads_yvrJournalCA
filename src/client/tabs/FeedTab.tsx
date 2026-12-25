@@ -746,6 +746,26 @@ export const FeedTab = memo(function FeedTab({
             ))}
           </select>
 
+          <select
+            aria-label="每頁顯示筆數"
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+            className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+          >
+            {PAGE_SIZE_OPTIONS.map((sz) => (
+              <option key={sz} value={sz}>
+                {sz} 則 / 頁
+              </option>
+            ))}
+          </select>
+
+          <span className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] font-medium text-slate-600">
+            共 {total} 則
+          </span>
+
           <button
             type="button"
             disabled={crawlingAll}
@@ -835,29 +855,14 @@ export const FeedTab = memo(function FeedTab({
             {items.map((item) => renderFeedItemRow(item))}
           </div>
 
-          {/* Pagination & Page Size Footer */}
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-            <div className="flex items-center justify-between sm:justify-start gap-2">
-              <span>共 {total} 則</span>
-              <select
-                aria-label="每頁顯示筆數"
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setPage(1);
-                }}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none"
-              >
-                {PAGE_SIZE_OPTIONS.map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz} 則 / 頁
-                  </option>
-                ))}
-              </select>
-            </div>
+          {/* Pagination Footer (total count & page size selector moved to top search bar) */}
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+              <span className="font-mono text-[11px] text-slate-500">
+                第 {page} / {totalPages} 頁
+              </span>
 
-            {totalPages > 1 && (
-              <div className="flex items-center justify-center sm:justify-end gap-1 overflow-x-auto">
+              <div className="flex items-center justify-end gap-1 overflow-x-auto">
                 <button
                   type="button"
                   disabled={page <= 1}
@@ -899,8 +904,8 @@ export const FeedTab = memo(function FeedTab({
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 

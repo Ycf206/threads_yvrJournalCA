@@ -10,6 +10,7 @@ import {
   Edit3,
   Flame,
   History,
+  Info,
   Loader2,
   Plus,
   RefreshCw,
@@ -29,6 +30,7 @@ import type {
 } from "../../shared/types";
 import { api } from "../api";
 import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
+import { AmazonProductDetailsPopup } from "../components/AmazonProductDetailsPopup";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
@@ -42,6 +44,15 @@ type AmazonSortKey =
   | "name_desc";
 
 const PAGE_SIZE_OPTIONS = [10, 20] as const;
+const HIDE_OOS_STORAGE_KEY = "yvr_amazon_hide_out_of_stock_v1";
+
+function readPersistedHideOutOfStock(): boolean {
+  try {
+    return window.localStorage.getItem(HIDE_OOS_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 function parseDealPriceNum(raw: string | null | undefined): number | null {
   if (!raw) return null;
@@ -178,8 +189,20 @@ export const AmazonTab = memo(function AmazonTab({
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
   const [viewMode, setViewMode] = useState<"deals" | "search">("deals");
-  const [hideOutOfStock, setHideOutOfStock] = useState(false);
+  const [hideOutOfStock, setHideOutOfStock] = useState<boolean>(() => readPersistedHideOutOfStock());
+  const [detailsPopupTarget, setDetailsPopupTarget] = useState<{
+    asin: string;
+    title: string;
+  } | null>(null);
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(HIDE_OOS_STORAGE_KEY, hideOutOfStock ? "1" : "0");
+    } catch {
+      // Ignore storage quota / private-mode errors
+    }
+  }, [hideOutOfStock]);
   const [todayDate, setTodayDate] = useState("");
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -625,6 +648,19 @@ export const AmazonTab = memo(function AmazonTab({
                       </h3>
 
                       <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-1 sm:pt-0.5">
+                        {deal.asin && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDetailsPopupTarget({ asin: deal.asin!, title: deal.title })
+                            }
+                            title="查看 Creators API 商品詳情與變體價格"
+                            aria-label="查看 Creators API 商品詳情"
+                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                          >
+                            <Info className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <a
                           href={deal.camel_url}
                           target="_blank"
@@ -889,7 +925,7 @@ export const AmazonTab = memo(function AmazonTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {outOfStockCount > 0 && (
+              {(outOfStockCount > 0 || hideOutOfStock) && (
                 <button
                   type="button"
                   onClick={() => setHideOutOfStock((prev) => !prev)}
@@ -1207,6 +1243,14 @@ export const AmazonTab = memo(function AmazonTab({
         }))}
         onRestoreOnly={(id) => handleRestoreDeal(id, false)}
         onRestoreAndRegenerate={(id) => handleRestoreDeal(id, true)}
+      />
+
+      <AmazonProductDetailsPopup
+        open={Boolean(detailsPopupTarget)}
+        asin={detailsPopupTarget?.asin ?? null}
+        fallbackTitle={detailsPopupTarget?.title ?? null}
+        onStateChange={setCreatorsState}
+        onClose={() => setDetailsPopupTarget(null)}
       />
     </div>
   );

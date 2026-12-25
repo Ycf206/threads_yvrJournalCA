@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Loader2,
   RotateCcw,
+  Search,
   ShoppingBag,
   X,
   XCircle,
@@ -240,14 +241,14 @@ export function AmazonCreatorsCard({
         <button
           type="submit"
           disabled={testing}
-          className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+          title="測試查詢"
+          aria-label="測試查詢"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
         >
           {testing ? (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" /> 測試中
-            </>
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
-            "測試查詢"
+            <Search className="h-3.5 w-3.5" />
           )}
         </button>
       </form>

@@ -58,6 +58,7 @@ export type SourceType = "rss" | "html";
 export type CustomParserType =
   | "translink_alerts"
   | "translink_banner"
+  | "drivebc_events"
   | "eccc_weather_alerts"
   | "destination_vancouver"
   | "six04now_events"
@@ -103,31 +104,13 @@ export interface AmazonDeal {
   features_json?: string | null;
   affiliate_url?: string | null;
   api_enriched_at?: string | null;
+  // Client-only transient Creators API payload when launched directly from Official Search
+  creators_item?: AmazonCreatorsItemSummary | null;
 }
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
 
 export type PostStatus = "draft" | "published" | "failed";
-
-export const GEMINI_QUICK_REFINE_CHIPS: ReadonlyArray<{ label: string; instruction: string }> = [
-  {
-    label: "補原文數據",
-    instruction:
-      "請從原文補充更多具體數據與細節（例如確切價格、原價對比、適用日期、地點、航空／品牌或訂購方式），不要只寫籠統摘要。",
-  },
-  {
-    label: "改列點",
-    instruction: "請改用清晰的重點條列格式整理內容，讓讀者一眼看懂重點與數據。",
-  },
-  {
-    label: "更精簡",
-    instruction: "請精簡壓縮至 2–3 行重點快報，只保留最核心事實與關鍵數字。",
-  },
-  {
-    label: "吸睛開頭",
-    instruction: "請重寫第一句開頭，讓開場更有吸引力與資訊亮點，同時保留核心事實與數據。",
-  },
-];
 
 export type ThinkingLevel = "minimal" | "low" | "medium" | "high" | "xhigh";
 
@@ -396,13 +379,27 @@ export interface FlippFlyer {
   updated_at: string;
 }
 
-/** Optional extra discount options for Amazon deal post generation */
+/** Optional extra discount options for Amazon deal post generation (legacy compatible) */
 export interface AmazonDealOptions {
   usePromoCode?: boolean;
   promoCode?: string;
   promoDiscount?: string;
   useCoupon?: boolean;
   couponSavings?: string;
+}
+
+/** Structured product pricing & promotion fields extracted from Amazon Creators API / RSS */
+export interface AmazonStructuredFields {
+  brand?: string;
+  currentPrice?: string;
+  originalPrice?: string;
+  savingsAmount?: string;
+  discountPercent?: string;
+  dealBadge?: string;
+  dealPercentClaimed?: string;
+  dealStartTime?: string;
+  dealEndTime?: string;
+  extraPromo?: string;
 }
 
 export interface LinkPreviewData {
@@ -480,13 +477,46 @@ export interface AmazonCreatorsItemSummary {
   priceAmount: number | null;
   currency: string | null;
   savingBasisDisplay: string | null;
+  savingBasisType?: string | null;
   savingsAmountDisplay: string | null;
   savingsPercent: number | null;
   availability: string | null;
+  availabilityType?: string | null;
+  minOrderQuantity?: number | null;
+  maxOrderQuantity?: number | null;
   dealBadge: string | null;
+  dealAccessType?: string | null;
+  dealStartTime?: string | null;
+  dealEndTime?: string | null;
+  dealPercentClaimed?: number | null;
+  listingType?: string | null;
+  condition?: string | null;
   merchantName: string | null;
   isBuyBoxWinner: boolean | null;
+  browseNodes?: string[];
   features: string[];
+}
+
+export interface AmazonCreatorsVariationSummary {
+  parentAsin: string | null;
+  variationCount: number | null;
+  lowestPriceDisplay: string | null;
+  lowestPriceAmount: number | null;
+  highestPriceDisplay: string | null;
+  highestPriceAmount: number | null;
+  currency: string | null;
+  variationDimensions: string[];
+}
+
+export interface AmazonCreatorsDetailsResponse {
+  ok: boolean;
+  item: AmazonCreatorsItemSummary | null;
+  variationSummary: AmazonCreatorsVariationSummary | null;
+  variationError?: string | null;
+  degraded: boolean;
+  fallbackReason?: string | null;
+  creatorsState: AmazonCreatorsRuntimeState;
+  error?: string;
 }
 
 export interface AmazonCreatorsTestResult {
@@ -553,6 +583,7 @@ export interface AmazonCreatorsLookupResponse {
   item: AmazonCreatorsItemSummary | null;
   priceSummary: string | null;
   productInfoText: string | null;
+  featuresText?: string | null;
   isOutOfStock: boolean;
   degraded: boolean;
   fallbackReason?: string | null;
@@ -565,6 +596,7 @@ export interface AmazonCreatorsSearchResponse {
   items: AmazonCreatorsItemSummary[];
   totalResultCount: number | null;
   itemPage: number;
+  usedFallbackKeyword?: string | null;
   degraded: boolean;
   fallbackReason?: string | null;
   creatorsState: AmazonCreatorsRuntimeState;
