@@ -404,6 +404,7 @@ async function buildSystemStatusFromData(
     amazonStyleReference: settings.amazon_style_reference,
     amazonWritingRules: settings.amazon_writing_rules,
     amazonCamelEnabled: settings.amazon_camel_enabled,
+    amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
     amazonCreators: computeAmazonCreatorsRuntimeState(env, {
       enabled: settings.amazon_creators_enabled,
       cooldownUntil: settings.amazon_creators_cooldown_until,
@@ -757,6 +758,7 @@ app.put("/api/settings", async (c) => {
     amazonStyleReference: string;
     amazonWritingRules: string[];
     amazonCamelEnabled: boolean;
+    amazonSearchDefaultMinDiscount: number;
     amazonCreatorsEnabled: boolean;
     eventStyleReference: string;
     eventWritingRules: string[];
@@ -829,6 +831,11 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.amazonCamelEnabled === "boolean") {
     updates.push(["amazon_camel_enabled", String(body.amazonCamelEnabled)]);
+  }
+  if (typeof body.amazonSearchDefaultMinDiscount === "number") {
+    const val = Math.round(body.amazonSearchDefaultMinDiscount);
+    const normalized = [0, 15, 25, 40, 50].includes(val) ? val : 0;
+    updates.push(["amazon_search_default_min_discount", String(normalized)]);
   }
   if (typeof body.amazonCreatorsEnabled === "boolean") {
     updates.push(["amazon_creators_enabled", String(body.amazonCreatorsEnabled)]);

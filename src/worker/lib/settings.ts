@@ -29,6 +29,7 @@ export interface SettingsMap {
   amazon_style_reference: string;
   amazon_writing_rules: string[];
   amazon_camel_enabled: boolean;
+  amazon_search_default_min_discount: number;
   amazon_creators_enabled: boolean;
   amazon_creators_cooldown_until: string | null;
   amazon_creators_cooldown_reason: "ineligible" | "rate_limit" | "error" | null;
@@ -190,6 +191,10 @@ export function parseSettingsRows(
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
     amazon_camel_enabled: (raw.get("amazon_camel_enabled") ?? "false") === "true",
+    amazon_search_default_min_discount: (() => {
+      const n = Number(raw.get("amazon_search_default_min_discount") ?? "0");
+      return [0, 15, 25, 40, 50].includes(n) ? n : 0;
+    })(),
     amazon_creators_enabled: (raw.get("amazon_creators_enabled") ?? "true") !== "false",
     amazon_creators_cooldown_until: raw.get("amazon_creators_cooldown_until")?.trim() || null,
     amazon_creators_cooldown_reason: (() => {

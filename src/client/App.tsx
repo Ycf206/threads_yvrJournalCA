@@ -778,6 +778,7 @@ export function App() {
                     initialStyleReference={status.amazonStyleReference}
                     initialWritingRules={status.amazonWritingRules}
                     initialCamelEnabled={status.amazonCamelEnabled}
+                    initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
                     initialCreatorsState={status.amazonCreators}
                     secrets={status.secrets}
                     refreshSignal={refreshSignal}

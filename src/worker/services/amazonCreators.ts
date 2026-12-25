@@ -1252,18 +1252,6 @@ export async function searchAmazonCreatorsItems(
     params.minSavingPercent <= 99;
   const hasSort = Boolean(params.sortBy && params.sortBy.trim());
 
-  if (!keywords && !brand && searchIndex === "All" && !hasMinDiscount && !hasSort) {
-    return {
-      ok: false,
-      items: [],
-      totalResultCount: null,
-      itemPage,
-      degraded: false,
-      creatorsState: state,
-      error: "請輸入關鍵字，或選擇商品分類／最低折扣／排序條件進行搜尋",
-    };
-  }
-
   const itemCount = Math.max(1, Math.min(10, Math.round(params.itemCount ?? 10)));
   const baseBody: Record<string, unknown> = {
     searchIndex,
@@ -1274,8 +1262,15 @@ export async function searchAmazonCreatorsItems(
     resources: [...CREATORS_DEFAULT_RESOURCES],
   };
 
+  let usedFallbackKeyword: string | null = null;
   if (keywords) {
     baseBody.keywords = keywords;
+  } else if (!brand) {
+    // Amazon Creators API SearchItems requires at least one primary query parameter (keywords/brand/etc.).
+    // Attach the category-matched default keyword directly on the first request to avoid a wasted HTTP 400 round-trip.
+    const fallbackKw = CATEGORY_FALLBACK_KEYWORDS[searchIndex] || "deal";
+    baseBody.keywords = fallbackKw;
+    usedFallbackKeyword = fallbackKw;
   }
   if (brand) {
     baseBody.brand = brand;
@@ -1287,27 +1282,7 @@ export async function searchAmazonCreatorsItems(
     baseBody.sortBy = params.sortBy!.trim();
   }
 
-  let usedFallbackKeyword: string | null = null;
-  let resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
-
-  // If caller submitted dropdown filters without keywords and Creators API rejects missing primary
-  // search parameter with HTTP 400 (e.g. ValidationException / MissingParameter), retry once with a category-matched broad keyword.
-  if (
-    !resp.ok &&
-    resp.httpStatus === 400 &&
-    !keywords &&
-    !brand &&
-    /MissingParameter|InvalidParameter|ValidationException|at least one|keywords|search parameter/i.test(
-      resp.error || ""
-    )
-  ) {
-    const fallbackKw = CATEGORY_FALLBACK_KEYWORDS[searchIndex] || "deal";
-    usedFallbackKeyword = fallbackKw;
-    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", {
-      ...baseBody,
-      keywords: fallbackKw,
-    });
-  }
+  const resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
 
   if (!resp.ok) {
     const errMsg = resp.error || `HTTP ${resp.httpStatus ?? "error"}`;

@@ -24,11 +24,12 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import type {
-  AmazonCreatorsRuntimeState,
-  AmazonDeal,
-  AmazonDealFeedKey,
-  SystemStatus,
+import {
+  AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS,
+  type AmazonCreatorsRuntimeState,
+  type AmazonDeal,
+  type AmazonDealFeedKey,
+  type SystemStatus,
 } from "../../shared/types";
 import { api } from "../api";
 import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
@@ -166,6 +167,7 @@ interface AmazonTabProps {
   initialStyleReference: string;
   initialWritingRules: string[];
   initialCamelEnabled: boolean;
+  initialSearchDefaultMinDiscount: number;
   initialCreatorsState: AmazonCreatorsRuntimeState;
   secrets: SystemStatus["secrets"];
   refreshSignal: number;
@@ -180,6 +182,7 @@ export const AmazonTab = memo(function AmazonTab({
   initialStyleReference,
   initialWritingRules,
   initialCamelEnabled,
+  initialSearchDefaultMinDiscount,
   initialCreatorsState,
   secrets,
   refreshSignal,
@@ -196,6 +199,10 @@ export const AmazonTab = memo(function AmazonTab({
   });
   const [camelEnabled, setCamelEnabled] = useState<boolean>(initialCamelEnabled);
   const [savingCamelToggle, setSavingCamelToggle] = useState(false);
+  const [searchDefaultMinDiscount, setSearchDefaultMinDiscount] = useState<number>(
+    initialSearchDefaultMinDiscount
+  );
+  const [savingDefaultDiscount, setSavingDefaultDiscount] = useState(false);
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
   const [viewMode, setViewMode] = useState<"deals" | "search">(() =>
@@ -229,7 +236,7 @@ export const AmazonTab = memo(function AmazonTab({
     daily: 1,
   });
 
-  // Dedicated Amazon Tab Settings Modal (CamelCamelCamel, Amazon Creators API, Style Reference & Writing Rules)
+  // Dedicated Amazon Tab Settings Modal (CamelCamelCamel, Amazon Creators API, Search Defaults, Style Reference & Writing Rules)
   const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [archivedDeals, setArchivedDeals] = useState<AmazonDeal[]>([]);
@@ -260,6 +267,10 @@ export const AmazonTab = memo(function AmazonTab({
   useEffect(() => {
     setCamelEnabled(initialCamelEnabled);
   }, [initialCamelEnabled]);
+
+  useEffect(() => {
+    setSearchDefaultMinDiscount(initialSearchDefaultMinDiscount);
+  }, [initialSearchDefaultMinDiscount]);
 
   useEffect(() => {
     setCreatorsState(initialCreatorsState);
@@ -491,6 +502,24 @@ export const AmazonTab = memo(function AmazonTab({
     await onRefreshStatus();
     await loadDeals({ silent: true });
   }, [onRefreshStatus, loadDeals]);
+
+  async function handleChangeSearchDefaultMinDiscount(next: number) {
+    const prev = searchDefaultMinDiscount;
+    setSearchDefaultMinDiscount(next);
+    setSavingDefaultDiscount(true);
+    try {
+      await api.updateSettings({ amazonSearchDefaultMinDiscount: next });
+      await onRefreshStatus();
+      const label =
+        AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS.find((o) => o.value === next)?.label ?? "不限折扣";
+      notify("success", `已將官方搜尋預設折扣設為「${label}」`);
+    } catch (err) {
+      setSearchDefaultMinDiscount(prev);
+      notify("error", err instanceof Error ? err.message : "更新預設折扣失敗");
+    } finally {
+      setSavingDefaultDiscount(false);
+    }
+  }
 
   function handleAddAmazonRule(e: React.FormEvent) {
     e.preventDefault();
@@ -989,6 +1018,7 @@ export const AmazonTab = memo(function AmazonTab({
       {viewMode === "search" ? (
         <AmazonOfficialSearchPanel
           creatorsState={creatorsState}
+          defaultMinDiscount={searchDefaultMinDiscount}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onStateChange={setCreatorsState}
           onSwitchToDeals={() => setViewMode("deals")}
@@ -1207,6 +1237,41 @@ export const AmazonTab = memo(function AmazonTab({
                 onRefresh={handleCreatorsCardRefresh}
                 notify={notify}
               />
+
+              {/* Section 2.5: Official Search Default Filter */}
+              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
+                      <Search className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-semibold text-slate-900">
+                        官方搜尋分類預設折扣
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        開啟「官方搜尋」與切換分類分頁時套用的預設最低折扣條件
+                      </p>
+                    </div>
+                  </div>
+
+                  <select
+                    aria-label="官方搜尋預設最低折扣"
+                    disabled={savingDefaultDiscount}
+                    value={searchDefaultMinDiscount}
+                    onChange={(e) =>
+                      void handleChangeSearchDefaultMinDiscount(Number(e.target.value))
+                    }
+                    className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                  >
+                    {AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </section>
 
               {/* Section 3: Amazon Post Style Reference & Writing Rules */}
               <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">

@@ -3199,14 +3199,6 @@ describe("Thread chain & first-reply link helpers", () => {
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            errors: [{ code: "MissingParameter", message: "At least one of keywords or brand is required" }],
-          }),
-          { status: 400, headers: { "Content-Type": "application/json" } }
-        )
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
             searchResult: {
               totalResultCount: 1,
               items: [
@@ -3232,6 +3224,7 @@ describe("Thread chain & first-reply link helpers", () => {
       expect(searchRes.usedFallbackKeyword).toBe("electronics");
       expect(searchRes.items).toHaveLength(1);
       expect(searchRes.creatorsState.status).toBe("active");
+      expect(fetchSpy).toHaveBeenCalledTimes(2); // 1 token + 1 searchItems (no wasted 400 round-trip)
     } finally {
       fetchSpy.mockRestore();
       clearAmazonCreatorsTokenCache();
@@ -3523,7 +3516,7 @@ describe("Thread chain & first-reply link helpers", () => {
     expect(normalizeAmazonCaSearchIndex("HomeAndKitchen")).toBe("HomeAndKitchen");
   });
 
-  it("remaps legacy Kitchen category to HomeAndKitchen and retries on HTTP 400 ValidationException when keywords are omitted", async () => {
+  it("remaps legacy Kitchen category to HomeAndKitchen and supports single-request category browsing including All", async () => {
     clearAmazonCreatorsTokenCache();
     const settingsStore = new Map<string, string>([["amazon_creators_enabled", "true"]]);
     const fakeDb = {
@@ -3569,12 +3562,6 @@ describe("Thread chain & first-reply link helpers", () => {
         }
         const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         sentPayloads.push(body);
-        if (!body.keywords) {
-          return new Response(
-            JSON.stringify({ type: "ValidationException", message: "Request validation failed." }),
-            { status: 400, headers: { "Content-Type": "application/json" } }
-          );
-        }
         return new Response(
           JSON.stringify({
             searchResult: {
@@ -3592,19 +3579,29 @@ describe("Thread chain & first-reply link helpers", () => {
       });
 
     try {
-      const res = await searchAmazonCreatorsItems(env, fakeDb, {
+      const kitchenRes = await searchAmazonCreatorsItems(env, fakeDb, {
         searchIndex: "Kitchen",
         sortBy: "Featured",
         now: new Date("2026-12-25T16:00:00.000Z"),
       });
 
-      expect(res.ok).toBe(true);
-      expect(res.usedFallbackKeyword).toBe("home kitchen");
-      expect(res.items).toHaveLength(1);
-      expect(sentPayloads).toHaveLength(2);
+      expect(kitchenRes.ok).toBe(true);
+      expect(kitchenRes.usedFallbackKeyword).toBe("home kitchen");
+      expect(kitchenRes.items).toHaveLength(1);
+      expect(sentPayloads).toHaveLength(1);
       expect(sentPayloads[0].searchIndex).toBe("HomeAndKitchen");
-      expect(sentPayloads[1].searchIndex).toBe("HomeAndKitchen");
-      expect(sentPayloads[1].keywords).toBe("home kitchen");
+      expect(sentPayloads[0].keywords).toBe("home kitchen");
+
+      // Opening All-category tab with default no-discount & no-keywords works in 1 call
+      const allRes = await searchAmazonCreatorsItems(env, fakeDb, {
+        searchIndex: "All",
+        now: new Date("2026-12-25T16:00:01.000Z"),
+      });
+      expect(allRes.ok).toBe(true);
+      expect(allRes.usedFallbackKeyword).toBe("deal");
+      expect(sentPayloads).toHaveLength(2);
+      expect(sentPayloads[1].searchIndex).toBe("All");
+      expect(sentPayloads[1].keywords).toBe("deal");
     } finally {
       fetchSpy.mockRestore();
       clearAmazonCreatorsTokenCache();
