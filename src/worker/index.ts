@@ -71,6 +71,7 @@ import {
 } from "./services/amazonCreators";
 import {
   pruneExpiredApprovals,
+  regenerateApprovalItem,
   runAutoApprovalGeneration,
 } from "./services/approval";
 import { computeDedupeKeys } from "./services/dedupe";
@@ -1441,6 +1442,7 @@ function shouldAutoFetchFullArticle(url: string): boolean {
     if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
     if (host === "weather.gc.ca" || host.endsWith(".weather.gc.ca")) return false;
     if (host === "drivebc.ca" || host.endsWith(".drivebc.ca")) return false;
+    if (host === "netflix.com" || host.endsWith(".netflix.com")) return false;
     return true;
   } catch {
     return false;
@@ -2024,6 +2026,40 @@ app.put("/api/approvals/:id", async (c) => {
     .first<ApprovalItem>();
 
   return c.json({ ok: true, item: updated });
+});
+
+app.post("/api/approvals/:id/regenerate", async (c) => {
+  const id = c.req.param("id");
+  const body = (await c.req.json().catch(() => ({}))) as Partial<{
+    channel_id: string | null;
+    include_source_url: boolean;
+    link_in_first_reply: boolean;
+    custom_instruction: string;
+  }> | null;
+
+  try {
+    const result = await regenerateApprovalItem(c.env.DB, c.env, id, {
+      ...(body?.channel_id !== undefined ? { channelId: body.channel_id } : {}),
+      ...(body?.include_source_url !== undefined
+        ? { includeSourceUrl: Boolean(body.include_source_url) }
+        : {}),
+      ...(body?.link_in_first_reply !== undefined
+        ? { linkInFirstReply: Boolean(body.link_in_first_reply) }
+        : {}),
+      ...(typeof body?.custom_instruction === "string"
+        ? { customInstruction: body.custom_instruction }
+        : {}),
+    });
+    if (!result) {
+      return c.json({ error: "找不到該待審批帖文（可能已發佈或已否決）" }, 404);
+    }
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    return c.json(
+      { ok: false, error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
 });
 
 // Rejecting an approval item ONLY removes it from approval_queue (and prevents auto-regeneration);

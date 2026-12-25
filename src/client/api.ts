@@ -317,6 +317,26 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+  regenerateApproval: (
+    id: string,
+    payload?: Partial<{
+      channel_id: string | null;
+      include_source_url: boolean;
+      link_in_first_reply: boolean;
+      custom_instruction: string;
+    }>
+  ) =>
+    request<{
+      ok: boolean;
+      item: ApprovalItem;
+      model: string;
+      articleEnriched: boolean;
+      fileSearchUsed: boolean;
+      fileSearchChunks: number;
+    }>(`/api/approvals/${encodeURIComponent(id)}/regenerate`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
   rejectApproval: (id: string) =>
     request<{
       ok: boolean;

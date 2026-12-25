@@ -204,7 +204,7 @@ export function parseSettingsRows(
     approval_source_ids: parseStringArrayJson(raw.get("approval_source_ids")),
     approval_daily_limit: Math.max(
       1,
-      Math.min(50, Number(raw.get("approval_daily_limit") ?? "15") || 15)
+      Math.min(50, Number(raw.get("approval_daily_limit") ?? "50") || 50)
     ),
     approval_include_source_url: (raw.get("approval_include_source_url") ?? "false") === "true",
     approval_link_in_first_reply: (raw.get("approval_link_in_first_reply") ?? "false") === "true",

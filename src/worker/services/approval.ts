@@ -76,7 +76,7 @@ export function resolveApprovalBatchPlan(params: {
   const eligibleSourceIds = [
     ...new Set(params.sourceIds.map((s) => s.trim()).filter((s) => Boolean(s) && !eventSet.has(s))),
   ];
-  const safeLimit = Math.max(1, Math.min(50, Math.floor(params.dailyLimit || 15)));
+  const safeLimit = Math.max(1, Math.min(50, Math.floor(params.dailyLimit || 50)));
   const remainingDaily = Math.max(0, safeLimit - Math.max(0, params.todayGeneratedCount));
   const batchSize =
     eligibleSourceIds.length === 0
@@ -97,6 +97,7 @@ function canEnrichFeedArticle(url: string): boolean {
     if (host.includes("translink.ca") && parsed.pathname === "/alerts") return false;
     if (host === "weather.gc.ca" || host.endsWith(".weather.gc.ca")) return false;
     if (host === "drivebc.ca" || host.endsWith(".drivebc.ca")) return false;
+    if (host === "netflix.com" || host.endsWith(".netflix.com")) return false;
     return true;
   } catch {
     return false;
@@ -266,34 +267,7 @@ export async function runAutoApprovalGeneration(
       (effectiveChannelId ? channels.find((c) => c.id === effectiveChannelId) ?? null : null) ??
       inferChannelForSourceCategory(rawItem.source_category, channels);
 
-    let parsedMeta: Record<string, unknown> = {};
-    let cachedArticleText = "";
-    try {
-      parsedMeta = JSON.parse(item.metadata_json || "{}") as Record<string, unknown>;
-      if (
-        typeof parsedMeta.articleText === "string" &&
-        parsedMeta.articleText.trim().length >= 120
-      ) {
-        cachedArticleText = parsedMeta.articleText.trim();
-      }
-    } catch {
-      parsedMeta = {};
-    }
-
-    let articleText = cachedArticleText;
-    let newlyFetchedArticle = false;
-    if (!articleText && item.summary.trim().length < 1800 && canEnrichFeedArticle(item.url)) {
-      const fetched = await fetchPageContentForGemini(item.url, 5_500).catch(() => null);
-      if (fetched?.bodyText && fetched.bodyText.trim().length >= 100) {
-        articleText = fetched.bodyText.trim().slice(0, 4500);
-        newlyFetchedArticle = true;
-      }
-    }
-
-    const articleEnriched = Boolean(articleText);
-    const enrichedItem: FeedItem = articleEnriched
-      ? { ...item, summary: articleText }
-      : item;
+      const enriched = await enrichApprovalFeedItem(item);
 
     const sourceUrl = item.affiliate_url || item.url;
     const includeSourceUrl = Boolean(
@@ -304,11 +278,11 @@ export async function runAutoApprovalGeneration(
 
     try {
       const generated = await generateThreadsPostWithGemini(db, env, {
-        item: enrichedItem,
+        item: enriched.enrichedItem,
         channel: targetChannel,
         includeSourceUrl: includeSourceUrl && !linkInFirstReply,
         customInstruction: settings.approval_custom_instruction || undefined,
-        articleEnriched,
+        articleEnriched: enriched.articleEnriched,
         isEvent: false,
         preloadedSettings: settings,
       });
@@ -346,18 +320,17 @@ export async function runAutoApprovalGeneration(
             todayDate,
             generated.model,
             fileSearchIndicator,
-            articleEnriched ? 1 : 0,
+            enriched.articleEnriched ? 1 : 0,
             ts,
             ts
           ),
       ];
 
-      if (newlyFetchedArticle) {
-        const nextMeta = JSON.stringify({ ...parsedMeta, articleText });
+      if (enriched.newlyFetchedArticle && enriched.nextMetadataJson) {
         writeBatch.push(
           db
             .prepare(`UPDATE feed_items SET metadata_json = ? WHERE id = ?`)
-            .bind(nextMeta, item.id)
+            .bind(enriched.nextMetadataJson, item.id)
         );
       }
 
@@ -383,7 +356,7 @@ export async function runAutoApprovalGeneration(
         generated_date: todayDate,
         model: generated.model,
         past_posts_used: fileSearchIndicator,
-        article_enriched: articleEnriched ? 1 : 0,
+        article_enriched: enriched.articleEnriched ? 1 : 0,
         created_at: ts,
         updated_at: ts,
         resolved_at: null,
@@ -427,3 +400,241 @@ export async function runAutoApprovalGeneration(
     items: createdItems,
   };
 }
+
+async function enrichApprovalFeedItem(item: FeedItem): Promise<{
+  enrichedItem: FeedItem;
+  articleEnriched: boolean;
+  newlyFetchedArticle: boolean;
+  nextMetadataJson: string | null;
+}> {
+  let parsedMeta: Record<string, unknown> = {};
+  let cachedArticleText = "";
+  try {
+    parsedMeta = JSON.parse(item.metadata_json || "{}") as Record<string, unknown>;
+    if (
+      typeof parsedMeta.articleText === "string" &&
+      parsedMeta.articleText.trim().length >= 120
+    ) {
+      cachedArticleText = parsedMeta.articleText.trim();
+    }
+  } catch {
+    parsedMeta = {};
+  }
+
+  let articleText = cachedArticleText;
+  let newlyFetchedArticle = false;
+  if (!articleText && item.summary.trim().length < 1800 && canEnrichFeedArticle(item.url)) {
+    const fetched = await fetchPageContentForGemini(item.url, 5_500).catch(() => null);
+    if (fetched?.bodyText && fetched.bodyText.trim().length >= 100) {
+      articleText = fetched.bodyText.trim().slice(0, 4500);
+      newlyFetchedArticle = true;
+    }
+  }
+
+  const articleEnriched = Boolean(articleText);
+  return {
+    enrichedItem: articleEnriched ? { ...item, summary: articleText } : item,
+    articleEnriched,
+    newlyFetchedArticle,
+    nextMetadataJson: newlyFetchedArticle ? JSON.stringify({ ...parsedMeta, articleText }) : null,
+  };
+}
+
+export interface RegenerateApprovalResult {
+  item: ApprovalItem;
+  model: string;
+  articleEnriched: boolean;
+  fileSearchUsed: boolean;
+  fileSearchChunks: number;
+}
+
+/**
+ * Quickly regenerates an existing pending approval item's Threads post copy in place
+ * using its underlying feed article, current channel/link settings, and Gemini settings.
+ * Does not consume an extra daily approval quota slot.
+ */
+export async function regenerateApprovalItem(
+  db: D1Database,
+  env: WorkerEnv,
+  approvalId: string,
+  overrides?: {
+    channelId?: string | null;
+    includeSourceUrl?: boolean;
+    linkInFirstReply?: boolean;
+    customInstruction?: string;
+  }
+): Promise<RegenerateApprovalResult | null> {
+  const [existingBatch, channelsBatch, settingsBatch] = await db.batch([
+    db
+      .prepare(`SELECT * FROM approval_queue WHERE id = ? AND status = 'pending'`)
+      .bind(approvalId),
+    db.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
+    db.prepare(`SELECT key, value FROM system_settings`),
+  ]);
+
+  const existing = (existingBatch.results[0] as unknown as ApprovalItem | undefined) ?? null;
+  if (!existing) return null;
+
+  const channels = (channelsBatch.results as unknown as Channel[]) ?? [];
+  const settings = parseSettingsRows(
+    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
+    env
+  );
+
+  if (!env.GEMINI_API_KEY?.trim()) {
+    throw new Error("未設定 GEMINI_API_KEY，無法重新生成帖文");
+  }
+
+  const rawFeed = await db
+    .prepare(
+      `SELECT f.*,
+              ds.name AS source_name,
+              ds.type AS source_type,
+              ds.url AS source_feed_url,
+              ds.category AS source_category,
+              ds.channel_id AS source_channel_id
+       FROM feed_items f
+       LEFT JOIN data_sources ds ON ds.id = f.source_id
+       WHERE f.id = ?`
+    )
+    .bind(existing.feed_item_id)
+    .first<CandidateFeedRow>();
+
+  const hasFeedRow = Boolean(rawFeed);
+  const normalizedUrl =
+    rawFeed?.source_feed_url && rawFeed.url
+      ? resolveUrl(rawFeed.url, rawFeed.source_feed_url) ?? rawFeed.url
+      : rawFeed?.url || existing.feed_url;
+
+  const baseFeedItem: FeedItem = rawFeed
+    ? {
+        ...rawFeed,
+        url: normalizedUrl,
+      }
+    : {
+        id: existing.feed_item_id,
+        source_id: existing.source_id,
+        source_name: existing.source_name,
+        channel_id: existing.channel_id,
+        external_id: null,
+        dedupe_hash: "",
+        title_fingerprint: "",
+        title: existing.feed_title,
+        summary: "",
+        url: normalizedUrl,
+        affiliate_url: existing.source_url,
+        image_url: existing.image_url,
+        author: null,
+        price_text: null,
+        metadata_json: "{}",
+        published_at: existing.created_at,
+        fetched_at: existing.created_at,
+        status: "new",
+        is_deleted: 0,
+      };
+
+  const requestedChannelId =
+    overrides?.channelId !== undefined ? overrides.channelId || null : existing.channel_id;
+  const targetChannel =
+    (requestedChannelId ? channels.find((c) => c.id === requestedChannelId) ?? null : null) ??
+    (overrides?.channelId === undefined
+      ? (baseFeedItem.channel_id || rawFeed?.source_channel_id
+          ? channels.find(
+              (c) => c.id === (baseFeedItem.channel_id || rawFeed?.source_channel_id)
+            ) ?? null
+          : null) ?? inferChannelForSourceCategory(rawFeed?.source_category, channels)
+      : null);
+
+  const enriched = await enrichApprovalFeedItem(baseFeedItem);
+
+  const effectiveSourceUrl = existing.source_url?.trim() || baseFeedItem.affiliate_url || normalizedUrl || null;
+  const includeSourceUrl =
+    overrides?.includeSourceUrl !== undefined
+      ? Boolean(overrides.includeSourceUrl && effectiveSourceUrl)
+      : Boolean(existing.include_source_url && effectiveSourceUrl);
+  const linkInFirstReply =
+    !includeSourceUrl
+      ? false
+      : overrides?.linkInFirstReply !== undefined
+        ? Boolean(overrides.linkInFirstReply)
+        : Boolean(existing.link_in_first_reply);
+
+  const customInstruction =
+    overrides?.customInstruction !== undefined
+      ? overrides.customInstruction.trim() || undefined
+      : settings.approval_custom_instruction || undefined;
+
+  const generated = await generateThreadsPostWithGemini(db, env, {
+    item: enriched.enrichedItem,
+    channel: targetChannel,
+    includeSourceUrl: includeSourceUrl && !linkInFirstReply,
+    customInstruction,
+    articleEnriched: enriched.articleEnriched,
+    isEvent: false,
+    preloadedSettings: settings,
+  });
+
+  const fileSearchIndicator = generated.fileSearchUsed
+    ? Math.max(1, generated.fileSearchChunks)
+    : 0;
+  const ts = new Date().toISOString();
+
+  const writeBatch: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE approval_queue
+         SET channel_id = ?,
+             content = ?,
+             include_source_url = ?,
+             link_in_first_reply = ?,
+             model = ?,
+             past_posts_used = ?,
+             article_enriched = ?,
+             updated_at = ?
+         WHERE id = ? AND status = 'pending'`
+      )
+      .bind(
+        targetChannel?.id ?? null,
+        generated.content,
+        includeSourceUrl ? 1 : 0,
+        linkInFirstReply ? 1 : 0,
+        generated.model,
+        fileSearchIndicator,
+        enriched.articleEnriched ? 1 : 0,
+        ts,
+        approvalId
+      ),
+  ];
+
+  if (hasFeedRow && enriched.newlyFetchedArticle && enriched.nextMetadataJson) {
+    writeBatch.push(
+      db
+        .prepare(`UPDATE feed_items SET metadata_json = ? WHERE id = ?`)
+        .bind(enriched.nextMetadataJson, baseFeedItem.id)
+    );
+  }
+
+  await db.batch(writeBatch);
+
+  const updatedItem: ApprovalItem = {
+    ...existing,
+    channel_id: targetChannel?.id ?? null,
+    channel_name: targetChannel?.name ?? null,
+    content: generated.content,
+    include_source_url: includeSourceUrl ? 1 : 0,
+    link_in_first_reply: linkInFirstReply ? 1 : 0,
+    model: generated.model,
+    past_posts_used: fileSearchIndicator,
+    article_enriched: enriched.articleEnriched ? 1 : 0,
+    updated_at: ts,
+  };
+
+  return {
+    item: updatedItem,
+    model: generated.model,
+    articleEnriched: enriched.articleEnriched,
+    fileSearchUsed: generated.fileSearchUsed,
+    fileSearchChunks: generated.fileSearchChunks,
+  };
+}
+

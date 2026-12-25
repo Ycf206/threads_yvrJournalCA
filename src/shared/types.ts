@@ -25,6 +25,7 @@ export const PRESET_SOURCE_CATEGORIES: readonly string[] = [
   "購物",
   "餐飲",
   "旅遊",
+  "影視",
 ];
 
 export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
@@ -64,7 +65,7 @@ export type CustomParserType =
   | "six04now_events"
   | "vancity_events"
   | "active_vancouver_events"
-  | "singtao_ca";
+  | "whats_on_netflix";
 
 export const EVENT_SOURCE_IDS = [
   "src_destination_vancouver",

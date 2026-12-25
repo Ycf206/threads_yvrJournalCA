@@ -191,7 +191,7 @@ export function ApprovalSettingsModal({
                     : settings.dailyLimit;
                   setDailyLimitInput(String(clamped));
                 }}
-                placeholder="15"
+                placeholder="50"
                 className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
               />
             </div>

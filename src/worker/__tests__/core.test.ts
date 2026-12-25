@@ -50,6 +50,7 @@ import {
 } from "../services/amazonCreators";
 import {
   inferChannelForSourceCategory,
+  regenerateApprovalItem,
   resolveApprovalBatchPlan,
 } from "../services/approval";
 import {
@@ -68,11 +69,11 @@ import {
   parseHtmlListings,
   parseMonthDayRange,
   parseRssOrAtomXml,
-  parseSingTaoCategoryHtml,
   parseTranslinkAlertsJson,
   parseTranslinkBannerJson,
   parseVancityEventsJson,
   parseVancityEventsSitemapXml,
+  parseWhatsOnNetflixHtml,
   pruneExpiredFeedItems,
   resolveUrl,
 } from "../services/crawler";
@@ -2037,134 +2038,6 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     expect(parsedVancity[0].metadata.vancityApiEnriched).toBe(true);
   });
 
-  it("parses Sing Tao Vancouver category HTML (hero + list cards), converts Eastern time to UTC, and unwraps original image URLs", () => {
-    const singTaoHtml = `<!DOCTYPE html><html><body>
-      <div class="cat-header-image">
-        <picture>
-          <img alt="溫哥華白帽相隔47年再辦冠軍巡遊"
-               src="https://media-proc.singtao.ca/photo.php?s=https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/VWFC-FB-01-b.png&amp;f=jpeg&amp;w=815&amp;q=75">
-        </picture>
-        <a href="https://www.singtao.ca/7717360/2026-12-20/news-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%99%BD%E5%B8%BD/" class="coygrid-content-text">
-          <div class="cat-header-imgtitle">
-            <h3 class="cat-header-imgtitle-large">溫哥華白帽相隔47年再辦冠軍巡遊   昔日奪標功臣離世無緣見證</h3>
-          </div>
-        </a>
-      </div>
-      <!-- top picture end -->
-
-      <div class="td_module_16 td_module_wrap td-animation-stack">
-        <div class="td-module-thumb">
-          <a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute/">
-            <picture>
-              <img src="https://media-proc.singtao.ca/photo.php?s=https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/landlords.png&amp;f=jpeg&amp;w=200&amp;q=90">
-            </picture>
-          </a>
-        </div>
-        <div class="item-details">
-          <h3 class="entry-title td-module-title"><a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute/">卑詩女租客受不了房東吸煙及辱罵   憤而提前退租須賠錢</a></h3>
-          <div class="td-module-meta-info">
-            <span class="td-post-date"><time class="entry-date updated td-module-date" datetime="">2026年12月20日 16:24</time></span>
-          </div>
-          <div class="td-excerpt">【星島綜合報道】卑詩省一對房東與簽署室友協議的房客爆發激烈衝突，最終鬧上卑詩省民事審裁處。</div>
-        </div>
-      </div>
-
-      <div class="td_module_16 td_module_wrap td-animation-stack">
-        <div class="td-module-thumb">
-          <a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute-alt-slug/">
-            <img src="https://media.singtao.ca/wp-content/uploads/dup.jpg">
-          </a>
-        </div>
-        <div class="item-details">
-          <h3 class="entry-title td-module-title"><a href="https://www.singtao.ca/7717664/2026-12-20/news-bc-tenant-dispute-alt-slug/">重複文章ID應被略過</a></h3>
-          <div class="td-module-meta-info">
-            <span class="td-post-date"><time datetime="">2026年12月20日 16:24</time></span>
-          </div>
-          <div class="td-excerpt">Duplicate</div>
-        </div>
-      </div>
-
-      <div class="td_module_16 td_module_wrap td-animation-stack">
-        <div class="td-module-thumb">
-          <a href="https://www.singtao.ca/7717172/2026-12-19/news-richmond-foreclosure/">
-            <img src="https://media.singtao.ca/wp-content/uploads/richmond.jpg">
-          </a>
-        </div>
-        <div class="item-details">
-          <h3 class="entry-title td-module-title"><a href="https://www.singtao.ca/7717172/2026-12-19/news-richmond-foreclosure/">列治文業主欠稅住宅遭法拍 較估值低30萬元成交</a></h3>
-          <div class="td-module-meta-info">
-            <span class="td-post-date"><time datetime="">2026年12月19日 10:15</time></span>
-          </div>
-          <div class="td-excerpt">【星島綜合報道】列治文一處住宅因業主長期欠稅遭強制法拍。</div>
-        </div>
-      </div>
-      <!-- article lists end -->
-    </body></html>`;
-
-    const now = new Date("2026-12-21T04:00:00.000Z"); // 2026-12-20 in Vancouver
-    const items = parseSingTaoCategoryHtml(
-      singTaoHtml,
-      "https://www.singtao.ca/category/65-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%9C%81%E5%B8%82/",
-      20,
-      now
-    );
-
-    expect(items).toHaveLength(3);
-
-    // Hero item: today's URL date gets `now`, full-res image unwrapped, whitespace collapsed
-    expect(items[0].title).toBe("溫哥華白帽相隔47年再辦冠軍巡遊 昔日奪標功臣離世無緣見證");
-    expect(items[0].externalId).toBe("singtao:7717360");
-    expect(items[0].imageUrl).toBe(
-      "https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/VWFC-FB-01-b.png"
-    );
-    expect(items[0].publishedAt).toBe(now.toISOString());
-    expect(items[0].author).toBe("星島日報");
-    expect(items[0].metadata.parser).toBe("singtao_ca");
-
-    // List item #1: 2026-12-20 16:24 America/Toronto (EST, UTC-5) -> 2026-12-20T21:24:00.000Z
-    expect(items[1].title).toBe("卑詩女租客受不了房東吸煙及辱罵 憤而提前退租須賠錢");
-    expect(items[1].externalId).toBe("singtao:7717664");
-    expect(items[1].publishedAt).toBe("2026-12-20T21:24:00.000Z");
-    expect(items[1].summary).toContain("卑詩省民事審裁處");
-    expect(items[1].imageUrl).toBe(
-      "https://media.singtao.ca/wp-content/uploads/master_sandbox/2026/12/landlords.png"
-    );
-
-    // List item #2: yesterday's item has yesterday UTC timestamp (< today's Vancouver retention cutoff)
-    expect(items[2].externalId).toBe("singtao:7717172");
-    expect(items[2].publishedAt).toBe("2026-12-19T15:15:00.000Z");
-    const todayCutoffMs = Date.parse(getVancouverRetentionCutoffIso(1, now));
-    expect(Date.parse(items[1].publishedAt!)).toBeGreaterThanOrEqual(todayCutoffMs);
-    expect(Date.parse(items[2].publishedAt!)).toBeLessThan(todayCutoffMs);
-
-    // Summer EDT (UTC-4) timestamp check: 2026-07-15 16:24 EDT -> 2026-07-15T20:24:00.000Z
-    const summerHtml = `<div class="td_module_wrap"><div class="item-details">
-      <h3 class="td-module-title"><a href="https://www.singtao.ca/7800001/2026-07-15/news-summer/">夏季測試新聞標題</a></h3>
-      <time datetime="">2026年07月15日 16:24</time>
-    </div></div>`;
-    const summerItems = parseSingTaoCategoryHtml(
-      summerHtml,
-      "https://www.singtao.ca/category/65-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%9C%81%E5%B8%82/",
-      5,
-      new Date("2026-07-15T21:00:00.000Z")
-    );
-    expect(summerItems).toHaveLength(1);
-    expect(summerItems[0].publishedAt).toBe("2026-07-15T20:24:00.000Z");
-
-    // Hero item from a past date falls before today's retention cutoff so stale heroes are skipped
-    const staleHeroHtml = `<div class="cat-header-image">
-      <a href="https://www.singtao.ca/7710000/2026-12-18/news-old-hero/"><h3>過期頭條新聞標題</h3></a>
-    </div><!-- top picture end -->`;
-    const staleHeroItems = parseSingTaoCategoryHtml(
-      staleHeroHtml,
-      "https://www.singtao.ca/category/65-%E6%BA%AB%E5%93%A5%E8%8F%AF%E7%9C%81%E5%B8%82/",
-      5,
-      now
-    );
-    expect(staleHeroItems).toHaveLength(1);
-    expect(Date.parse(staleHeroItems[0].publishedAt!)).toBeLessThan(todayCutoffMs);
-  });
-
   it("deduplicates Amazon recent drops against daily drops by ASIN, keeping overlapping deals only in daily", () => {
     const mkDeal = (overrides: Partial<AmazonDeal>): AmazonDeal => ({
       id: "amz_recent_1",
@@ -2235,7 +2108,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
     const defaults = parseSettingsRows([], {});
     expect(defaults.approval_auto_enabled).toBe(false);
     expect(defaults.approval_source_ids).toEqual([]);
-    expect(defaults.approval_daily_limit).toBe(15);
+    expect(defaults.approval_daily_limit).toBe(50);
     expect(defaults.approval_include_source_url).toBe(false);
 
     // 2. Custom settings parse & clamp cleanly
@@ -3359,6 +3232,277 @@ describe("Thread chain & first-reply link helpers", () => {
       clearAmazonCreatorsTokenCache();
     }
   });
+
+  it("parses What's on Netflix /whats-new/ HTML day groups with ratings, Global Top 10, Original badges, and Vancouver release dates", () => {
+    const html = `<!doctype html><html><body>
+      <main id="won-main">
+        <div id="wn-results" class="wn-by-day wn-loaded">
+          <div class="wn-day-group">
+            <h2 class="wn-day-heading">New on Netflix for Wednesday, December 23, 2026</h2>
+            <div class="wn-day-summary">2 New Releases: 1 Movie and 1 Documentary</div>
+            <ul class="wn-title-list">
+              <li class="wn-title-card">
+                <div class="wn-title-card-inner">
+                  <div class="wn-poster-wrap">
+                    <div class="wn-original-banner">Original</div>
+                    <img src="https://www.whats-on-netflix.com/wp-content/uploads/covers-2026/cliffbooth-83529081.jpeg" alt="Cliff Booth poster" class="wn-title-poster skip-lazy" />
+                    <div class="wn-type-banner">Documentary</div>
+                  </div>
+                  <div class="wn-title-body">
+                    <div class="wn-title-row"><h3 class="wn-title-name">Cliff Booth: In Conversation <span class="wn-title-season">(2026)</span></h3></div>
+                    <div class="wn-title-meta"><span>TV-MA</span><span>25 mins</span><span>English</span></div>
+                    <div class="wn-title-genre">Making-of, Documentary</div>
+                    <div class="wn-title-desc-short">David Fincher, Quentin Tarantino and Brad Pitt sit down for an in-depth discussion about Cliff Booth&#039;s favorite film.</div>
+                    <div class="wn-title-extra"><span class="wn-extra-label">Country of Origin:</span> United States</div>
+                    <div class="wn-title-extra"><span class="wn-extra-label">Cast:</span> Brad Pitt, Quentin Tarantino, David Fincher</div>
+                    <div class="wn-title-actions"><a href="https://www.netflix.com/title/83529081" target="_blank" rel="noopener" class="wn-btn-netflix">Watch on Netflix</a></div>
+                  </div>
+                </div>
+              </li>
+              <li class="wn-title-card">
+                <div class="wn-title-card-inner">
+                  <div class="wn-poster-wrap">
+                    <div class="wn-poster-img-wrap">
+                      <img data-lazy-src="https://www.whats-on-netflix.com/wp-content/uploads/covers-2026/hailmary-83192182.jpeg" src="data:image/svg+xml;base64,PHN2Zy8+" alt="Hail Mary poster" class="wn-title-poster" />
+                      <div class="wn-global-today wn-global-today--movie" title="#10 movie · Globally Today"><span class="wn-global-today__rank">#10 movie</span></div>
+                    </div>
+                    <div class="wn-type-banner">Movie</div>
+                    <div class="wn-poster-ratings">
+                      <span class="wn-poster-rating" title="IMDb"><img src="/imdb.png" /><span>7.6</span></span>
+                      <span class="wn-poster-rating" title="Letterboxd"><img src="/lb.png" /><span>3.4</span></span>
+                    </div>
+                  </div>
+                  <div class="wn-title-body">
+                    <div class="wn-title-row"><h3 class="wn-title-name">Hail Mary <span class="wn-title-season">(2026)</span></h3></div>
+                    <div class="wn-title-meta"><span>TV-MA</span><span>149 min</span><span>Malayalam</span></div>
+                    <div class="wn-title-genre">Thriller, Crime</div>
+                    <div class="wn-title-desc-short">A school bus driver gets pulled into a reopened cold case.</div>
+                    <div class="wn-title-extra"><span class="wn-extra-label">Writer:</span> Barunka O&amp;apos;Shaughnessy</div>
+                    <div class="wn-title-actions"><a href="https://www.netflix.com/title/83192182" class="wn-btn-netflix">Watch on Netflix</a></div>
+                  </div>
+                </div>
+              </li>
+              <li class="wn-title-card">
+                <div class="wn-title-body">
+                  <h3 class="wn-title-name">Duplicate Hail Mary</h3>
+                  <a href="https://www.netflix.com/title/83192182" class="wn-btn-netflix">Watch on Netflix</a>
+                </div>
+              </li>
+            </ul>
+          </div>
+          <div class="wn-day-group">
+            <h2 class="wn-day-heading">New on Netflix for Tuesday, December 22, 2026</h2>
+            <ul class="wn-title-list">
+              <li class="wn-title-card">
+                <div class="wn-poster-wrap">
+                  <img src="https://www.whats-on-netflix.com/wp-content/uploads/covers-2026/amandaland-81988252.jpeg" class="wn-title-poster" />
+                  <div class="wn-type-banner">TV Series</div>
+                </div>
+                <div class="wn-title-body">
+                  <h3 class="wn-title-name">Amandaland <span class="wn-title-season">(Season 1)</span></h3>
+                  <div class="wn-title-desc-short">Post her divorce, Amanda moves to South Harlesden.</div>
+                  <a href="https://www.netflix.com/title/81988252" class="wn-btn-netflix">Watch on Netflix</a>
+                </div>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </main>
+    </body></html>`;
+
+    const now = new Date("2026-12-23T20:00:00.000Z"); // 2026-12-23 12:00 PST in Vancouver
+    const items = parseWhatsOnNetflixHtml(
+      html,
+      "https://www.whats-on-netflix.com/whats-new/",
+      25,
+      now
+    );
+
+    expect(items).toHaveLength(3);
+
+    // Item 0: today's Netflix Original documentary
+    expect(items[0].title).toBe("Cliff Booth: In Conversation (2026)");
+    expect(items[0].url).toBe("https://www.netflix.com/title/83529081");
+    expect(items[0].externalId).toBe("won-netflix:83529081:2026-12-23");
+    expect(items[0].priceText).toBe("Netflix 原創 · 紀錄片");
+    expect(items[0].imageUrl).toBe(
+      "https://www.whats-on-netflix.com/wp-content/uploads/covers-2026/cliffbooth-83529081.jpeg"
+    );
+    expect(items[0].publishedAt).toBe(now.toISOString());
+    expect(items[0].summary).toContain("上架日期：2026-12-23");
+    expect(items[0].summary).toContain("Cliff Booth's favorite film");
+    expect(items[0].metadata.parser).toBe("whats_on_netflix");
+    expect(items[0].metadata.isOriginal).toBe(true);
+    expect(typeof items[0].metadata.articleText).toBe("string");
+
+    // Item 1: today's movie with lazy poster, ratings, Top 10 badge, and double-encoded apostrophe
+    expect(items[1].title).toBe("Hail Mary (2026)");
+    expect(items[1].priceText).toBe("電影 · IMDb 7.6");
+    expect(items[1].imageUrl).toBe(
+      "https://www.whats-on-netflix.com/wp-content/uploads/covers-2026/hailmary-83192182.jpeg"
+    );
+    expect(items[1].summary).toContain("評分：IMDb 7.6 / Letterboxd 3.4");
+    expect(items[1].summary).toContain("全球榜單：#10 movie · Globally Today");
+    expect(items[1].summary).toContain("Barunka O'Shaughnessy");
+
+    // Item 2: yesterday's release falls before today's Vancouver retention cutoff
+    expect(items[2].title).toBe("Amandaland (Season 1)");
+    expect(items[2].externalId).toBe("won-netflix:81988252:2026-12-22");
+    expect(items[2].priceText).toBe("影集");
+    const todayCutoffMs = Date.parse(getVancouverRetentionCutoffIso(1, now));
+    expect(Date.parse(items[0].publishedAt!)).toBeGreaterThanOrEqual(todayCutoffMs);
+    expect(Date.parse(items[2].publishedAt!)).toBeLessThan(todayCutoffMs);
+  });
+
+  it("regenerates a pending approval item in place without consuming extra daily quota and returns null if missing", async () => {
+    const updateCalls: Array<{ sql: string; args: unknown[] }> = [];
+    const pendingRow = {
+      id: "apr_regen_1",
+      feed_item_id: "item_regen_1",
+      source_id: "src_dailyhive_news",
+      source_name: "Daily Hive Vancouver News",
+      feed_title: "New SkyTrain station upgrade announced in Burnaby",
+      feed_url: "https://dailyhive.com/vancouver/skytrain-upgrade",
+      channel_id: "ch_news",
+      content: "舊版本待審批草稿內容",
+      media_type: "TEXT",
+      image_url: null,
+      topic_tag: "溫哥華溫哥華溫哥華",
+      source_url: "https://dailyhive.com/vancouver/skytrain-upgrade",
+      include_source_url: 1,
+      link_in_first_reply: 1,
+      status: "pending",
+      generated_date: "2026-12-25",
+      model: "gemini-4-hydrogen",
+      past_posts_used: 0,
+      article_enriched: 1,
+      created_at: "2026-12-25T18:00:00.000Z",
+      updated_at: "2026-12-25T18:00:00.000Z",
+      resolved_at: null,
+    };
+    const channels = [
+      { id: "ch_news", name: "時事台", slug: "news" },
+      { id: "ch_traffic", name: "交通台", slug: "traffic" },
+    ];
+    const cachedFullArticle =
+      "TransLink announced a major SkyTrain station accessibility and platform expansion project in Burnaby starting in spring 2027, adding new escalators, wider concourses, and upgraded fare gates for daily commuters.";
+
+    const makeFakeDb = (hasPending: boolean) =>
+      ({
+        prepare: (sql: string) => {
+          const boundArgs: unknown[] = [];
+          const stmt = {
+            _sql: sql,
+            _args: boundArgs,
+            bind: (...args: unknown[]) => {
+              boundArgs.push(...args);
+              return stmt;
+            },
+            first: async () => {
+              if (sql.includes("FROM feed_items f")) {
+                return {
+                  id: "item_regen_1",
+                  source_id: "src_dailyhive_news",
+                  source_name: "Daily Hive Vancouver News",
+                  source_feed_url: "https://dailyhive.com/feed/vancouver/news",
+                  source_category: "時事",
+                  source_channel_id: "ch_news",
+                  channel_id: "ch_news",
+                  title: pendingRow.feed_title,
+                  summary: "Short RSS teaser",
+                  url: pendingRow.feed_url,
+                  affiliate_url: null,
+                  image_url: null,
+                  metadata_json: JSON.stringify({ articleText: cachedFullArticle }),
+                  published_at: "2026-12-25T17:30:00.000Z",
+                  fetched_at: "2026-12-25T17:35:00.000Z",
+                  status: "new",
+                  is_deleted: 0,
+                };
+              }
+              return null;
+            },
+            all: async () => ({ results: [] }),
+            run: async () => ({ meta: { changes: 1 } }),
+          };
+          return stmt;
+        },
+        batch: async (stmts: Array<{ _sql: string; _args: unknown[] }>) =>
+          stmts.map((s) => {
+            if (s._sql.includes("FROM approval_queue WHERE id = ?")) {
+              return { results: hasPending ? [pendingRow] : [] };
+            }
+            if (s._sql.includes("FROM channels")) {
+              return { results: channels };
+            }
+            if (s._sql.includes("FROM system_settings")) {
+              return {
+                results: [
+                  { key: "gemini_model", value: "gemini-4-hydrogen" },
+                  { key: "gemini_thinking_level", value: "low" },
+                ],
+              };
+            }
+            if (s._sql.includes("UPDATE approval_queue")) {
+              updateCalls.push({ sql: s._sql, args: s._args });
+            }
+            return { results: [], meta: { changes: 1 } };
+          }),
+      }) as unknown as D1Database;
+
+    const env = { GEMINI_API_KEY: "test-key" } as unknown as Parameters<
+      typeof regenerateApprovalItem
+    >[1];
+
+    // Missing/non-pending approval item returns null cleanly without calling Gemini
+    const missing = await regenerateApprovalItem(makeFakeDb(false), env, "apr_missing");
+    expect(missing).toBeNull();
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: "本拿比 SkyTrain 車站將於 2027 年春季展開擴建工程，新增扶手電梯與更寬敞的閘口大堂，改善通勤族日常轉乘體驗。",
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      )
+    );
+
+    try {
+      const res = await regenerateApprovalItem(makeFakeDb(true), env, "apr_regen_1", {
+        channelId: "ch_traffic",
+        includeSourceUrl: true,
+        linkInFirstReply: false,
+      });
+
+      expect(res).not.toBeNull();
+      expect(res!.item.id).toBe("apr_regen_1");
+      expect(res!.item.channel_id).toBe("ch_traffic");
+      expect(res!.item.channel_name).toBe("交通台");
+      expect(res!.item.include_source_url).toBe(1);
+      expect(res!.item.link_in_first_reply).toBe(0);
+      expect(res!.item.content).toContain("本拿比 SkyTrain 車站");
+      expect(res!.articleEnriched).toBe(true);
+      // Cached articleText was reused, so fetch was called ONLY once (for Gemini)
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect(updateCalls).toHaveLength(1);
+      expect(updateCalls[0].args[0]).toBe("ch_traffic");
+      expect(updateCalls[0].args[8]).toBe("apr_regen_1");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
+
+
 
 

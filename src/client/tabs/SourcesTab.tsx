@@ -60,6 +60,8 @@ function getCategoryBadgeStyle(category: string): string {
       return "border-orange-200 bg-orange-50 text-orange-800 hover:bg-orange-100";
     case "旅遊":
       return "border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100";
+    case "影視":
+      return "border-pink-200 bg-pink-50 text-pink-800 hover:bg-pink-100";
     default:
       return category
         ? "border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200/80"

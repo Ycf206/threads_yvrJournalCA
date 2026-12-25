@@ -1755,234 +1755,249 @@ export function parse604NowEventsJson(
   return candidates;
 }
 
-const TORONTO_PARTS_FMT = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Toronto",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  second: "2-digit",
-  hourCycle: "h23",
-});
+const ENGLISH_MONTH_INDEX: Record<string, number> = {
+  january: 1,
+  jan: 1,
+  february: 2,
+  feb: 2,
+  march: 3,
+  mar: 3,
+  april: 4,
+  apr: 4,
+  may: 5,
+  june: 6,
+  jun: 6,
+  july: 7,
+  jul: 7,
+  august: 8,
+  aug: 8,
+  september: 9,
+  sept: 9,
+  sep: 9,
+  october: 10,
+  oct: 10,
+  november: 11,
+  nov: 11,
+  december: 12,
+  dec: 12,
+};
 
-function torontoLocalToUtcIso(
-  year: number,
-  month: number,
-  day: number,
-  hour: number,
-  minute: number
-): string | null {
-  if (
-    year < 2000 ||
-    year > 2100 ||
-    month < 1 ||
-    month > 12 ||
-    day < 1 ||
-    day > 31 ||
-    hour < 0 ||
-    hour > 23 ||
-    minute < 0 ||
-    minute > 59
-  ) {
+const NETFLIX_TYPE_LABELS: Record<string, string> = {
+  movie: "電影",
+  "tv series": "影集",
+  series: "影集",
+  documentary: "紀錄片",
+  anime: "動畫",
+  "stand-up": "單口喜劇",
+  standup: "單口喜劇",
+};
+
+function parseWhatsOnNetflixDateHeading(headingText: string): string | null {
+  const cleaned = stripHtmlTags(headingText).trim();
+  const match = cleaned.match(
+    /\b(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i
+  );
+  if (!match) return null;
+  const month = ENGLISH_MONTH_INDEX[match[1].toLowerCase()];
+  const day = Number(match[2]);
+  const year = Number(match[3]);
+  if (!month || !Number.isFinite(day) || day < 1 || day > 31 || !Number.isFinite(year)) {
     return null;
   }
-  const targetLocalUtcMs = Date.UTC(year, month - 1, day, hour, minute, 0);
-  let guessMs = targetLocalUtcMs + 5 * 60 * 60 * 1000;
-
-  for (let i = 0; i < 2; i++) {
-    const parts = TORONTO_PARTS_FMT.formatToParts(new Date(guessMs));
-    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-    const hr = Number(map.hour) === 24 ? 0 : Number(map.hour);
-    const actualLocalAsUtcMs = Date.UTC(
-      Number(map.year),
-      Number(map.month) - 1,
-      Number(map.day),
-      hr,
-      Number(map.minute),
-      Number(map.second)
-    );
-    const diffMs = actualLocalAsUtcMs - targetLocalUtcMs;
-    if (diffMs === 0) break;
-    guessMs -= diffMs;
-  }
-
-  return Number.isFinite(guessMs) ? new Date(guessMs).toISOString() : null;
-}
-
-function parseSingTaoDateTime(rawText: string, datetimeAttr?: string): string | null {
-  if (datetimeAttr?.trim()) {
-    const parsedAttr = parseDateSafe(datetimeAttr);
-    if (parsedAttr) return parsedAttr;
-  }
-  const cleaned = stripHtmlTags(rawText);
-  const cnMatch = cleaned.match(
-    /(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s+(\d{1,2}):(\d{2})/
-  );
-  if (cnMatch) {
-    return torontoLocalToUtcIso(
-      Number(cnMatch[1]),
-      Number(cnMatch[2]),
-      Number(cnMatch[3]),
-      Number(cnMatch[4]),
-      Number(cnMatch[5])
-    );
-  }
-  const isoLikeMatch = cleaned.match(/(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})/);
-  if (isoLikeMatch) {
-    return torontoLocalToUtcIso(
-      Number(isoLikeMatch[1]),
-      Number(isoLikeMatch[2]),
-      Number(isoLikeMatch[3]),
-      Number(isoLikeMatch[4]),
-      Number(isoLikeMatch[5])
-    );
-  }
-  return null;
-}
-
-function unwrapSingTaoImageUrl(rawSrc: string | null | undefined, baseUrl: string): string | null {
-  if (!rawSrc) return null;
-  const resolved = resolveUrl(rawSrc, baseUrl);
-  if (!resolved) return null;
-  try {
-    const parsed = new URL(resolved);
-    if (parsed.hostname.toLowerCase() === "media-proc.singtao.ca") {
-      const inner = parsed.searchParams.get("s");
-      if (inner && /^https?:\/\//i.test(inner.trim())) {
-        return resolveUrl(inner.trim(), baseUrl) ?? resolved;
-      }
-    }
-    return resolved;
-  } catch {
-    return resolved;
-  }
-}
-
-function extractSingTaoUrlInfo(url: string): { articleId: string | null; urlDate: string | null } {
-  const match = url.match(/\/(\d{5,})\/(\d{4}-\d{2}-\d{2})\//);
-  return {
-    articleId: match?.[1] ?? null,
-    urlDate: match?.[2] ?? null,
-  };
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
 /**
- * Parses Sing Tao Canada (www.singtao.ca) desktop category HTML pages (e.g. cat=65 溫哥華省市),
- * extracting the top featured headline and all `.td_module_wrap` article cards with
- * Eastern-time-to-UTC publish timestamps, summaries, and unwrapped full-resolution images.
+ * Parses What's on Netflix `/whats-new/` HTML page (`#wn-results` -> `.wn-day-group` -> `.wn-title-card`),
+ * extracting each newly added movie/series with its Netflix link, poster, release date, Original badge,
+ * ratings (IMDb / Rotten Tomatoes / Letterboxd), Global Top 10 rank, cast/director metadata, and synopsis.
  */
-export function parseSingTaoCategoryHtml(
+export function parseWhatsOnNetflixHtml(
   html: string,
   baseUrl: string,
-  maxItems = 20,
+  maxItems = 25,
   now: Date = new Date()
 ): CrawledItemCandidate[] {
-  const limit = Math.max(1, Math.min(30, Math.floor(maxItems)));
+  const limit = Math.max(1, Math.min(50, Math.floor(maxItems)));
   const candidates: CrawledItemCandidate[] = [];
-  const seenUrls = new Set<string>();
-  const seenArticleIds = new Set<string>();
+  const seenKeys = new Set<string>();
   const todayVancouver = getVancouverDateString(now);
 
-  const pushCandidate = (entry: {
-    rawUrl: string;
-    rawTitle: string;
-    rawSummary?: string;
-    rawImage?: string | null;
-    publishedAt: string | null;
-  }) => {
-    if (candidates.length >= limit) return;
-    const url = resolveUrl(entry.rawUrl, baseUrl);
-    if (!url || seenUrls.has(url)) return;
-    const title = stripHtmlTags(entry.rawTitle).trim();
-    if (title.length < 4) return;
+  const resultsIdx = html.search(/id=["']wn-results["']/i);
+  const scopeHtml = resultsIdx >= 0 ? html.slice(resultsIdx) : html;
+  const dayGroups = scopeHtml.split(/<div\b[^>]*class=["'][^"']*\bwn-day-group\b[^"']*["'][^>]*>/i);
 
-    const { articleId, urlDate } = extractSingTaoUrlInfo(url);
-    if (articleId && seenArticleIds.has(articleId)) return;
+  for (let gIdx = 1; gIdx < dayGroups.length && candidates.length < limit; gIdx++) {
+    const groupHtml = dayGroups[gIdx];
+    const headingMatch = groupHtml.match(
+      /<h2\b[^>]*class=["'][^"']*\bwn-day-heading\b[^"']*["'][^>]*>([\s\S]*?)<\/h2>/i
+    );
+    const releaseDate = headingMatch?.[1] ? parseWhatsOnNetflixDateHeading(headingMatch[1]) : null;
 
-    let publishedAt = entry.publishedAt;
-    if (!publishedAt && urlDate) {
-      if (urlDate === todayVancouver) {
+    let publishedAt: string | null = null;
+    if (releaseDate) {
+      if (releaseDate === todayVancouver) {
         publishedAt = now.toISOString();
       } else {
-        const dayStartMs = Date.parse(getVancouverDayStartUtcIso(urlDate));
+        const dayStartMs = Date.parse(getVancouverDayStartUtcIso(releaseDate));
         if (Number.isFinite(dayStartMs)) {
           publishedAt = new Date(dayStartMs + 12 * 60 * 60 * 1000).toISOString();
         }
       }
     }
 
-    seenUrls.add(url);
-    if (articleId) seenArticleIds.add(articleId);
+    const cards = groupHtml.split(/<li\b[^>]*class=["'][^"']*\bwn-title-card\b[^"']*["'][^>]*>/i);
+    for (let cIdx = 1; cIdx < cards.length && candidates.length < limit; cIdx++) {
+      const card = cards[cIdx];
 
-    const summary = entry.rawSummary ? stripHtmlTags(entry.rawSummary).slice(0, 1200) : "";
-    const imageUrl = unwrapSingTaoImageUrl(entry.rawImage, baseUrl);
+      const titleMatch = card.match(
+        /<h3\b[^>]*class=["'][^"']*\bwn-title-name\b[^"']*["'][^>]*>([\s\S]*?)<\/h3>/i
+      );
+      const title = titleMatch?.[1] ? stripHtmlTags(titleMatch[1]).trim() : "";
+      if (!title) continue;
 
-    candidates.push({
-      externalId: extractStableExternalId(url, articleId ? `singtao:${articleId}` : null),
-      title: title.slice(0, 260),
-      summary,
-      url,
-      affiliateUrl: null,
-      imageUrl,
-      author: "星島日報",
-      priceText: null,
-      publishedAt,
-      metadata: {
-        parser: "singtao_ca",
-        ...(articleId ? { articleId } : {}),
-      },
-    });
-  };
+      const netflixLinkMatch =
+        card.match(/href=["'](https?:\/\/(?:www\.)?netflix\.com\/title\/(\d+)[^"']*)["']/i) ??
+        card.match(
+          /<a\b[^>]*class=["'][^"']*\bwn-btn-netflix\b[^"']*["'][^>]*href=["']([^"']+)["']/i
+        );
+      const rawUrl = netflixLinkMatch?.[1] ?? "";
+      const netflixId = netflixLinkMatch?.[2] ?? rawUrl.match(/\/title\/(\d+)/i)?.[1] ?? null;
+      const url =
+        (rawUrl ? resolveUrl(rawUrl, baseUrl) : null) ??
+        `${baseUrl.replace(/#.*$/, "")}#title-${encodeURIComponent(
+          netflixId || title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 60)
+        )}`;
 
-  // 1. Featured hero article at top of category page
-  const heroMatch = html.match(
-    /<div[^>]+class="[^"]*\bcat-header-image\b[^"]*"[^>]*>([\s\S]*?)(?:<!--\s*top picture end\s*-->|<\/a>\s*<\/div>)/i
-  );
-  if (heroMatch?.[1]) {
-    const heroBlock = heroMatch[1];
-    const linkMatch = heroBlock.match(
-      /<a\b[^>]*href=["']([^"']+)["'][^>]*>[\s\S]*?<h3[^>]*>([\s\S]*?)<\/h3>/i
-    );
-    const imgMatch = heroBlock.match(/<img\b[^>]*src=["']([^"']+)["']/i);
-    if (linkMatch?.[1] && linkMatch?.[2]) {
-      pushCandidate({
-        rawUrl: linkMatch[1],
-        rawTitle: linkMatch[2],
-        rawImage: imgMatch?.[1] ?? null,
-        publishedAt: null,
+      const dedupeKey = netflixId ? `${netflixId}|${releaseDate ?? ""}` : url;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+
+      const isOriginal = /\bwn-original-banner\b/i.test(card);
+      const typeMatch = card.match(
+        /<div\b[^>]*class=["'][^"']*\bwn-type-banner\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+      );
+      const rawType = typeMatch?.[1] ? stripHtmlTags(typeMatch[1]).trim() : "";
+      const typeLabel = NETFLIX_TYPE_LABELS[rawType.toLowerCase()] ?? rawType;
+
+      // Poster image (skip inline data: placeholders from lazy-loading plugins)
+      let imageUrl: string | null = null;
+      const posterTagMatch = card.match(
+        /<img\b[^>]*class=["'][^"']*\bwn-title-poster\b[^"']*["'][^>]*>/i
+      );
+      if (posterTagMatch?.[0]) {
+        const tag = posterTagMatch[0];
+        const lazySrc = tag.match(/\bdata-lazy-src=["']([^"']+)["']/i)?.[1]?.trim();
+        const plainSrc = tag.match(/\bsrc=["']([^"']+)["']/i)?.[1]?.trim();
+        const rawPoster =
+          lazySrc && !lazySrc.startsWith("data:")
+            ? lazySrc
+            : plainSrc && !plainSrc.startsWith("data:")
+              ? plainSrc
+              : null;
+        if (rawPoster) {
+          imageUrl = resolveUrl(rawPoster, baseUrl);
+        }
+      }
+
+      // Meta spans (maturity rating, runtime, language)
+      const metaMatch = card.match(
+        /<div\b[^>]*class=["'][^"']*\bwn-title-meta\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+      );
+      const metaParts = metaMatch?.[1]
+        ? [...metaMatch[1].matchAll(/<span[^>]*>([\s\S]*?)<\/span>/gi)]
+            .map((m) => stripHtmlTags(m[1]).trim())
+            .filter(Boolean)
+        : [];
+
+      const genreMatch = card.match(
+        /<div\b[^>]*class=["'][^"']*\bwn-title-genre\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+      );
+      const genre = genreMatch?.[1] ? stripHtmlTags(genreMatch[1]).trim() : "";
+
+      const descMatch = card.match(
+        /<div\b[^>]*class=["'][^"']*\bwn-title-desc-short\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i
+      );
+      const description = descMatch?.[1] ? stripHtmlTags(descMatch[1]).trim() : "";
+
+      const extras = [
+        ...card.matchAll(
+          /<div\b[^>]*class=["'][^"']*\bwn-title-extra\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/gi
+        ),
+      ]
+        .map((m) => stripHtmlTags(m[1]).trim())
+        .filter(Boolean);
+
+      const ratingEntries = [
+        ...card.matchAll(
+          /<span\b[^>]*class=["'][^"']*\bwn-poster-rating\b[^"']*["'][^>]*title=["']([^"']+)["'][^>]*>[\s\S]*?<span>([^<]+)<\/span>/gi
+        ),
+      ]
+        .map((m) => ({
+          source: stripHtmlTags(m[1]).trim(),
+          score: stripHtmlTags(m[2]).trim(),
+        }))
+        .filter((r) => r.source && r.score);
+
+      const top10Match = card.match(
+        /<div\b[^>]*class=["'][^"']*\bwn-global-today\b[^"']*["'][^>]*title=["']([^"']+)["']/i
+      );
+      const globalTop10 = top10Match?.[1] ? stripHtmlTags(top10Match[1]).trim() : "";
+
+      const imdbScore = ratingEntries.find((r) => /^imdb$/i.test(r.source))?.score ?? null;
+      const badgeParts = [
+        isOriginal ? "Netflix 原創" : "",
+        typeLabel,
+        imdbScore ? `IMDb ${imdbScore}` : "",
+      ].filter(Boolean);
+      const priceText = badgeParts.length > 0 ? badgeParts.join(" · ").slice(0, 80) : null;
+
+      const summaryLines: string[] = [];
+      if (releaseDate) summaryLines.push(`上架日期：${releaseDate}`);
+      if (typeLabel || isOriginal) {
+        summaryLines.push(
+          `類型：${[isOriginal ? "Netflix 原創" : "", typeLabel || rawType].filter(Boolean).join(" · ")}`
+        );
+      }
+      if (metaParts.length > 0) summaryLines.push(`基本資訊：${metaParts.join(" · ")}`);
+      if (genre) summaryLines.push(`題材：${genre}`);
+      if (ratingEntries.length > 0) {
+        summaryLines.push(
+          `評分：${ratingEntries.map((r) => `${r.source} ${r.score}`).join(" / ")}`
+        );
+      }
+      if (globalTop10) summaryLines.push(`全球榜單：${globalTop10}`);
+      for (const extra of extras) {
+        summaryLines.push(extra);
+      }
+      if (description) summaryLines.push(`簡介：${description}`);
+
+      const fullSummary = summaryLines.join("\n").trim();
+
+      candidates.push({
+        externalId: netflixId
+          ? `won-netflix:${netflixId}${releaseDate ? `:${releaseDate}` : ""}`
+          : extractStableExternalId(url, null),
+        title: title.slice(0, 260),
+        summary: fullSummary.slice(0, 1200),
+        url,
+        affiliateUrl: null,
+        imageUrl,
+        author: "What's on Netflix",
+        priceText,
+        publishedAt,
+        metadata: {
+          parser: "whats_on_netflix",
+          ...(netflixId ? { netflixId } : {}),
+          ...(releaseDate ? { releaseDate } : {}),
+          ...(rawType ? { contentType: rawType } : {}),
+          isOriginal,
+          ...(genre ? { genre } : {}),
+          ...(globalTop10 ? { globalTop10 } : {}),
+          ...(fullSummary.length >= 60 ? { articleText: fullSummary.slice(0, 4500) } : {}),
+        },
       });
     }
-  }
-
-  // 2. Category article list cards (.td_module_wrap)
-  const moduleParts = html.split(/<div[^>]+class="[^"]*\btd_module_wrap\b[^"]*"[^>]*>/i);
-  for (let i = 1; i < moduleParts.length && candidates.length < limit; i++) {
-    const rawBlock = moduleParts[i];
-    const endMarkerIdx = rawBlock.search(/<!--\s*article lists end\s*-->/i);
-    const block = endMarkerIdx >= 0 ? rawBlock.slice(0, endMarkerIdx) : rawBlock;
-
-    const titleLinkMatch = block.match(
-      /<h3[^>]+class="[^"]*\btd-module-title\b[^"]*"[^>]*>\s*<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i
-    );
-    if (!titleLinkMatch?.[1] || !titleLinkMatch?.[2]) continue;
-
-    const timeMatch = block.match(/<time\b([^>]*)>([\s\S]*?)<\/time>/i);
-    const datetimeAttr = timeMatch?.[1]?.match(/datetime=["']([^"']*)["']/i)?.[1];
-    const publishedAt = timeMatch ? parseSingTaoDateTime(timeMatch[2], datetimeAttr) : null;
-
-    const excerptMatch = block.match(
-      /<div[^>]+class="[^"]*\btd-excerpt\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i
-    );
-    const imgMatch = block.match(/<img\b[^>]*src=["']([^"']+)["']/i);
-
-    pushCandidate({
-      rawUrl: titleLinkMatch[1],
-      rawTitle: titleLinkMatch[2],
-      rawSummary: excerptMatch?.[1] ?? "",
-      rawImage: imgMatch?.[1] ?? null,
-      publishedAt,
-    });
   }
 
   return candidates;
@@ -2116,7 +2131,8 @@ async function fetchUrlCandidates(
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
     parser === "vancity_events" ||
-    parser === "active_vancouver_events";
+    parser === "active_vancouver_events" ||
+    parser === "whats_on_netflix";
 
   const requestHeaders: Record<string, string> = {
     "User-Agent": USER_AGENT,
@@ -2194,8 +2210,8 @@ async function fetchUrlCandidates(
   if (parser === "active_vancouver_events") {
     return parseActiveVancouverEventsHtml(bodyText, url, maxItems);
   }
-  if (parser === "singtao_ca") {
-    return parseSingTaoCategoryHtml(bodyText, url, maxItems);
+  if (parser === "whats_on_netflix") {
+    return parseWhatsOnNetflixHtml(bodyText, url, maxItems);
   }
 
   const looksLikeFeed =
