@@ -30,7 +30,7 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { PostsPdfExportModal } from "../components/PostsPdfExportModal";
-import { formatVancouverTime } from "../utils";
+import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
 
@@ -94,6 +94,25 @@ export function PostsTab({
   const [restoringPostId, setRestoringPostId] = useState<string | null>(null);
   const [exportPdfOpen, setExportPdfOpen] = useState(false);
   const fetchSeqRef = useRef(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollPrevPostsRef = useRef<Post[] | null>(null);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      pendingScrollPrevPostsRef.current !== null &&
+      posts !== pendingScrollPrevPostsRef.current
+    ) {
+      pendingScrollPrevPostsRef.current = null;
+      scrollToListTop(listRef.current);
+    }
+  }, [posts, loading]);
+
+  function handlePageChange(nextPage: number) {
+    pendingScrollPrevPostsRef.current = posts;
+    scrollToListTop(listRef.current);
+    setPage(nextPage);
+  }
 
   const exportInitialFilter = useMemo(
     () => ({ channelId, search, fromDate, toDate, sortBy }),
@@ -510,7 +529,10 @@ export function PostsTab({
           )}
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <div
+          ref={listRef}
+          className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+        >
           <div className="divide-y divide-slate-100">
             {posts.map((post) => (
               <article
@@ -656,7 +678,7 @@ export function PostsTab({
                 <button
                   type="button"
                   disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => handlePageChange(Math.max(1, page - 1))}
                   title="上一頁"
                   aria-label="上一頁"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -672,7 +694,7 @@ export function PostsTab({
                     <button
                       key={num}
                       type="button"
-                      onClick={() => setPage(num)}
+                      onClick={() => handlePageChange(num)}
                       className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium transition ${
                         num === page
                           ? "bg-slate-900 text-white"
@@ -686,7 +708,7 @@ export function PostsTab({
                 <button
                   type="button"
                   disabled={page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
                   title="下一頁"
                   aria-label="下一頁"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"

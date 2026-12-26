@@ -176,3 +176,47 @@ export const LOG_LEVEL_META: Record<LogLevel, { label: string; badge: string; cl
   },
   error: { label: "ERROR", badge: "ERROR", className: "bg-rose-50 text-rose-700 border-rose-200" },
 };
+
+/**
+ * Reliably scrolls back to the top item of a paginated list on mobile & desktop.
+ * Blurs any focused pagination button first (preventing mobile scroll-anchoring / focus
+ * snap-back to the footer), resets inner scroll containers if present, and positions the
+ * target list top cleanly below the sticky header.
+ */
+export function scrollToListTop(target?: HTMLElement | null): void {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+
+  const activeEl = document.activeElement;
+  if (activeEl instanceof HTMLElement && typeof activeEl.blur === "function") {
+    activeEl.blur();
+  }
+
+  const doScroll = () => {
+    if (target && target.scrollTop > 0) {
+      target.scrollTop = 0;
+    }
+
+    const headerHeight =
+      document.querySelector("header")?.getBoundingClientRect().height ?? 0;
+    const targetTop = target
+      ? Math.max(
+          0,
+          Math.round(target.getBoundingClientRect().top + window.scrollY - headerHeight - 10)
+        )
+      : 0;
+
+    if (window.scrollY > targetTop) {
+      window.scrollTo({ top: targetTop, left: 0, behavior: "auto" });
+      if (document.documentElement && document.documentElement.scrollTop > targetTop) {
+        document.documentElement.scrollTop = targetTop;
+      }
+      if (document.body && document.body.scrollTop > targetTop) {
+        document.body.scrollTop = targetTop;
+      }
+    }
+  };
+
+  window.requestAnimationFrame(() => {
+    doScroll();
+  });
+}

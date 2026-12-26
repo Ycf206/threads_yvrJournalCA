@@ -39,7 +39,7 @@ import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
 import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
 import { AmazonPublishHistoryPanel } from "../components/AmazonPublishHistoryPanel";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
-import { formatVancouverTime } from "../utils";
+import { formatVancouverTime, scrollToListTop } from "../utils";
 
 type AmazonSortKey =
   | "newest"
@@ -257,6 +257,12 @@ export const AmazonTab = memo(function AmazonTab({
     recent: 1,
     daily: 1,
   });
+  const feedColumnRefs = useRef<Partial<Record<AmazonDealFeedKey, HTMLElement | null>>>({});
+
+  function handleFeedPageChange(feedKey: AmazonDealFeedKey, nextPage: number) {
+    setPages((p) => ({ ...p, [feedKey]: nextPage }));
+    scrollToListTop(feedColumnRefs.current[feedKey]);
+  }
 
   // Dedicated Amazon Tab Settings Modal (CamelCamelCamel, Amazon Creators API, Search Defaults, Style Reference & Writing Rules)
   const [styleModalOpen, setStyleModalOpen] = useState(false);
@@ -969,9 +975,7 @@ export const AmazonTab = memo(function AmazonTab({
               <button
                 type="button"
                 disabled={currentPage <= 1}
-                onClick={() =>
-                  setPages((p) => ({ ...p, [feedKey]: Math.max(1, currentPage - 1) }))
-                }
+                onClick={() => handleFeedPageChange(feedKey, Math.max(1, currentPage - 1))}
                 title="上一頁"
                 aria-label="上一頁"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -987,7 +991,7 @@ export const AmazonTab = memo(function AmazonTab({
                   <button
                     key={num}
                     type="button"
-                    onClick={() => setPages((p) => ({ ...p, [feedKey]: num }))}
+                    onClick={() => handleFeedPageChange(feedKey, num)}
                     className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium ${
                       num === currentPage
                         ? "bg-slate-900 text-white"
@@ -1001,9 +1005,7 @@ export const AmazonTab = memo(function AmazonTab({
               <button
                 type="button"
                 disabled={currentPage >= totalPages}
-                onClick={() =>
-                  setPages((p) => ({ ...p, [feedKey]: Math.min(totalPages, currentPage + 1) }))
-                }
+                onClick={() => handleFeedPageChange(feedKey, Math.min(totalPages, currentPage + 1))}
                 title="下一頁"
                 aria-label="下一頁"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1022,6 +1024,9 @@ export const AmazonTab = memo(function AmazonTab({
     return (
       <section
         key={feedKey}
+        ref={(el) => {
+          feedColumnRefs.current[feedKey] = el;
+        }}
         className={`min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs ${visibleClassName}`}
       >
         <div

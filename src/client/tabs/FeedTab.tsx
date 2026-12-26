@@ -27,7 +27,7 @@ import {
 import { api, ApiError, type FeedResponse } from "../api";
 import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
-import { formatVancouverTime } from "../utils";
+import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
 
@@ -125,6 +125,25 @@ export const FeedTab = memo(function FeedTab({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollPrevItemsRef = useRef<FeedItem[] | null>(null);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      pendingScrollPrevItemsRef.current !== null &&
+      items !== pendingScrollPrevItemsRef.current
+    ) {
+      pendingScrollPrevItemsRef.current = null;
+      scrollToListTop(listRef.current);
+    }
+  }, [items, loading]);
+
+  function handlePageChange(nextPage: number) {
+    pendingScrollPrevItemsRef.current = items;
+    scrollToListTop(listRef.current);
+    setPage(nextPage);
+  }
 
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
@@ -844,7 +863,10 @@ export const FeedTab = memo(function FeedTab({
           </button>
         </div>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <div
+          ref={listRef}
+          className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+        >
           <div className="divide-y divide-slate-100">
             {items.map((item) => renderFeedItemRow(item))}
           </div>
@@ -860,7 +882,7 @@ export const FeedTab = memo(function FeedTab({
                 <button
                   type="button"
                   disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => handlePageChange(Math.max(1, page - 1))}
                   title="上一頁"
                   aria-label="上一頁"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -876,7 +898,7 @@ export const FeedTab = memo(function FeedTab({
                     <button
                       key={num}
                       type="button"
-                      onClick={() => setPage(num)}
+                      onClick={() => handlePageChange(num)}
                       className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium transition ${
                         num === page
                           ? "bg-slate-900 text-white"
@@ -890,7 +912,7 @@ export const FeedTab = memo(function FeedTab({
                 <button
                   type="button"
                   disabled={page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
                   title="下一頁"
                   aria-label="下一頁"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"

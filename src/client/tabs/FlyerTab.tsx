@@ -21,7 +21,7 @@ import {
 import type { FlippFlyer } from "../../shared/types";
 import { api } from "../api";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
-import { formatVancouverTime } from "../utils";
+import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
 
@@ -93,6 +93,25 @@ export const FlyerTab = memo(function FlyerTab({
   const [sortBy, setSortBy] = useState<FlyerSortKey>("merchant_asc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollPrevFlyersRef = useRef<FlippFlyer[] | null>(null);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      pendingScrollPrevFlyersRef.current !== null &&
+      flyers !== pendingScrollPrevFlyersRef.current
+    ) {
+      pendingScrollPrevFlyersRef.current = null;
+      scrollToListTop(listRef.current);
+    }
+  }, [flyers, loading]);
+
+  function handlePageChange(nextPage: number) {
+    pendingScrollPrevFlyersRef.current = flyers;
+    scrollToListTop(listRef.current);
+    setPage(nextPage);
+  }
 
   // Dedicated Flyer Style Reference & Writing Rules Settings Modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
@@ -700,7 +719,10 @@ export const FlyerTab = memo(function FlyerTab({
       )}
 
       {/* Main List: Today's Newly Updated Flyers */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div
+        ref={listRef}
+        className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+      >
         {loading ? (
           <div className="flex items-center justify-center py-16 text-xs text-slate-500">
             <Loader2 className="mr-2 h-4 w-4 animate-spin" /> 載入溫哥華傳單中...
@@ -748,7 +770,7 @@ export const FlyerTab = memo(function FlyerTab({
               <button
                 type="button"
                 disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                onClick={() => handlePageChange(Math.max(1, page - 1))}
                 aria-label="上一頁"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
               >
@@ -763,7 +785,7 @@ export const FlyerTab = memo(function FlyerTab({
                   <button
                     key={p}
                     type="button"
-                    onClick={() => setPage(p)}
+                    onClick={() => handlePageChange(p)}
                     className={`inline-flex h-7 min-w-7 items-center justify-center rounded-lg px-2 text-xs font-medium transition ${
                       p === page
                         ? "bg-slate-900 text-white"
@@ -777,7 +799,7 @@ export const FlyerTab = memo(function FlyerTab({
               <button
                 type="button"
                 disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
                 aria-label="下一頁"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
               >

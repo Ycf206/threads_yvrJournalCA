@@ -26,7 +26,7 @@ import {
   type AmazonDeal,
 } from "../../shared/types";
 import { api } from "../api";
-import { formatVancouverTime } from "../utils";
+import { formatVancouverTime, scrollToListTop } from "../utils";
 
 interface AmazonOfficialSearchPanelProps {
   creatorsState: AmazonCreatorsRuntimeState;
@@ -297,6 +297,8 @@ export function AmazonOfficialSearchPanel({
   const discountSliderDebounceRef = useRef<number | null>(null);
   const browseSortRef = useRef<AmazonCreatorsSortBy>("Featured");
   const mobileTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const resultsListRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollPrevItemsRef = useRef<AmazonCreatorsItemSummary[] | null>(null);
 
   useEffect(() => {
     return () => {
@@ -799,6 +801,26 @@ export function AmazonOfficialSearchPanel({
     }
   }, [searchIndex]);
 
+  // Ensure mobile & desktop viewport lands cleanly on the top result after page navigation
+  // (covers both instant L1 cache swaps and async debounce/skeleton -> items transitions)
+  useEffect(() => {
+    if (
+      !searching &&
+      pendingScrollPrevItemsRef.current !== null &&
+      items !== pendingScrollPrevItemsRef.current
+    ) {
+      pendingScrollPrevItemsRef.current = null;
+      scrollToListTop(resultsListRef.current);
+    }
+  }, [items, searching]);
+
+  function handlePageChange(nextPage: number) {
+    const clamped = Math.max(1, nextPage);
+    pendingScrollPrevItemsRef.current = items;
+    scrollToListTop(resultsListRef.current);
+    setPage(clamped);
+  }
+
   function handleSelectCategory(nextIndex: string) {
     setMobileCatDrawerOpen(false);
     if (nextIndex === searchIndex) return;
@@ -1260,7 +1282,10 @@ export function AmazonOfficialSearchPanel({
       )}
 
       {/* Results List */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div
+        ref={resultsListRef}
+        className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+      >
         {searching ? (
           <div className="divide-y divide-slate-100" aria-label="載入中">
             {[0, 1, 2, 3].map((idx) => (
@@ -1429,7 +1454,7 @@ export function AmazonOfficialSearchPanel({
                 <button
                   type="button"
                   disabled={searching || page <= 1}
-                  onClick={() => setPage(1)}
+                  onClick={() => handlePageChange(1)}
                   title="回首頁"
                   aria-label="回首頁"
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1439,7 +1464,7 @@ export function AmazonOfficialSearchPanel({
                 <button
                   type="button"
                   disabled={searching || page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => handlePageChange(Math.max(1, page - 1))}
                   title="上一頁"
                   aria-label="上一頁"
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1456,7 +1481,7 @@ export function AmazonOfficialSearchPanel({
                       key={num}
                       type="button"
                       disabled={searching}
-                      onClick={() => setPage(num)}
+                      onClick={() => handlePageChange(num)}
                       className={`h-7 min-w-7 shrink-0 rounded-lg px-2 text-xs font-medium ${
                         num === page
                           ? "bg-slate-900 text-white"
@@ -1470,7 +1495,7 @@ export function AmazonOfficialSearchPanel({
                 <button
                   type="button"
                   disabled={searching || page >= maxPages || reachedEnd}
-                  onClick={() => setPage((p) => Math.min(maxPages, p + 1))}
+                  onClick={() => handlePageChange(Math.min(maxPages, page + 1))}
                   title="下一頁"
                   aria-label="下一頁"
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1480,7 +1505,7 @@ export function AmazonOfficialSearchPanel({
                 <button
                   type="button"
                   disabled={searching || page >= maxPages || reachedEnd}
-                  onClick={() => setPage(maxPages)}
+                  onClick={() => handlePageChange(maxPages)}
                   title="到尾頁"
                   aria-label="到尾頁"
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"

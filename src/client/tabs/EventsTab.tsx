@@ -32,7 +32,7 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
-import { formatVancouverTime } from "../utils";
+import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const MAX_VISIBLE_BAR_LANES = 4;
@@ -462,6 +462,12 @@ export const EventsTab = memo(function EventsTab({
   const [sortBy, setSortBy] = useState<EventSortKey>("date_asc");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(10);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  function handlePageChange(nextPage: number) {
+    setPage(nextPage);
+    scrollToListTop(listRef.current);
+  }
   const [showOngoing, setShowOngoing] = useState(false);
   const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
   const [expandedSummaryIds, setExpandedSummaryIds] = useState<Record<string, boolean>>({});
@@ -1627,7 +1633,10 @@ export const EventsTab = memo(function EventsTab({
             </div>
           </div>
 
-          <div className="lg:flex-1 lg:overflow-y-auto lg:overscroll-contain">
+          <div
+            ref={listRef}
+            className="lg:flex-1 lg:overflow-y-auto lg:overscroll-contain"
+          >
             {loading ? (
               <div className="flex items-center justify-center py-10 text-xs text-slate-500">
                 <Loader2 className="mr-2 h-4 w-4 animate-spin text-slate-400" />
@@ -1735,7 +1744,7 @@ export const EventsTab = memo(function EventsTab({
                   <button
                     type="button"
                     disabled={currentPage <= 1}
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    onClick={() => handlePageChange(Math.max(1, currentPage - 1))}
                     title="上一頁"
                     aria-label="上一頁"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1751,7 +1760,7 @@ export const EventsTab = memo(function EventsTab({
                       <button
                         key={num}
                         type="button"
-                        onClick={() => setPage(num)}
+                        onClick={() => handlePageChange(num)}
                         className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium ${
                           num === currentPage
                             ? "bg-slate-900 text-white"
@@ -1765,7 +1774,7 @@ export const EventsTab = memo(function EventsTab({
                   <button
                     type="button"
                     disabled={currentPage >= totalPages}
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    onClick={() => handlePageChange(Math.min(totalPages, currentPage + 1))}
                     title="下一頁"
                     aria-label="下一頁"
                     className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"

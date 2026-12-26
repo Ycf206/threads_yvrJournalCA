@@ -18,7 +18,7 @@ import {
   type AmazonPublishSourceType,
 } from "../../shared/types";
 import { api } from "../api";
-import { formatVancouverTime } from "../utils";
+import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const PAGE_SIZE = 20;
 
@@ -82,6 +82,8 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
 
   const fetchSeqRef = useRef(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pendingScrollPrevItemsRef = useRef<AmazonPublishHistoryItem[] | null>(null);
 
   const loadHistory = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -131,6 +133,23 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [loadHistory, retentionDays, refreshSignal, search]);
+
+  useEffect(() => {
+    if (
+      !loading &&
+      pendingScrollPrevItemsRef.current !== null &&
+      items !== pendingScrollPrevItemsRef.current
+    ) {
+      pendingScrollPrevItemsRef.current = null;
+      scrollToListTop(listRef.current);
+    }
+  }, [items, loading]);
+
+  function handlePageChange(nextPage: number) {
+    pendingScrollPrevItemsRef.current = items;
+    scrollToListTop(listRef.current);
+    setPage(nextPage);
+  }
 
   async function handleDelete(item: AmazonPublishHistoryItem) {
     setDeletingIds((prev) => ({ ...prev, [item.id]: true }));
@@ -231,7 +250,10 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
       </div>
 
       {/* History List Card */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <div
+        ref={listRef}
+        className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+      >
         {loading && items.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-16 text-xs text-slate-500">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -433,7 +455,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
               <button
                 type="button"
                 disabled={page <= 1 || loading}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                onClick={() => handlePageChange(Math.max(1, page - 1))}
                 title="上一頁"
                 aria-label="上一頁"
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
@@ -444,7 +466,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
               <button
                 type="button"
                 disabled={page >= totalPages || loading}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
                 title="下一頁"
                 aria-label="下一頁"
                 className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
