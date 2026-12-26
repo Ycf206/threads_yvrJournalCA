@@ -28,6 +28,7 @@ import {
   AMAZON_DEAL_FEEDS,
   deduplicateRecentAgainstDaily,
   extractAsinFromCamelUrl,
+  getAmazonPublishCountsByAsin,
   getAmazonTombstoneCutoffDate,
   isAmazonFeedDue,
   parseCamelPubDate,
@@ -4075,6 +4076,60 @@ describe("Thread chain & first-reply link helpers", () => {
       fetchSpy.mockRestore();
       clearAmazonCreatorsTokenCache();
     }
+  });
+
+  it("aggregates Amazon publish history counts and latest publish timestamps per ASIN including URL-only rows", async () => {
+    const boundArgs: unknown[][] = [];
+    const mockRows = [
+      {
+        asin: "b09b2sbhqk",
+        product_url: "https://www.amazon.ca/dp/B09B2SBHQK",
+        published_at: "2026-12-26T18:00:00.000Z",
+      },
+      {
+        asin: null,
+        product_url: "https://www.amazon.ca/Some-Product/dp/B09B2SBHQK?tag=yvr-20",
+        published_at: "2026-12-24T12:00:00.000Z",
+      },
+      {
+        asin: "B0C1234567",
+        product_url: null,
+        published_at: "2026-12-25T09:30:00.000Z",
+      },
+      {
+        asin: null,
+        product_url: "https://example.com/no-asin-here",
+        published_at: "2026-12-25T08:00:00.000Z",
+      },
+    ];
+
+    const fakeDb = {
+      prepare: (_sql: string) => ({
+        bind: (...args: unknown[]) => {
+          boundArgs.push(args);
+          return {
+            all: async () => ({ results: mockRows }),
+          };
+        },
+        all: async () => ({ results: mockRows }),
+      }),
+    } as unknown as Parameters<typeof getAmazonPublishCountsByAsin>[0];
+
+    const res = await getAmazonPublishCountsByAsin(fakeDb, {
+      retentionDays: 90,
+      now: new Date("2026-12-26T19:00:00.000Z"),
+    });
+
+    expect(boundArgs).toHaveLength(1);
+    expect(String(boundArgs[0][0])).toBe("2026-09-27T19:00:00.000Z");
+    expect(res.counts).toEqual({
+      B09B2SBHQK: 2,
+      B0C1234567: 1,
+    });
+    expect(res.lastPublishedAt).toEqual({
+      B09B2SBHQK: "2026-12-26T18:00:00.000Z",
+      B0C1234567: "2026-12-25T09:30:00.000Z",
+    });
   });
 });
 

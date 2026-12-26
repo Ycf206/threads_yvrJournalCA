@@ -12,6 +12,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  Send,
   Sparkles,
   Star,
   X,
@@ -32,6 +33,7 @@ interface AmazonOfficialSearchPanelProps {
   creatorsState: AmazonCreatorsRuntimeState;
   defaultCategory: AmazonCaSearchIndex;
   defaultMinDiscount: number;
+  historyRefreshKey?: number;
   onSelectItemForEditor: (syntheticDeal: AmazonDeal) => void;
   onStateChange: (nextState: AmazonCreatorsRuntimeState) => void;
   onSwitchToDeals: () => void;
@@ -340,6 +342,7 @@ export function AmazonOfficialSearchPanel({
   creatorsState,
   defaultCategory,
   defaultMinDiscount,
+  historyRefreshKey = 0,
   onSelectItemForEditor,
   onStateChange,
   onSwitchToDeals,
@@ -365,6 +368,8 @@ export function AmazonOfficialSearchPanel({
   const [searching, setSearching] = useState(false);
   const [scanningTotal, setScanningTotal] = useState(false);
   const [items, setItems] = useState<AmazonCreatorsItemSummary[]>([]);
+  const [publishCounts, setPublishCounts] = useState<Record<string, number>>({});
+  const [lastPublishedAtByAsin, setLastPublishedAtByAsin] = useState<Record<string, string>>({});
   const [filteredStats, setFilteredStats] = useState<{
     rawCount: number;
     outOfStockCount: number;
@@ -401,6 +406,24 @@ export function AmazonOfficialSearchPanel({
   const pendingScrollPrevItemsRef = useRef<AmazonCreatorsItemSummary[] | null>(null);
   const latestViewRef = useRef({ page, pageSize, hideOutOfStock });
   latestViewRef.current = { page, pageSize, hideOutOfStock };
+
+  // Load publish count per ASIN from amazon_publish_history and keep synced on new publishes / deletions
+  useEffect(() => {
+    let active = true;
+    void api
+      .getAmazonPublishCounts()
+      .then((res) => {
+        if (!active) return;
+        setPublishCounts(res.counts ?? {});
+        setLastPublishedAtByAsin(res.lastPublishedAt ?? {});
+      })
+      .catch(() => {
+        // Non-critical metadata lookup; leave counts empty on transient failure
+      });
+    return () => {
+      active = false;
+    };
+  }, [historyRefreshKey]);
 
   // Cancel any in-flight background total scan when unmounting or leaving active Creators mode
   useEffect(() => {
@@ -947,7 +970,7 @@ export function AmazonOfficialSearchPanel({
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
-        const msg = err instanceof Error ? err.message : "官方搜尋失敗";
+        const msg = err instanceof Error ? err.message : "產品搜尋失敗";
         setErrorMsg(msg);
         notify("error", msg);
       } finally {
@@ -1533,6 +1556,15 @@ export function AmazonOfficialSearchPanel({
                   typeof item.starRating === "number" && item.starRating > 0;
                 const hasSalesRank =
                   typeof item.salesRank === "number" && item.salesRank > 0;
+                const asinKey = item.asin.trim().toUpperCase();
+                const publishCount = publishCounts[asinKey] ?? 0;
+                const lastPublishedAt = lastPublishedAtByAsin[asinKey];
+                const publishTooltip =
+                  publishCount > 0 && lastPublishedAt
+                    ? `發佈記錄共 ${publishCount} 次（最近：${formatVancouverTime(lastPublishedAt)}）`
+                    : publishCount > 0
+                      ? `發佈記錄共 ${publishCount} 次`
+                      : "尚未發佈過此商品";
 
                 return (
                   <article
@@ -1602,30 +1634,39 @@ export function AmazonOfficialSearchPanel({
                               {item.title}
                             </a>
                           </h3>
-                          {(hasRating || hasSalesRank) && (
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                              {hasRating && (
-                                <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
-                                  <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                                  <span>{item.starRating!.toFixed(1)}</span>
-                                  {typeof item.reviewCount === "number" && item.reviewCount > 0 && (
-                                    <span className="text-slate-400 font-normal">
-                                      ({item.reviewCount.toLocaleString()})
-                                    </span>
-                                  )}
-                                </span>
-                              )}
-                              {hasSalesRank && (
-                                <span className="inline-flex items-center gap-1 rounded-md bg-amber-50/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 border border-amber-200/70">
-                                  <Award className="h-3 w-3 shrink-0 text-amber-600" />
-                                  <span className="truncate max-w-[220px] sm:max-w-[320px]">
-                                    暢銷 #{item.salesRank!.toLocaleString()}
-                                    {item.salesRankCategory ? ` · ${item.salesRankCategory}` : ""}
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                            {hasRating && (
+                              <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
+                                <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                                <span>{item.starRating!.toFixed(1)}</span>
+                                {typeof item.reviewCount === "number" && item.reviewCount > 0 && (
+                                  <span className="text-slate-400 font-normal">
+                                    ({item.reviewCount.toLocaleString()})
                                   </span>
+                                )}
+                              </span>
+                            )}
+                            {hasSalesRank && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-50/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 border border-amber-200/70">
+                                <Award className="h-3 w-3 shrink-0 text-amber-600" />
+                                <span className="truncate max-w-[220px] sm:max-w-[320px]">
+                                  暢銷 #{item.salesRank!.toLocaleString()}
+                                  {item.salesRankCategory ? ` · ${item.salesRankCategory}` : ""}
                                 </span>
-                              )}
-                            </div>
-                          )}
+                              </span>
+                            )}
+                            <span
+                              title={publishTooltip}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
+                                publishCount > 0
+                                  ? "border-emerald-200/80 bg-emerald-50 text-emerald-700"
+                                  : "border-slate-200/70 bg-slate-50 text-slate-500"
+                              }`}
+                            >
+                              <Send className="h-2.5 w-2.5 shrink-0" />
+                              <span>已發佈 {publishCount} 次</span>
+                            </span>
+                          </div>
                         </div>
 
                         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">

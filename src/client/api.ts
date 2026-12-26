@@ -735,6 +735,11 @@ export const api = {
       retentionDays: number;
     }>(`/api/amazon/history${suffix}`);
   },
+  getAmazonPublishCounts: () =>
+    request<{
+      counts: Record<string, number>;
+      lastPublishedAt: Record<string, string>;
+    }>("/api/amazon/history/counts"),
   deleteAmazonPublishHistoryItem: (id: string) =>
     request<{ ok: boolean; id: string }>(`/api/amazon/history/${encodeURIComponent(id)}`, {
       method: "DELETE",

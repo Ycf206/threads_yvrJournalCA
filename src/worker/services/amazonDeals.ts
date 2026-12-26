@@ -10,6 +10,7 @@ import { getVancouverDateString } from "../lib/time";
 import type { WorkerEnv } from "../types";
 import {
   buildCreatorsPriceSummary,
+  extractAmazonAsinFromInput,
   getAmazonCreatorsItemsBatch,
   isCreatorsItemOutOfStock,
 } from "./amazonCreators";
@@ -957,5 +958,62 @@ export async function listAmazonPublishHistory(
     items: rowsRes.results ?? [],
     total: Number(countRes?.cnt ?? 0),
   };
+}
+
+export async function getAmazonPublishCountsByAsin(
+  db: D1Database,
+  options?: { retentionDays?: number; now?: Date }
+): Promise<{
+  counts: Record<string, number>;
+  lastPublishedAt: Record<string, string>;
+}> {
+  const retentionDays = options?.retentionDays ?? 0;
+  const now = options?.now ?? new Date();
+  let rows: Array<{ asin: string | null; product_url: string | null; published_at: string }> = [];
+
+  try {
+    if (Number.isFinite(retentionDays) && retentionDays > 0) {
+      const cutoffIso = new Date(
+        now.getTime() - retentionDays * 24 * 60 * 60 * 1000
+      ).toISOString();
+      const res = await db
+        .prepare(
+          `SELECT asin, product_url, published_at
+           FROM amazon_publish_history
+           WHERE published_at >= ?
+           ORDER BY published_at DESC`
+        )
+        .bind(cutoffIso)
+        .all<{ asin: string | null; product_url: string | null; published_at: string }>();
+      rows = res.results ?? [];
+    } else {
+      const res = await db
+        .prepare(
+          `SELECT asin, product_url, published_at
+           FROM amazon_publish_history
+           ORDER BY published_at DESC`
+        )
+        .all<{ asin: string | null; product_url: string | null; published_at: string }>();
+      rows = res.results ?? [];
+    }
+  } catch {
+    return { counts: {}, lastPublishedAt: {} };
+  }
+
+  const counts: Record<string, number> = {};
+  const lastPublishedAt: Record<string, string> = {};
+  for (const row of rows) {
+    const rawAsin = row.asin?.trim() || "";
+    const asin =
+      (rawAsin ? extractAmazonAsinFromInput(rawAsin) : null) ||
+      (row.product_url ? extractAmazonAsinFromInput(row.product_url) : null);
+    if (!asin) continue;
+    counts[asin] = (counts[asin] ?? 0) + 1;
+    if (!lastPublishedAt[asin] && row.published_at) {
+      lastPublishedAt[asin] = row.published_at;
+    }
+  }
+
+  return { counts, lastPublishedAt };
 }
 

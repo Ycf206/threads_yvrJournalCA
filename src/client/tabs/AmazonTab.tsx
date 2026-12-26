@@ -244,6 +244,7 @@ export const AmazonTab = memo(function AmazonTab({
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
 
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<AmazonSortKey>("newest");
@@ -565,7 +566,7 @@ export const AmazonTab = memo(function AmazonTab({
       await onRefreshStatus();
       const label =
         AMAZON_CREATORS_SEARCH_CATEGORIES.find((c) => c.value === next)?.label ?? "全部分類";
-      notify("success", `已將官方搜尋預設分頁設為「${label}」`);
+      notify("success", `已將產品搜尋預設分頁設為「${label}」`);
     } catch (err) {
       setSearchDefaultCategory(prev);
       notify("error", err instanceof Error ? err.message : "更新預設分頁失敗");
@@ -588,7 +589,7 @@ export const AmazonTab = memo(function AmazonTab({
       await api.updateSettings({ amazonSearchDefaultMinDiscount: next });
       await onRefreshStatus();
       const label = next === 0 ? "不限折扣" : `${next}% 以上`;
-      notify("success", `已將官方搜尋預設折扣設為「${label}」`);
+      notify("success", `已將產品搜尋預設折扣設為「${label}」`);
     } catch (err) {
       setSearchDefaultMinDiscount(prev);
       setSearchDefaultDiscountInput(String(prev));
@@ -1080,7 +1081,7 @@ export const AmazonTab = memo(function AmazonTab({
             }`}
           >
             <Search className="h-3.5 w-3.5" />
-            <span>官方搜尋</span>
+            <span>產品搜尋</span>
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 creatorsState.status === "active"
@@ -1183,7 +1184,7 @@ export const AmazonTab = memo(function AmazonTab({
                 onClick={() => setViewMode("search")}
                 className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800"
               >
-                前往官方搜尋
+                前往產品搜尋
               </button>
             )}
           </div>
@@ -1215,6 +1216,7 @@ export const AmazonTab = memo(function AmazonTab({
           creatorsState={creatorsState}
           defaultCategory={searchDefaultCategory}
           defaultMinDiscount={searchDefaultMinDiscount}
+          historyRefreshKey={refreshSignal + historyVersion}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onStateChange={setCreatorsState}
           onSwitchToDeals={() => setViewMode("deals")}
@@ -1225,6 +1227,7 @@ export const AmazonTab = memo(function AmazonTab({
         <AmazonPublishHistoryPanel
           retentionDays={historyRetentionDays}
           refreshSignal={refreshSignal}
+          onHistoryChanged={() => setHistoryVersion((v) => v + 1)}
           notify={notify}
         />
       ) : (
@@ -1447,7 +1450,7 @@ export const AmazonTab = memo(function AmazonTab({
                       <Search className="h-4 w-4" />
                     </div>
                     <h4 className="text-sm font-semibold text-slate-900">
-                      官方搜尋預設設定
+                      產品搜尋預設設定
                     </h4>
                   </div>
 
@@ -1455,7 +1458,7 @@ export const AmazonTab = memo(function AmazonTab({
                     <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                       <span>預設分頁</span>
                       <select
-                        aria-label="官方搜尋預設分頁"
+                        aria-label="產品搜尋預設分頁"
                         disabled={savingDefaultCategory}
                         value={searchDefaultCategory}
                         onChange={(e) =>
@@ -1479,7 +1482,7 @@ export const AmazonTab = memo(function AmazonTab({
                         type="text"
                         inputMode="numeric"
                         pattern="[0-9]*"
-                        aria-label="官方搜尋預設最低折扣百分比"
+                        aria-label="產品搜尋預設最低折扣百分比"
                         disabled={savingDefaultDiscount}
                         value={searchDefaultDiscountInput}
                         onChange={(e) => handleSearchDefaultDiscountInputChange(e.target.value)}

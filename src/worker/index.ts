@@ -55,6 +55,7 @@ import {
 } from "./services/crawler";
 import {
   AMAZON_DEAL_FEEDS,
+  getAmazonPublishCountsByAsin,
   getAmazonTombstoneCutoffDate,
   isAmazonFeedDue,
   listAmazonPublishHistory,
@@ -3708,6 +3709,13 @@ app.get("/api/amazon/history", async (c) => {
     offset,
     retentionDays,
   });
+});
+
+app.get("/api/amazon/history/counts", async (c) => {
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const retentionDays = settings.amazon_history_retention_days;
+  const result = await getAmazonPublishCountsByAsin(c.env.DB, { retentionDays });
+  return c.json(result);
 });
 
 app.delete("/api/amazon/history/:id", async (c) => {

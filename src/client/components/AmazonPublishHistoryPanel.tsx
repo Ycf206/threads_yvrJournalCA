@@ -31,7 +31,7 @@ const SOURCE_META: Record<
     badgeClass: "bg-orange-100 text-orange-800 border-orange-200/80",
   },
   search: {
-    label: "官方搜尋",
+    label: "產品搜尋",
     badgeClass: "bg-indigo-100 text-indigo-800 border-indigo-200/80",
   },
   manual: {
@@ -46,7 +46,7 @@ const SOURCE_FILTER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "", label: "全部來源" },
   { value: "camel", label: "Camel" },
-  { value: "search", label: "官方搜尋" },
+  { value: "search", label: "產品搜尋" },
   { value: "manual", label: "手動新增" },
 ];
 
@@ -64,12 +64,14 @@ const SORT_OPTIONS: ReadonlyArray<{
 interface AmazonPublishHistoryPanelProps {
   retentionDays: number;
   refreshSignal: number;
+  onHistoryChanged?: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel({
   retentionDays,
   refreshSignal,
+  onHistoryChanged,
   notify,
 }: AmazonPublishHistoryPanelProps) {
   const [items, setItems] = useState<AmazonPublishHistoryItem[]>([]);
@@ -157,6 +159,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
       await api.deleteAmazonPublishHistoryItem(item.id);
       setItems((prev) => prev.filter((row) => row.id !== item.id));
       setTotal((prev) => Math.max(0, prev - 1));
+      onHistoryChanged?.();
       notify("info", "已刪除該筆發佈記錄");
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "刪除發佈記錄失敗");
@@ -268,7 +271,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
                 : "尚未有 Amazon 發佈記錄"}
             </p>
             <p className="text-[11px] text-slate-400">
-              從「優惠清單（Camel）」、「官方搜尋」或「手動新增」發佈到 Threads 後，會自動記錄於此清單。
+              從「優惠清單（Camel）」、「產品搜尋」或「手動新增」發佈到 Threads 後，會自動記錄於此清單。
             </p>
           </div>
         ) : (
