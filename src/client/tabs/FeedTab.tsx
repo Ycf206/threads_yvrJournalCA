@@ -706,6 +706,16 @@ export const FeedTab = memo(function FeedTab({
           >
             <History className="h-4 w-4" />
           </button>
+
+          <button
+            type="button"
+            onClick={openStyleModal}
+            title="設定資訊帖文生成風格清單"
+            aria-label="設定資訊帖文生成風格清單"
+            className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+          </button>
         </div>
 
         <div
@@ -779,7 +789,7 @@ export const FeedTab = memo(function FeedTab({
             onClick={openStyleModal}
             title="設定資訊帖文生成風格清單"
             aria-label="設定資訊帖文生成風格清單"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
             <SlidersHorizontal className="h-4 w-4" />
           </button>

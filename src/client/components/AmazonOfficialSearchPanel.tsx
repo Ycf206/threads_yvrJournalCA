@@ -6,7 +6,6 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  ExternalLink,
   LayoutGrid,
   Loader2,
   RefreshCw,
@@ -17,7 +16,7 @@ import {
 } from "lucide-react";
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
-  AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS,
+  AMAZON_SEARCH_MIN_DISCOUNT_MAX,
   type AmazonCaSearchIndex,
   type AmazonCreatorsItemSummary,
   type AmazonCreatorsRuntimeState,
@@ -211,6 +210,7 @@ export function AmazonOfficialSearchPanel({
   const [appliedKeywords, setAppliedKeywords] = useState("");
   const [searchIndex, setSearchIndex] = useState<string>(defaultCategory);
   const [minDiscount, setMinDiscount] = useState<number>(defaultMinDiscount);
+  const [discountSliderValue, setDiscountSliderValue] = useState<number>(defaultMinDiscount);
   const [sortBy, setSortBy] = useState<AmazonCreatorsSortBy>("Featured");
   const [pageSize, setPageSize] = useState<SearchPageSize>(() => readPersistedSearchPageSize());
   const [page, setPage] = useState(1);
@@ -233,7 +233,16 @@ export function AmazonOfficialSearchPanel({
   const hasMountedFetchRef = useRef(false);
   const prevDefaultCategoryRef = useRef(defaultCategory);
   const prevDefaultMinDiscountRef = useRef(defaultMinDiscount);
+  const discountSliderDebounceRef = useRef<number | null>(null);
   const mobileTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  useEffect(() => {
+    return () => {
+      if (discountSliderDebounceRef.current) {
+        window.clearTimeout(discountSliderDebounceRef.current);
+      }
+    };
+  }, []);
 
   // Persist hide-out-of-stock preference across sessions
   useEffect(() => {
@@ -272,10 +281,38 @@ export function AmazonOfficialSearchPanel({
   useEffect(() => {
     if (prevDefaultMinDiscountRef.current !== defaultMinDiscount) {
       prevDefaultMinDiscountRef.current = defaultMinDiscount;
+      setDiscountSliderValue(defaultMinDiscount);
       setMinDiscount(defaultMinDiscount);
       setPage(1);
     }
   }, [defaultMinDiscount]);
+
+  function handleDiscountSliderChange(next: number) {
+    const clamped = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(next)));
+    setDiscountSliderValue(clamped);
+    if (discountSliderDebounceRef.current) {
+      window.clearTimeout(discountSliderDebounceRef.current);
+    }
+    discountSliderDebounceRef.current = window.setTimeout(() => {
+      discountSliderDebounceRef.current = null;
+      setMinDiscount((prev) => {
+        if (prev !== clamped) setPage(1);
+        return clamped;
+      });
+    }, 350);
+  }
+
+  function commitDiscountSlider(next: number) {
+    if (discountSliderDebounceRef.current) {
+      window.clearTimeout(discountSliderDebounceRef.current);
+      discountSliderDebounceRef.current = null;
+    }
+    const clamped = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(next)));
+    setMinDiscount((prev) => {
+      if (prev !== clamped) setPage(1);
+      return clamped;
+    });
+  }
 
   const activeCategoryLabel = useMemo(
     () =>
@@ -768,21 +805,24 @@ export function AmazonOfficialSearchPanel({
         {/* Row 3: Discount, Sort & Hide-OOS Filters + Force Refresh */}
         <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
-            <select
-              aria-label="最低折扣篩選"
-              value={minDiscount}
-              onChange={(e) => {
-                setMinDiscount(Number(e.target.value));
-                setPage(1);
-              }}
-              className="flex-1 sm:flex-none rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-            >
-              {AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <div className="flex w-full sm:w-auto items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700">
+              <span className="shrink-0 whitespace-nowrap font-medium text-slate-600">
+                {discountSliderValue > 0 ? `折扣 ≥ ${discountSliderValue}%` : "折扣 不限"}
+              </span>
+              <input
+                type="range"
+                aria-label="最低折扣百分比滑桿"
+                min={0}
+                max={AMAZON_SEARCH_MIN_DISCOUNT_MAX}
+                step={1}
+                value={discountSliderValue}
+                onChange={(e) => handleDiscountSliderChange(Number(e.target.value))}
+                onMouseUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
+                onTouchEnd={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
+                onKeyUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
+                className="h-1.5 min-w-0 flex-1 sm:w-28 sm:flex-none cursor-pointer accent-slate-900"
+              />
+            </div>
 
             <select
               aria-label="排序方式"
@@ -992,16 +1032,6 @@ export function AmazonOfficialSearchPanel({
                         </div>
 
                         <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">
-                          <a
-                            href={href}
-                            target="_blank"
-                            rel="noreferrer"
-                            title="開啟 Amazon.ca 商品頁"
-                            aria-label="開啟 Amazon.ca 商品頁"
-                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
                           <button
                             type="button"
                             onClick={() => onSelectItemForEditor(toSyntheticDeal(item))}

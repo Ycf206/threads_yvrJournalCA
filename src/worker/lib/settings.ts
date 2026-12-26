@@ -201,8 +201,11 @@ export function parseSettingsRows(
       return match ? match.value : "All";
     })(),
     amazon_search_default_min_discount: (() => {
-      const n = Number(raw.get("amazon_search_default_min_discount") ?? "0");
-      return [0, 15, 25, 40, 50].includes(n) ? n : 0;
+      const rawVal = raw.get("amazon_search_default_min_discount");
+      if (rawVal === undefined || rawVal.trim() === "") return 0;
+      const n = Math.round(Number(rawVal));
+      if (!Number.isFinite(n)) return 0;
+      return Math.max(0, Math.min(99, n));
     })(),
     amazon_history_retention_days: (() => {
       const rawVal = raw.get("amazon_history_retention_days");

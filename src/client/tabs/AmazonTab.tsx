@@ -27,7 +27,7 @@ import {
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
   AMAZON_HISTORY_RETENTION_MAX_DAYS,
-  AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS,
+  AMAZON_SEARCH_MIN_DISCOUNT_MAX,
   type AmazonCaSearchIndex,
   type AmazonCreatorsRuntimeState,
   type AmazonDeal,
@@ -214,6 +214,9 @@ export const AmazonTab = memo(function AmazonTab({
   const [searchDefaultMinDiscount, setSearchDefaultMinDiscount] = useState<number>(
     initialSearchDefaultMinDiscount
   );
+  const [searchDefaultDiscountInput, setSearchDefaultDiscountInput] = useState<string>(
+    String(initialSearchDefaultMinDiscount)
+  );
   const [savingDefaultDiscount, setSavingDefaultDiscount] = useState(false);
   const [historyRetentionDays, setHistoryRetentionDays] = useState<number>(
     initialHistoryRetentionDays
@@ -275,11 +278,15 @@ export const AmazonTab = memo(function AmazonTab({
   const prevRemovedSeqRef = useRef<number>(removedDealNotice?.seq ?? 0);
   const rulesListRef = useRef<HTMLDivElement | null>(null);
   const styleDebounceRef = useRef<number | null>(null);
+  const defaultDiscountDebounceRef = useRef<number | null>(null);
   const historyRetentionDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (styleDebounceRef.current) window.clearTimeout(styleDebounceRef.current);
+      if (defaultDiscountDebounceRef.current) {
+        window.clearTimeout(defaultDiscountDebounceRef.current);
+      }
       if (historyRetentionDebounceRef.current) {
         window.clearTimeout(historyRetentionDebounceRef.current);
       }
@@ -304,6 +311,7 @@ export const AmazonTab = memo(function AmazonTab({
 
   useEffect(() => {
     setSearchDefaultMinDiscount(initialSearchDefaultMinDiscount);
+    setSearchDefaultDiscountInput(String(initialSearchDefaultMinDiscount));
   }, [initialSearchDefaultMinDiscount]);
 
   useEffect(() => {
@@ -560,22 +568,62 @@ export const AmazonTab = memo(function AmazonTab({
     }
   }
 
-  async function handleChangeSearchDefaultMinDiscount(next: number) {
+  async function handleChangeSearchDefaultMinDiscount(nextRaw: number) {
+    const next = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(nextRaw)));
+    if (next === searchDefaultMinDiscount) {
+      setSearchDefaultDiscountInput(String(next));
+      return;
+    }
     const prev = searchDefaultMinDiscount;
     setSearchDefaultMinDiscount(next);
+    setSearchDefaultDiscountInput(String(next));
     setSavingDefaultDiscount(true);
     try {
       await api.updateSettings({ amazonSearchDefaultMinDiscount: next });
       await onRefreshStatus();
-      const label =
-        AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS.find((o) => o.value === next)?.label ?? "不限折扣";
+      const label = next === 0 ? "不限折扣" : `${next}% 以上`;
       notify("success", `已將官方搜尋預設折扣設為「${label}」`);
     } catch (err) {
       setSearchDefaultMinDiscount(prev);
+      setSearchDefaultDiscountInput(String(prev));
       notify("error", err instanceof Error ? err.message : "更新預設折扣失敗");
     } finally {
       setSavingDefaultDiscount(false);
     }
+  }
+
+  function handleSearchDefaultDiscountInputChange(rawValue: string) {
+    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 2);
+    setSearchDefaultDiscountInput(cleaned);
+    if (defaultDiscountDebounceRef.current) {
+      window.clearTimeout(defaultDiscountDebounceRef.current);
+      defaultDiscountDebounceRef.current = null;
+    }
+    if (cleaned === "") return;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed)) return;
+    defaultDiscountDebounceRef.current = window.setTimeout(() => {
+      defaultDiscountDebounceRef.current = null;
+      void handleChangeSearchDefaultMinDiscount(parsed);
+    }, 550);
+  }
+
+  function commitSearchDefaultDiscountInput(rawValue: string) {
+    if (defaultDiscountDebounceRef.current) {
+      window.clearTimeout(defaultDiscountDebounceRef.current);
+      defaultDiscountDebounceRef.current = null;
+    }
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      setSearchDefaultDiscountInput(String(searchDefaultMinDiscount));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setSearchDefaultDiscountInput(String(searchDefaultMinDiscount));
+      return;
+    }
+    void handleChangeSearchDefaultMinDiscount(parsed);
   }
 
   async function handleChangeHistoryRetentionDays(nextRaw: number) {
@@ -672,6 +720,9 @@ export const AmazonTab = memo(function AmazonTab({
       window.clearTimeout(styleDebounceRef.current);
       styleDebounceRef.current = null;
       void persistAmazonStyleSettings(styleDraft, rulesDraft);
+    }
+    if (defaultDiscountDebounceRef.current) {
+      commitSearchDefaultDiscountInput(searchDefaultDiscountInput);
     }
     if (historyRetentionDebounceRef.current) {
       commitHistoryRetentionInput(historyRetentionInput);
@@ -1417,24 +1468,29 @@ export const AmazonTab = memo(function AmazonTab({
                       </select>
                     </label>
 
-                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                    <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
                       <span>預設折扣</span>
-                      <select
-                        aria-label="官方搜尋預設最低折扣"
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        aria-label="官方搜尋預設最低折扣百分比"
                         disabled={savingDefaultDiscount}
-                        value={searchDefaultMinDiscount}
-                        onChange={(e) =>
-                          void handleChangeSearchDefaultMinDiscount(Number(e.target.value))
-                        }
-                        className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-                      >
-                        {AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        value={searchDefaultDiscountInput}
+                        onChange={(e) => handleSearchDefaultDiscountInputChange(e.target.value)}
+                        onBlur={() => commitSearchDefaultDiscountInput(searchDefaultDiscountInput)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            commitSearchDefaultDiscountInput(searchDefaultDiscountInput);
+                          }
+                        }}
+                        placeholder="0"
+                        className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                      />
+                      <span className="font-medium text-slate-600">%</span>
+                      <span className="text-[11px] text-slate-400">（0 = 不限）</span>
+                    </div>
                   </div>
                 </div>
               </section>

@@ -596,13 +596,7 @@ export const AMAZON_CREATORS_SEARCH_CATEGORIES: ReadonlyArray<{
   { value: "Books", label: "圖書" },
 ];
 
-export const AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS = [
-  { value: 0, label: "不限折扣" },
-  { value: 15, label: "15% 以上" },
-  { value: 25, label: "25% 以上" },
-  { value: 40, label: "40% 以上" },
-  { value: 50, label: "50% 以上" },
-] as const;
+export const AMAZON_SEARCH_MIN_DISCOUNT_MAX = 99;
 
 export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
 

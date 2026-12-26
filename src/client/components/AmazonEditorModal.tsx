@@ -1,6 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
+  AlertCircle,
   CheckCircle2,
   Eraser,
   ExternalLink,
@@ -788,6 +788,59 @@ export function AmazonEditorModal({
               {deal && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                    {liveVerify.status !== "idle" &&
+                      (() => {
+                        const isPriceChangedOrOos =
+                          liveVerify.status === "verified" &&
+                          Boolean(liveVerify.item) &&
+                          (liveVerify.isOutOfStock ||
+                            liveVerify.priceStatus === "increased" ||
+                            liveVerify.priceStatus === "decreased");
+                        const tooltipText =
+                          liveVerify.status === "loading"
+                            ? "正在核對最新價格與商品資料..."
+                            : liveVerify.status === "verified" && liveVerify.item
+                              ? liveVerify.isOutOfStock
+                                ? "缺貨／暫無售價，建議確認後再發佈"
+                                : liveVerify.priceStatus === "increased"
+                                  ? `價格有變動（較清單上漲：${deal.current_price ?? "—"} → ${liveVerify.item.priceDisplay ?? "—"}）`
+                                  : liveVerify.priceStatus === "decreased"
+                                    ? `價格有變動（較清單更低：${deal.current_price ?? "—"} → ${liveVerify.item.priceDisplay ?? "—"}）`
+                                    : liveVerify.priceStatus === "matched"
+                                      ? `最新價格相符（${liveVerify.item.priceDisplay ?? "已驗證"}）`
+                                      : `已核對最新價格（${liveVerify.item.priceDisplay ?? "已驗證"}）`
+                              : liveVerify.message || "無法核對即時價格，目前使用基礎資料";
+
+                        return (
+                          <span
+                            tabIndex={0}
+                            aria-label={tooltipText}
+                            className="group relative inline-flex shrink-0 items-center cursor-default outline-none"
+                          >
+                            {liveVerify.status === "loading" ? (
+                              <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                            ) : liveVerify.status === "verified" && liveVerify.item ? (
+                              isPriceChangedOrOos ? (
+                                <AlertCircle
+                                  className={`h-4 w-4 ${
+                                    liveVerify.isOutOfStock ? "text-rose-600" : "text-amber-600"
+                                  }`}
+                                />
+                              ) : (
+                                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                              )
+                            ) : (
+                              <AlertCircle className="h-4 w-4 text-slate-400" />
+                            )}
+                            <span
+                              role="tooltip"
+                              className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100 transition-opacity absolute left-0 top-full z-30 mt-1.5 w-max max-w-[260px] whitespace-normal rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white shadow-lg"
+                            >
+                              {tooltipText}
+                            </span>
+                          </span>
+                        );
+                      })()}
                     {(liveVerify.item?.savingsPercent ?? deal.discount_pct) &&
                       (liveVerify.item?.savingsPercent ?? deal.discount_pct ?? 0) > 0 && (
                         <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
@@ -866,78 +919,6 @@ export function AmazonEditorModal({
                   </div>
                 </div>
               )}
-
-              {/* Concise Price Match / Price Changed Verification Banner (4.1) */}
-              {liveVerify.status === "loading" && (
-                <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-600">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-                  正在核對最新價格與商品資料...
-                </div>
-              )}
-
-              {liveVerify.status === "verified" && liveVerify.item && (
-                <div
-                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-[11px] ${
-                    liveVerify.isOutOfStock
-                      ? "border-rose-200 bg-rose-50 text-rose-800"
-                      : liveVerify.priceStatus === "increased"
-                        ? "border-amber-200 bg-amber-50 text-amber-900"
-                        : liveVerify.priceStatus === "decreased"
-                          ? "border-sky-200 bg-sky-50 text-sky-900"
-                          : "border-emerald-200 bg-emerald-50/80 text-emerald-900"
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {liveVerify.isOutOfStock || liveVerify.priceStatus === "increased" ? (
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    ) : (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    )}
-                    <span className="leading-snug font-medium">
-                      {liveVerify.isOutOfStock ? (
-                        <>缺貨／暫無售價，建議確認後再發佈</>
-                      ) : liveVerify.priceStatus === "increased" ? (
-                        <>
-                          價格已變更（較清單上漲：{deal?.current_price} →{" "}
-                          <strong>{liveVerify.item.priceDisplay}</strong>）
-                        </>
-                      ) : liveVerify.priceStatus === "decreased" ? (
-                        <>
-                          價格已變更（較清單更低：{deal?.current_price} →{" "}
-                          <strong>{liveVerify.item.priceDisplay}</strong>）
-                        </>
-                      ) : liveVerify.priceStatus === "matched" ? (
-                        <>價格相符（{liveVerify.item.priceDisplay}）</>
-                      ) : (
-                        <>已核對最新價格（{liveVerify.item.priceDisplay ?? "已驗證"}）</>
-                      )}
-                    </span>
-                  </div>
-
-                  {(structuredDirtyRef.current || productInfoDirtyRef.current) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        productTitleDirtyRef.current = false;
-                        structuredDirtyRef.current = false;
-                        productInfoDirtyRef.current = false;
-                        applyCreatorsItemToFields(liveVerify.item!, true);
-                        notify("info", "已套用官方即時商品資料");
-                      }}
-                      className="shrink-0 rounded-md border border-current/25 bg-white/80 px-2 py-0.5 text-[10px] font-semibold hover:bg-white"
-                    >
-                      套用最新資料
-                    </button>
-                  )}
-                </div>
-              )}
-
-              {(liveVerify.status === "degraded" || liveVerify.status === "error") &&
-                liveVerify.message && (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500">
-                    {liveVerify.message}
-                  </div>
-                )}
 
               {/* Paid Link */}
               <div>

@@ -3712,6 +3712,17 @@ describe("Thread chain & first-reply link helpers", () => {
       parseSettingsRows([{ key: "amazon_history_retention_days", value: "9999" }], {})
         .amazon_history_retention_days
     ).toBe(3650);
+
+    // parseSettingsRows supports arbitrary custom discount percentages (0..99, default 0)
+    expect(parseSettingsRows([], {}).amazon_search_default_min_discount).toBe(0);
+    expect(
+      parseSettingsRows([{ key: "amazon_search_default_min_discount", value: "23" }], {})
+        .amazon_search_default_min_discount
+    ).toBe(23);
+    expect(
+      parseSettingsRows([{ key: "amazon_search_default_min_discount", value: "150" }], {})
+        .amazon_search_default_min_discount
+    ).toBe(99);
   });
 });
 

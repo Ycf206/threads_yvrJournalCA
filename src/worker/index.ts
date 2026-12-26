@@ -846,9 +846,11 @@ app.put("/api/settings", async (c) => {
     const match = AMAZON_CREATORS_SEARCH_CATEGORIES.find((item) => item.value === cat);
     updates.push(["amazon_search_default_category", match ? match.value : "All"]);
   }
-  if (typeof body.amazonSearchDefaultMinDiscount === "number") {
-    const val = Math.round(body.amazonSearchDefaultMinDiscount);
-    const normalized = [0, 15, 25, 40, 50].includes(val) ? val : 0;
+  if (
+    typeof body.amazonSearchDefaultMinDiscount === "number" &&
+    Number.isFinite(body.amazonSearchDefaultMinDiscount)
+  ) {
+    const normalized = Math.max(0, Math.min(99, Math.round(body.amazonSearchDefaultMinDiscount)));
     updates.push(["amazon_search_default_min_discount", String(normalized)]);
   }
   if (
