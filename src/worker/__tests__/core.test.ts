@@ -2294,7 +2294,7 @@ describe("R2 temporary image upload helpers & Destination Vancouver API query", 
       // 2 × 10-min
       { type: "html" as const, frequency_minutes: 10 as const, enabled: 1 },
       { type: "html" as const, frequency_minutes: 10 as const, enabled: 1 },
-      // 12 × 60-min (includes ECCC, Noms Magazine, iPhone in Canada; CocoWest removed)
+      // 12 × 60-min (includes ECCC, Noms Magazine; CocoWest & iPhone in Canada removed)
       ...Array.from({ length: 12 }, () => ({
         type: "rss" as const,
         frequency_minutes: 60 as const,
