@@ -292,7 +292,14 @@ export function AmazonOfficialSearchPanel({
     outOfStockCount: number;
     belowDiscountCount: number;
     knownMaxPages: number | null;
-  }>({ rawCount: 0, outOfStockCount: 0, belowDiscountCount: 0, knownMaxPages: null });
+    knownTotalCount: number | null;
+  }>({
+    rawCount: 0,
+    outOfStockCount: 0,
+    belowDiscountCount: 0,
+    knownMaxPages: null,
+    knownTotalCount: null,
+  });
   const [totalResultCount, setTotalResultCount] = useState<number | null>(null);
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [fromCache, setFromCache] = useState(false);
@@ -481,15 +488,22 @@ export function AmazonOfficialSearchPanel({
         sliceStart: number,
         startedFromPageOne: boolean,
         allFromCache: boolean,
-        resolvedNowMs: number
+        resolvedNowMs: number,
+        cachedKnownTotalCount: number | null = null
       ) => {
         const agg = buildFilteredAggregate(entries);
         const sliced = agg.qualifying.slice(sliceStart, sliceStart + params.pageSize);
-        const knownMaxPages =
+        const knownTotalCount =
           startedFromPageOne && agg.exhausted
-            ? Math.max(1, Math.ceil(agg.qualifying.length / params.pageSize))
+            ? agg.qualifying.length
+            : cachedKnownTotalCount;
+        const knownMaxPages =
+          knownTotalCount !== null
+            ? Math.max(1, Math.ceil(knownTotalCount / params.pageSize))
             : null;
-        const ended = agg.exhausted && sliceStart + params.pageSize >= agg.qualifying.length;
+        const ended =
+          (agg.exhausted && sliceStart + params.pageSize >= agg.qualifying.length) ||
+          (knownTotalCount !== null && sliceStart + params.pageSize >= knownTotalCount);
 
         setItems(sliced);
         setFilteredStats({
@@ -497,6 +511,7 @@ export function AmazonOfficialSearchPanel({
           outOfStockCount: agg.oosCount,
           belowDiscountCount: agg.belowCount,
           knownMaxPages,
+          knownTotalCount,
         });
         setTotalResultCount(agg.latestTotal);
         setReachedEnd(ended);
@@ -519,13 +534,16 @@ export function AmazonOfficialSearchPanel({
       let localSliceStart = desiredStart;
       let targetQualifyingCount = desiredEnd;
       let startedFromPageOne = true;
+      let cachedPrefixKnownTotal: number | null = null;
 
       if (!isDirectAsin) {
+        const fullCachedPrefix: SearchCacheEntry[] = [];
         let firstUncachedApiPage = 1;
         if (!options?.forceRefresh) {
           for (let p = 1; p <= 10; p++) {
             const entry = searchResultCache.get(buildCacheKey({ ...params, apiPage: p }));
             if (entry && nowMs - entry.fetchedAt < SEARCH_CACHE_TTL_MS) {
+              fullCachedPrefix.push(entry);
               firstUncachedApiPage = p + 1;
               if (isApiPageExhausted(entry)) {
                 firstUncachedApiPage = 11;
@@ -534,6 +552,13 @@ export function AmazonOfficialSearchPanel({
             } else {
               break;
             }
+          }
+        }
+
+        if (fullCachedPrefix.length > 0) {
+          const fullPrefixAgg = buildFilteredAggregate(fullCachedPrefix);
+          if (fullPrefixAgg.exhausted) {
+            cachedPrefixKnownTotal = fullPrefixAgg.qualifying.length;
           }
         }
 
@@ -559,7 +584,14 @@ export function AmazonOfficialSearchPanel({
               fetchSeqRef.current++;
               setSearching(false);
               setErrorMsg(null);
-              applyResult(cachedWindow, localSliceStart, startedFromPageOne, true, nowMs);
+              applyResult(
+                cachedWindow,
+                localSliceStart,
+                startedFromPageOne,
+                true,
+                nowMs,
+                cachedPrefixKnownTotal
+              );
               return;
             }
           } else {
@@ -643,6 +675,7 @@ export function AmazonOfficialSearchPanel({
               outOfStockCount: 0,
               belowDiscountCount: 0,
               knownMaxPages: null,
+              knownTotalCount: null,
             });
             setTotalResultCount(null);
             setReachedEnd(true);
@@ -1371,8 +1404,8 @@ export function AmazonOfficialSearchPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
             <span>
               第 {page}/{maxPages} 頁
-              {typeof totalResultCount === "number"
-                ? ` · 約 ${totalResultCount.toLocaleString()} 項結果`
+              {filteredStats.knownTotalCount !== null
+                ? ` · 共 ${filteredStats.knownTotalCount.toLocaleString()} 項符合`
                 : ""}
             </span>
 
