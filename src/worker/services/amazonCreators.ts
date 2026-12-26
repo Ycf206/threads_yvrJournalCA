@@ -1553,7 +1553,13 @@ export async function searchAmazonCreatorsItems(
     baseBody.sortBy = effectiveSort;
   }
 
-  const resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
+  let resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
+  if (!resp.ok && resp.httpStatus === 429) {
+    // Transient 1-TPS throttle (e.g. rapid filter switch or overlap with background pre-warmer):
+    // back off briefly and retry once before entering cooldown.
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
+  }
 
   if (!resp.ok) {
     const errMsg = resp.error || `HTTP ${resp.httpStatus ?? "error"}`;

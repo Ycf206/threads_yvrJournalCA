@@ -48,13 +48,29 @@ const SORT_OPTIONS: ReadonlyArray<{ value: AmazonCreatorsSortBy; label: string }
   { value: "NewestArrivals", label: "最新上架" },
 ];
 
+const DISCOUNT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+  { value: 0, label: "折扣：不限" },
+  { value: 10, label: "折扣 ≥ 10%" },
+  { value: 15, label: "折扣 ≥ 15%" },
+  { value: 20, label: "折扣 ≥ 20%" },
+  { value: 25, label: "折扣 ≥ 25%" },
+  { value: 30, label: "折扣 ≥ 30%" },
+  { value: 40, label: "折扣 ≥ 40%" },
+  { value: 50, label: "折扣 ≥ 50%" },
+  { value: 60, label: "折扣 ≥ 60%" },
+  { value: 70, label: "折扣 ≥ 70%" },
+];
+
 const SEARCH_PAGE_SIZE_OPTIONS = [5, 10, 20] as const;
 type SearchPageSize = (typeof SEARCH_PAGE_SIZE_OPTIONS)[number];
 
 const HIDE_OOS_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_out_of_stock_v1";
 const SEARCH_PAGE_SIZE_STORAGE_KEY = "yvr_amazon_search_page_size_v1";
 const SEARCH_MIN_DISCOUNT_STORAGE_KEY = "yvr_amazon_search_min_discount_v1";
-const MIN_CREATORS_REQUEST_GAP_MS = 1100;
+const MIN_CREATORS_REQUEST_GAP_MS = 1150;
+
+// Shared across all queries so rapid filter/tab switches never exceed Amazon Creators API's 1 TPS cap
+let lastCreatorsNetworkRequestMs = 0;
 
 function readPersistedSearchHideOutOfStock(): boolean {
   try {
@@ -259,12 +275,6 @@ export function AmazonOfficialSearchPanel({
   const [minDiscount, setMinDiscount] = useState<number>(() =>
     readPersistedSearchMinDiscount(defaultMinDiscount)
   );
-  const [discountSliderValue, setDiscountSliderValue] = useState<number>(() =>
-    readPersistedSearchMinDiscount(defaultMinDiscount)
-  );
-  const [discountInput, setDiscountInput] = useState<string>(() =>
-    String(readPersistedSearchMinDiscount(defaultMinDiscount))
-  );
   const [sortBy, setSortBy] = useState<AmazonCreatorsSortBy>("Featured");
   const [pageSize, setPageSize] = useState<SearchPageSize>(() => readPersistedSearchPageSize());
   const [page, setPage] = useState(1);
@@ -294,19 +304,10 @@ export function AmazonOfficialSearchPanel({
   const hasMountedFetchRef = useRef(false);
   const prevDefaultCategoryRef = useRef(defaultCategory);
   const prevDefaultMinDiscountRef = useRef(defaultMinDiscount);
-  const discountSliderDebounceRef = useRef<number | null>(null);
   const browseSortRef = useRef<AmazonCreatorsSortBy>("Featured");
   const mobileTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const resultsListRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollPrevItemsRef = useRef<AmazonCreatorsItemSummary[] | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (discountSliderDebounceRef.current) {
-        window.clearTimeout(discountSliderDebounceRef.current);
-      }
-    };
-  }, []);
 
   // Persist hide-out-of-stock preference across sessions
   useEffect(() => {
@@ -358,82 +359,20 @@ export function AmazonOfficialSearchPanel({
         0,
         Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(defaultMinDiscount))
       );
-      setDiscountSliderValue(clamped);
-      setDiscountInput(String(clamped));
       setMinDiscount(clamped);
       setPage(1);
     }
   }, [defaultMinDiscount]);
 
-  function handleDiscountSliderChange(next: number) {
-    const clamped = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(next)));
-    setDiscountSliderValue(clamped);
-    setDiscountInput(String(clamped));
-    if (discountSliderDebounceRef.current) {
-      window.clearTimeout(discountSliderDebounceRef.current);
+  const discountSelectOptions = useMemo(() => {
+    if (DISCOUNT_OPTIONS.some((opt) => opt.value === minDiscount)) {
+      return DISCOUNT_OPTIONS;
     }
-    discountSliderDebounceRef.current = window.setTimeout(() => {
-      discountSliderDebounceRef.current = null;
-      setMinDiscount((prev) => {
-        if (prev !== clamped) setPage(1);
-        return clamped;
-      });
-    }, 350);
-  }
-
-  function commitDiscountSlider(next: number) {
-    if (discountSliderDebounceRef.current) {
-      window.clearTimeout(discountSliderDebounceRef.current);
-      discountSliderDebounceRef.current = null;
-    }
-    const clamped = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(next)));
-    setDiscountSliderValue(clamped);
-    setDiscountInput(String(clamped));
-    setMinDiscount((prev) => {
-      if (prev !== clamped) setPage(1);
-      return clamped;
-    });
-  }
-
-  function handleDiscountInputChange(rawValue: string) {
-    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 2);
-    setDiscountInput(cleaned);
-    if (discountSliderDebounceRef.current) {
-      window.clearTimeout(discountSliderDebounceRef.current);
-      discountSliderDebounceRef.current = null;
-    }
-    if (cleaned === "") return;
-    const parsed = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Number(cleaned)));
-    if (!Number.isFinite(parsed)) return;
-    setDiscountSliderValue(parsed);
-    discountSliderDebounceRef.current = window.setTimeout(() => {
-      discountSliderDebounceRef.current = null;
-      setMinDiscount((prev) => {
-        if (prev !== parsed) setPage(1);
-        return parsed;
-      });
-    }, 450);
-  }
-
-  function commitDiscountInput(rawValue: string) {
-    if (discountSliderDebounceRef.current) {
-      window.clearTimeout(discountSliderDebounceRef.current);
-      discountSliderDebounceRef.current = null;
-    }
-    const trimmed = rawValue.trim();
-    if (trimmed === "") {
-      setDiscountInput(String(minDiscount));
-      setDiscountSliderValue(minDiscount);
-      return;
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      setDiscountInput(String(minDiscount));
-      setDiscountSliderValue(minDiscount);
-      return;
-    }
-    commitDiscountSlider(parsed);
-  }
+    return [
+      ...DISCOUNT_OPTIONS,
+      { value: minDiscount, label: `折扣 ≥ ${minDiscount}%` },
+    ].sort((a, b) => a.value - b.value);
+  }, [minDiscount]);
 
   const activeCategoryLabel = useMemo(
     () =>
@@ -637,7 +576,6 @@ export function AmazonOfficialSearchPanel({
         const resolvedEntries: SearchCacheEntry[] = [];
         let fetchedAnyFromNetwork = false;
         let uncachedNetworkFetches = 0;
-        let lastNetworkStartMs = 0;
 
         for (let apiPage = startApiPage; apiPage <= maxApiPage; apiPage++) {
           if (seq !== fetchSeqRef.current) return;
@@ -658,18 +596,20 @@ export function AmazonOfficialSearchPanel({
             break;
           }
 
-          // Respect Amazon Creators API 1 TPS rate limit between uncached calls
-          if (lastNetworkStartMs > 0) {
-            const elapsed = Date.now() - lastNetworkStartMs;
-            if (elapsed < MIN_CREATORS_REQUEST_GAP_MS) {
-              await new Promise((resolve) =>
-                window.setTimeout(resolve, MIN_CREATORS_REQUEST_GAP_MS - elapsed)
-              );
-            }
+          // Respect Amazon Creators API 1 TPS rate limit across all queries & backfill pages
+          while (lastCreatorsNetworkRequestMs > 0) {
+            const elapsed = Date.now() - lastCreatorsNetworkRequestMs;
+            if (elapsed >= MIN_CREATORS_REQUEST_GAP_MS) break;
+            await new Promise((resolve) =>
+              window.setTimeout(resolve, MIN_CREATORS_REQUEST_GAP_MS - elapsed)
+            );
             if (seq !== fetchSeqRef.current) return;
           }
 
+          const prevRequestMs = lastCreatorsNetworkRequestMs;
           const requestStartMs = Date.now();
+          lastCreatorsNetworkRequestMs = requestStartMs;
+
           const res = await api.searchAmazonCreators({
             keywords: params.keywords.trim() || undefined,
             searchIndex: params.searchIndex,
@@ -679,12 +619,17 @@ export function AmazonOfficialSearchPanel({
             itemPage: apiPage,
             forceRefresh: Boolean(options?.forceRefresh),
           });
-          if (seq !== fetchSeqRef.current) return;
 
-          if (!res.cached) {
-            lastNetworkStartMs = requestStartMs;
+          if (res.cached) {
+            if (lastCreatorsNetworkRequestMs === requestStartMs) {
+              lastCreatorsNetworkRequestMs = prevRequestMs;
+            }
+          } else {
+            lastCreatorsNetworkRequestMs = Math.max(lastCreatorsNetworkRequestMs, Date.now());
             uncachedNetworkFetches++;
           }
+
+          if (seq !== fetchSeqRef.current) return;
 
           onStateChange(res.creatorsState);
           if (!res.ok) {
@@ -1040,40 +985,22 @@ export function AmazonOfficialSearchPanel({
               mobileFiltersOpen ? "flex" : "hidden"
             } lg:flex flex-wrap lg:flex-nowrap items-center gap-1.5 sm:gap-2 pt-2 lg:pt-0 border-t border-slate-100 lg:border-0`}
           >
-            <div className="flex w-full lg:w-auto items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700">
-              <span className="shrink-0 whitespace-nowrap font-medium text-slate-600">折扣 ≥</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                aria-label="最低折扣百分比數字輸入"
-                value={discountInput}
-                onChange={(e) => handleDiscountInputChange(e.target.value)}
-                onBlur={() => commitDiscountInput(discountInput)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitDiscountInput(discountInput);
-                  }
-                }}
-                placeholder="0"
-                className="w-10 shrink-0 rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
-              />
-              <span className="shrink-0 font-medium text-slate-500">%</span>
-              <input
-                type="range"
-                aria-label="最低折扣百分比滑桿"
-                min={0}
-                max={AMAZON_SEARCH_MIN_DISCOUNT_MAX}
-                step={1}
-                value={discountSliderValue}
-                onChange={(e) => handleDiscountSliderChange(Number(e.target.value))}
-                onMouseUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
-                onTouchEnd={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
-                onKeyUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
-                className="h-1.5 min-w-0 flex-1 lg:w-20 xl:w-24 lg:flex-none cursor-pointer accent-slate-900"
-              />
-            </div>
+            <select
+              aria-label="最低折扣百分比"
+              value={minDiscount}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setMinDiscount(Number.isFinite(next) ? next : 0);
+                setPage(1);
+              }}
+              className="flex-1 lg:flex-none rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            >
+              {discountSelectOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
 
             <select
               aria-label="排序方式"
