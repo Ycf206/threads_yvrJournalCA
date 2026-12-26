@@ -1107,10 +1107,10 @@ export const AmazonTab = memo(function AmazonTab({
       {/* Non-intrusive notice when CamelCamelCamel schedule is paused */}
       {viewMode === "deals" && !camelEnabled && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
-          <div className="flex items-start gap-2 min-w-0 flex-1">
-            <PauseCircle className="h-3.5 w-3.5 shrink-0 text-slate-500 mt-0.5" />
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <PauseCircle className="h-3.5 w-3.5 shrink-0 text-slate-500" />
             <p className="leading-relaxed">
-              <strong>CamelCamelCamel 排程已暫停</strong>（已停止每 10 分鐘自動抓取 RSS）。你可切換至「官方搜尋」或於「Amazon 分頁設定」隨時重新開啟。
+              <strong>CamelCamelCamel 排程已暫停</strong>
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1169,7 +1169,6 @@ export const AmazonTab = memo(function AmazonTab({
         <AmazonPublishHistoryPanel
           retentionDays={historyRetentionDays}
           refreshSignal={refreshSignal}
-          onOpenSettings={openStyleModal}
           notify={notify}
         />
       ) : (

@@ -4,6 +4,8 @@ import {
   Award,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   ExternalLink,
   LayoutGrid,
   Loader2,
@@ -45,7 +47,12 @@ const SORT_OPTIONS: ReadonlyArray<{ value: AmazonCreatorsSortBy; label: string }
   { value: "NewestArrivals", label: "最新上架" },
 ];
 
+const SEARCH_PAGE_SIZE_OPTIONS = [5, 10, 20] as const;
+type SearchPageSize = (typeof SEARCH_PAGE_SIZE_OPTIONS)[number];
+
 const HIDE_OOS_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_out_of_stock_v1";
+const SEARCH_PAGE_SIZE_STORAGE_KEY = "yvr_amazon_search_page_size_v1";
+const MIN_CREATORS_REQUEST_GAP_MS = 1100;
 
 function readPersistedSearchHideOutOfStock(): boolean {
   try {
@@ -53,6 +60,47 @@ function readPersistedSearchHideOutOfStock(): boolean {
   } catch {
     return false;
   }
+}
+
+function readPersistedSearchPageSize(): SearchPageSize {
+  try {
+    const val = Number(window.localStorage.getItem(SEARCH_PAGE_SIZE_STORAGE_KEY));
+    if (val === 5 || val === 10 || val === 20) return val;
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+  return 10;
+}
+
+function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
+  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages: Array<number | "..."> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("...");
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (end < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}
+
+function getRequiredApiPages(
+  uiPage: number,
+  pageSize: SearchPageSize
+): { apiPages: number[]; sliceStart: number; sliceCount: number } {
+  const startIdx = (uiPage - 1) * pageSize;
+  const endIdx = startIdx + pageSize;
+  const firstApiPage = Math.max(1, Math.min(10, Math.floor(startIdx / 10) + 1));
+  const lastApiPage = Math.max(firstApiPage, Math.min(10, Math.floor((endIdx - 1) / 10) + 1));
+  const apiPages: number[] = [];
+  for (let p = firstApiPage; p <= lastApiPage; p++) {
+    apiPages.push(p);
+  }
+  return {
+    apiPages,
+    sliceStart: startIdx - (firstApiPage - 1) * 10,
+    sliceCount: pageSize,
+  };
 }
 
 interface SearchCacheEntry {
@@ -63,7 +111,8 @@ interface SearchCacheEntry {
   fetchedAt: number;
 }
 
-// Frontend session cache (10 min TTL) so switching back and forth between category tabs is instant
+// Frontend session cache (10 min TTL, keyed per 10-item Amazon Creators API page)
+// so switching categories or changing pageSize (5 / 10 / 20) reuses cached pages
 // and avoids tripping Amazon Creators API 1 TPS rate limits.
 const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
 const searchResultCache = new Map<string, SearchCacheEntry>();
@@ -73,14 +122,14 @@ function buildCacheKey(params: {
   keywords: string;
   minDiscount: number;
   sortBy: AmazonCreatorsSortBy;
-  page: number;
+  apiPage: number;
 }): string {
   return [
     params.searchIndex,
     params.keywords.trim().toLowerCase(),
     String(params.minDiscount),
     params.sortBy,
-    String(params.page),
+    String(params.apiPage),
   ].join("::");
 }
 
@@ -163,7 +212,9 @@ export function AmazonOfficialSearchPanel({
   const [searchIndex, setSearchIndex] = useState<string>(defaultCategory);
   const [minDiscount, setMinDiscount] = useState<number>(defaultMinDiscount);
   const [sortBy, setSortBy] = useState<AmazonCreatorsSortBy>("Featured");
+  const [pageSize, setPageSize] = useState<SearchPageSize>(() => readPersistedSearchPageSize());
   const [page, setPage] = useState(1);
+  const [reachedEnd, setReachedEnd] = useState(false);
   const [hideOutOfStock, setHideOutOfStock] = useState<boolean>(() =>
     readPersistedSearchHideOutOfStock()
   );
@@ -192,6 +243,15 @@ export function AmazonOfficialSearchPanel({
       // Ignore storage quota / private-mode errors
     }
   }, [hideOutOfStock]);
+
+  // Persist page size preference across sessions
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SEARCH_PAGE_SIZE_STORAGE_KEY, String(pageSize));
+    } catch {
+      // Ignore storage quota / private-mode errors
+    }
+  }, [pageSize]);
 
   // Keep relative cache age label fresh every minute
   useEffect(() => {
@@ -241,59 +301,154 @@ export function AmazonOfficialSearchPanel({
         minDiscount: number;
         sortBy: AmazonCreatorsSortBy;
         page: number;
+        pageSize: SearchPageSize;
       },
       options?: { forceRefresh?: boolean }
     ) => {
-      const cacheKey = buildCacheKey(params);
+      const { apiPages, sliceStart, sliceCount } = getRequiredApiPages(
+        params.page,
+        params.pageSize
+      );
       const nowMs = Date.now();
-      const cached = searchResultCache.get(cacheKey);
-      if (!options?.forceRefresh && cached && nowMs - cached.fetchedAt < SEARCH_CACHE_TTL_MS) {
-        fetchSeqRef.current++;
-        setSearching(false);
-        setErrorMsg(null);
-        setItems(cached.items);
-        setTotalResultCount(cached.totalResultCount);
-        setFetchedAt(cached.fetchedAt);
-        setFromCache(true);
-        setNowTick(nowMs);
-        return;
+
+      const applyResolvedEntries = (
+        entries: SearchCacheEntry[],
+        allFromCache: boolean,
+        resolvedNowMs: number
+      ) => {
+        const combined: AmazonCreatorsItemSummary[] = [];
+        const seenAsins = new Set<string>();
+        let latestTotal: number | null = null;
+        let oldestFetchedAt = Number.POSITIVE_INFINITY;
+
+        for (const entry of entries) {
+          if (typeof entry.totalResultCount === "number") {
+            latestTotal = entry.totalResultCount;
+          }
+          if (entry.fetchedAt < oldestFetchedAt) {
+            oldestFetchedAt = entry.fetchedAt;
+          }
+          for (const item of entry.items) {
+            if (seenAsins.has(item.asin)) continue;
+            seenAsins.add(item.asin);
+            combined.push(item);
+          }
+        }
+
+        const sliced = combined.slice(sliceStart, sliceStart + sliceCount);
+        const lastEntry = entries[entries.length - 1];
+        const endedAtLastApiPage = Boolean(
+          lastEntry &&
+            (lastEntry.items.length < 10 || lastEntry.itemPage >= 10) &&
+            sliceStart + sliceCount >= combined.length
+        );
+
+        setItems(sliced);
+        setTotalResultCount(latestTotal);
+        setReachedEnd(endedAtLastApiPage);
+        setFetchedAt(Number.isFinite(oldestFetchedAt) ? oldestFetchedAt : resolvedNowMs);
+        setFromCache(allFromCache);
+        setNowTick(resolvedNowMs);
+      };
+
+      // Fast path: all required 10-item API pages are fresh in cache
+      if (!options?.forceRefresh) {
+        const cachedEntries: SearchCacheEntry[] = [];
+        let allCached = true;
+        for (const apiPage of apiPages) {
+          const entry = searchResultCache.get(buildCacheKey({ ...params, apiPage }));
+          if (entry && nowMs - entry.fetchedAt < SEARCH_CACHE_TTL_MS) {
+            cachedEntries.push(entry);
+            if (entry.items.length < 10) break;
+          } else {
+            allCached = false;
+            break;
+          }
+        }
+        if (allCached && cachedEntries.length > 0) {
+          fetchSeqRef.current++;
+          setSearching(false);
+          setErrorMsg(null);
+          applyResolvedEntries(cachedEntries, true, nowMs);
+          return;
+        }
       }
 
       const seq = ++fetchSeqRef.current;
       setSearching(true);
       setErrorMsg(null);
+
       try {
-        const res = await api.searchAmazonCreators({
-          keywords: params.keywords.trim() || undefined,
-          searchIndex: params.searchIndex,
-          minSavingPercent: params.minDiscount > 0 ? params.minDiscount : undefined,
-          sortBy: params.sortBy,
-          itemCount: 10,
-          itemPage: params.page,
-        });
-        if (seq !== fetchSeqRef.current) return;
-        onStateChange(res.creatorsState);
-        if (!res.ok) {
-          setItems([]);
-          setTotalResultCount(null);
-          setFetchedAt(null);
-          setFromCache(false);
-          setErrorMsg(res.fallbackReason || res.error || "搜尋失敗");
-          return;
+        const resolvedEntries: SearchCacheEntry[] = [];
+        let fetchedAnyFromNetwork = false;
+        let lastNetworkStartMs = 0;
+
+        for (const apiPage of apiPages) {
+          if (seq !== fetchSeqRef.current) return;
+          const cacheKey = buildCacheKey({ ...params, apiPage });
+          const cached = !options?.forceRefresh ? searchResultCache.get(cacheKey) : undefined;
+
+          if (cached && Date.now() - cached.fetchedAt < SEARCH_CACHE_TTL_MS) {
+            resolvedEntries.push(cached);
+            if (cached.items.length < 10) break;
+            continue;
+          }
+
+          // Respect Amazon Creators API 1 TPS rate limit when fetching 2 pages for 20 items/page
+          if (lastNetworkStartMs > 0) {
+            const elapsed = Date.now() - lastNetworkStartMs;
+            if (elapsed < MIN_CREATORS_REQUEST_GAP_MS) {
+              await new Promise((resolve) =>
+                window.setTimeout(resolve, MIN_CREATORS_REQUEST_GAP_MS - elapsed)
+              );
+            }
+            if (seq !== fetchSeqRef.current) return;
+          }
+
+          lastNetworkStartMs = Date.now();
+          const res = await api.searchAmazonCreators({
+            keywords: params.keywords.trim() || undefined,
+            searchIndex: params.searchIndex,
+            minSavingPercent: params.minDiscount > 0 ? params.minDiscount : undefined,
+            sortBy: params.sortBy,
+            itemCount: 10,
+            itemPage: apiPage,
+          });
+          if (seq !== fetchSeqRef.current) return;
+
+          onStateChange(res.creatorsState);
+          if (!res.ok) {
+            // If page 1 already succeeded and page 2 failed cleanly, still display page 1 items
+            if (resolvedEntries.length > 0) {
+              notify("info", res.fallbackReason || res.error || "部分頁次載入失敗，已顯示已取得商品");
+              break;
+            }
+            setItems([]);
+            setTotalResultCount(null);
+            setReachedEnd(true);
+            setFetchedAt(null);
+            setFromCache(false);
+            setErrorMsg(res.fallbackReason || res.error || "搜尋失敗");
+            return;
+          }
+
+          fetchedAnyFromNetwork = true;
+          const entry: SearchCacheEntry = {
+            items: res.items,
+            totalResultCount: res.totalResultCount,
+            itemPage: res.itemPage,
+            usedFallbackKeyword: res.usedFallbackKeyword ?? null,
+            fetchedAt: Date.now(),
+          };
+          searchResultCache.set(cacheKey, entry);
+          resolvedEntries.push(entry);
+
+          // Stop fetching next API page if Amazon already ran out of items
+          if (entry.items.length < 10) break;
         }
-        const entry: SearchCacheEntry = {
-          items: res.items,
-          totalResultCount: res.totalResultCount,
-          itemPage: res.itemPage,
-          usedFallbackKeyword: res.usedFallbackKeyword ?? null,
-          fetchedAt: Date.now(),
-        };
-        searchResultCache.set(cacheKey, entry);
-        setItems(entry.items);
-        setTotalResultCount(entry.totalResultCount);
-        setFetchedAt(entry.fetchedAt);
-        setFromCache(false);
-        setNowTick(entry.fetchedAt);
+
+        if (seq !== fetchSeqRef.current) return;
+        applyResolvedEntries(resolvedEntries, !fetchedAnyFromNetwork, Date.now());
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
         const msg = err instanceof Error ? err.message : "官方搜尋失敗";
@@ -308,7 +463,7 @@ export function AmazonOfficialSearchPanel({
     [notify, onStateChange]
   );
 
-  // Auto-load current category tab (and re-query on tab / filter / keyword / page change).
+  // Auto-load current category tab (and re-query on tab / filter / keyword / page / pageSize change).
   // Cached entries resolve immediately (0 ms); uncached tab switches use a light 220 ms debounce
   // to avoid hammering Amazon's 1 TPS rate limit during rapid clicks.
   useEffect(() => {
@@ -320,10 +475,14 @@ export function AmazonOfficialSearchPanel({
       minDiscount,
       sortBy,
       page,
+      pageSize,
     };
-    const cacheKey = buildCacheKey(queryParams);
-    const cached = searchResultCache.get(cacheKey);
-    const isFreshCache = Boolean(cached && Date.now() - cached.fetchedAt < SEARCH_CACHE_TTL_MS);
+    const { apiPages } = getRequiredApiPages(page, pageSize);
+    const nowMs = Date.now();
+    const isFreshCache = apiPages.every((apiPage) => {
+      const cached = searchResultCache.get(buildCacheKey({ ...queryParams, apiPage }));
+      return Boolean(cached && nowMs - cached.fetchedAt < SEARCH_CACHE_TTL_MS);
+    });
 
     if (!hasMountedFetchRef.current || isFreshCache) {
       hasMountedFetchRef.current = true;
@@ -335,7 +494,16 @@ export function AmazonOfficialSearchPanel({
       void executeQuery(queryParams);
     }, 220);
     return () => window.clearTimeout(timer);
-  }, [creatorsState.status, searchIndex, appliedKeywords, minDiscount, sortBy, page, executeQuery]);
+  }, [
+    creatorsState.status,
+    searchIndex,
+    appliedKeywords,
+    minDiscount,
+    sortBy,
+    page,
+    pageSize,
+    executeQuery,
+  ]);
 
   // Keep active mobile category pill centered smoothly when changed
   useEffect(() => {
@@ -357,7 +525,7 @@ export function AmazonOfficialSearchPanel({
     const trimmed = searchInput.trim();
     if (trimmed === appliedKeywords) {
       void executeQuery(
-        { searchIndex, keywords: trimmed, minDiscount, sortBy, page: 1 },
+        { searchIndex, keywords: trimmed, minDiscount, sortBy, page: 1, pageSize },
         { forceRefresh: true }
       );
       setPage(1);
@@ -375,7 +543,7 @@ export function AmazonOfficialSearchPanel({
 
   function handleForceRefresh() {
     void executeQuery(
-      { searchIndex, keywords: appliedKeywords, minDiscount, sortBy, page },
+      { searchIndex, keywords: appliedKeywords, minDiscount, sortBy, page, pageSize },
       { forceRefresh: true }
     );
   }
@@ -430,7 +598,10 @@ export function AmazonOfficialSearchPanel({
     );
   }
 
-  const maxPages = totalResultCount ? Math.min(10, Math.max(1, Math.ceil(totalResultCount / 10))) : 10;
+  const maxAccessibleItems =
+    typeof totalResultCount === "number" ? Math.min(100, Math.max(0, totalResultCount)) : 100;
+  const maxPages = Math.max(1, Math.ceil(maxAccessibleItems / pageSize));
+  const pageNumbers = getVisiblePageNumbers(page, maxPages);
   const cacheAgeLabel = formatCacheAge(fetchedAt, nowTick);
 
   return (
@@ -629,6 +800,23 @@ export function AmazonOfficialSearchPanel({
               ))}
             </select>
 
+            <select
+              aria-label="每頁顯示數量"
+              value={pageSize}
+              onChange={(e) => {
+                const next = Number(e.target.value) as SearchPageSize;
+                setPageSize(next);
+                setPage(1);
+              }}
+              className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            >
+              {SEARCH_PAGE_SIZE_OPTIONS.map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz} 項 / 頁
+                </option>
+              ))}
+            </select>
+
             <button
               type="button"
               onClick={() => setHideOutOfStock((prev) => !prev)}
@@ -699,8 +887,7 @@ export function AmazonOfficialSearchPanel({
                 : "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"}
           </div>
         ) : (
-          <>
-            <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-slate-100">
               {visibleItems.map((item) => {
                 const outOfStock = isOutOfStockSummary(item);
                 const showImg = Boolean(item.imageUrl) && !brokenImages[item.asin];
@@ -830,36 +1017,85 @@ export function AmazonOfficialSearchPanel({
                   </article>
                 );
               })}
-            </div>
+          </div>
+        )}
 
-            {/* Pagination footer */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
-              <span>
-                第 {page} 頁
-                {typeof totalResultCount === "number"
-                  ? ` · 約 ${totalResultCount.toLocaleString()} 項結果`
-                  : ""}
-              </span>
-              <div className="flex items-center gap-1.5">
+        {/* Pagination footer */}
+        {!searching && (items.length > 0 || page > 1) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
+            <span>
+              第 {page}/{maxPages} 頁
+              {typeof totalResultCount === "number"
+                ? ` · 約 ${totalResultCount.toLocaleString()} 項結果`
+                : ""}
+            </span>
+
+            {maxPages > 1 && (
+              <div className="flex max-w-full items-center gap-1 overflow-x-auto">
+                <button
+                  type="button"
+                  disabled={searching || page <= 1}
+                  onClick={() => setPage(1)}
+                  title="回首頁"
+                  aria-label="回首頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronsLeft className="h-4 w-4" />
+                </button>
                 <button
                   type="button"
                   disabled={searching || page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  title="上一頁"
+                  aria-label="上一頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
                 >
-                  <ChevronLeft className="h-3.5 w-3.5" /> 上一頁
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                {pageNumbers.map((num, idx) =>
+                  num === "..." ? (
+                    <span key={`e-${idx}`} className="px-1 text-slate-400">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={num}
+                      type="button"
+                      disabled={searching}
+                      onClick={() => setPage(num)}
+                      className={`h-7 min-w-7 shrink-0 rounded-lg px-2 text-xs font-medium ${
+                        num === page
+                          ? "bg-slate-900 text-white"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {num}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  disabled={searching || page >= maxPages || reachedEnd}
+                  onClick={() => setPage((p) => Math.min(maxPages, p + 1))}
+                  title="下一頁"
+                  aria-label="下一頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronRight className="h-4 w-4" />
                 </button>
                 <button
                   type="button"
-                  disabled={searching || page >= maxPages || items.length < 10}
-                  onClick={() => setPage((p) => Math.min(maxPages, p + 1))}
-                  className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                  disabled={searching || page >= maxPages || reachedEnd}
+                  onClick={() => setPage(maxPages)}
+                  title="到尾頁"
+                  aria-label="到尾頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
                 >
-                  下一頁 <ChevronRight className="h-3.5 w-3.5" />
+                  <ChevronsRight className="h-4 w-4" />
                 </button>
               </div>
-            </div>
-          </>
+            )}
+          </div>
         )}
       </div>
     </section>

@@ -50,14 +50,12 @@ const SOURCE_FILTER_OPTIONS: ReadonlyArray<{
 interface AmazonPublishHistoryPanelProps {
   retentionDays: number;
   refreshSignal: number;
-  onOpenSettings?: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
 export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel({
   retentionDays,
   refreshSignal,
-  onOpenSettings,
   notify,
 }: AmazonPublishHistoryPanelProps) {
   const [items, setItems] = useState<AmazonPublishHistoryItem[]>([]);
@@ -137,7 +135,6 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
   }
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const retentionLabel = retentionDays === 0 ? "永久保留" : `${retentionDays} 天`;
 
   return (
     <section className="space-y-3">
@@ -186,33 +183,16 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
             })}
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {onOpenSettings ? (
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                title="於 Amazon 設定修改記錄保存期限"
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-              >
-                保存：{retentionLabel}
-              </button>
-            ) : (
-              <span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-600">
-                保存：{retentionLabel}
-              </span>
-            )}
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void loadHistory()}
-              title="重新整理發佈記錄"
-              aria-label="重新整理發佈記錄"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void loadHistory()}
+            title="重新整理發佈記錄"
+            aria-label="重新整理發佈記錄"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+          </button>
         </div>
       </div>
 
