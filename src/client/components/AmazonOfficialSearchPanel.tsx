@@ -6,6 +6,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  Filter,
   LayoutGrid,
   Loader2,
   RefreshCw,
@@ -39,7 +40,7 @@ interface AmazonOfficialSearchPanelProps {
 
 const SORT_OPTIONS: ReadonlyArray<{ value: AmazonCreatorsSortBy; label: string }> = [
   { value: "Featured", label: "官方精選" },
-  { value: "", label: "相關度" },
+  { value: "Relevance", label: "相關度" },
   { value: "Price:LowToHigh", label: "價格：低至高" },
   { value: "Price:HighToLow", label: "價格：高至低" },
   { value: "AvgCustomerReviews", label: "評分優先" },
@@ -51,6 +52,7 @@ type SearchPageSize = (typeof SEARCH_PAGE_SIZE_OPTIONS)[number];
 
 const HIDE_OOS_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_out_of_stock_v1";
 const SEARCH_PAGE_SIZE_STORAGE_KEY = "yvr_amazon_search_page_size_v1";
+const SEARCH_MIN_DISCOUNT_STORAGE_KEY = "yvr_amazon_search_min_discount_v1";
 const MIN_CREATORS_REQUEST_GAP_MS = 1100;
 
 function readPersistedSearchHideOutOfStock(): boolean {
@@ -69,6 +71,21 @@ function readPersistedSearchPageSize(): SearchPageSize {
     // Ignore storage quota / private-mode errors
   }
   return 10;
+}
+
+function readPersistedSearchMinDiscount(fallback: number): number {
+  try {
+    const raw = window.localStorage.getItem(SEARCH_MIN_DISCOUNT_STORAGE_KEY);
+    if (raw !== null && raw.trim() !== "") {
+      const val = Math.round(Number(raw));
+      if (Number.isFinite(val)) {
+        return Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, val));
+      }
+    }
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
+  return Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(fallback)));
 }
 
 function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
@@ -159,6 +176,35 @@ function isOutOfStockSummary(item: AmazonCreatorsItemSummary): boolean {
   return false;
 }
 
+function parseDisplayPrice(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  if (!cleaned) return null;
+  const val = Number.parseFloat(cleaned);
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+function getEffectiveDiscountPercent(item: AmazonCreatorsItemSummary): number {
+  if (typeof item.savingsPercent === "number" && Number.isFinite(item.savingsPercent)) {
+    return Math.round(item.savingsPercent);
+  }
+  const current = item.priceAmount ?? parseDisplayPrice(item.priceDisplay);
+  const basis = parseDisplayPrice(item.savingBasisDisplay);
+  if (current !== null && basis !== null && basis > current) {
+    return Math.round(((basis - current) / basis) * 100);
+  }
+  return 0;
+}
+
+function isDirectAsinOrUrlQuery(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (/^[A-Za-z0-9]{10}$/.test(trimmed) && /\d/.test(trimmed)) return true;
+  return /(?:\/(?:dp|gp\/product|gp\/aw\/d|exec\/obidos\/ASIN|product)\/|asin=)[A-Za-z0-9]{10}/i.test(
+    trimmed
+  );
+}
+
 function toSyntheticDeal(item: AmazonCreatorsItemSummary): AmazonDeal {
   const nowIso = new Date().toISOString();
   const todayStr = nowIso.slice(0, 10);
@@ -209,8 +255,15 @@ export function AmazonOfficialSearchPanel({
   const [searchInput, setSearchInput] = useState("");
   const [appliedKeywords, setAppliedKeywords] = useState("");
   const [searchIndex, setSearchIndex] = useState<string>(defaultCategory);
-  const [minDiscount, setMinDiscount] = useState<number>(defaultMinDiscount);
-  const [discountSliderValue, setDiscountSliderValue] = useState<number>(defaultMinDiscount);
+  const [minDiscount, setMinDiscount] = useState<number>(() =>
+    readPersistedSearchMinDiscount(defaultMinDiscount)
+  );
+  const [discountSliderValue, setDiscountSliderValue] = useState<number>(() =>
+    readPersistedSearchMinDiscount(defaultMinDiscount)
+  );
+  const [discountInput, setDiscountInput] = useState<string>(() =>
+    String(readPersistedSearchMinDiscount(defaultMinDiscount))
+  );
   const [sortBy, setSortBy] = useState<AmazonCreatorsSortBy>("Featured");
   const [pageSize, setPageSize] = useState<SearchPageSize>(() => readPersistedSearchPageSize());
   const [page, setPage] = useState(1);
@@ -219,6 +272,7 @@ export function AmazonOfficialSearchPanel({
     readPersistedSearchHideOutOfStock()
   );
 
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [mobileCatDrawerOpen, setMobileCatDrawerOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [items, setItems] = useState<AmazonCreatorsItemSummary[]>([]);
@@ -234,6 +288,7 @@ export function AmazonOfficialSearchPanel({
   const prevDefaultCategoryRef = useRef(defaultCategory);
   const prevDefaultMinDiscountRef = useRef(defaultMinDiscount);
   const discountSliderDebounceRef = useRef<number | null>(null);
+  const browseSortRef = useRef<AmazonCreatorsSortBy>("Featured");
   const mobileTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   useEffect(() => {
@@ -262,6 +317,15 @@ export function AmazonOfficialSearchPanel({
     }
   }, [pageSize]);
 
+  // Persist active minimum discount across tab switches and page reloads
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SEARCH_MIN_DISCOUNT_STORAGE_KEY, String(minDiscount));
+    } catch {
+      // Ignore storage quota / private-mode errors
+    }
+  }, [minDiscount]);
+
   // Keep relative cache age label fresh every minute
   useEffect(() => {
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
@@ -277,12 +341,17 @@ export function AmazonOfficialSearchPanel({
     }
   }, [defaultCategory]);
 
-  // Sync minDiscount whenever user updates the default discount inside Amazon Settings
+  // Sync minDiscount whenever user explicitly updates the default discount inside Amazon Settings
   useEffect(() => {
     if (prevDefaultMinDiscountRef.current !== defaultMinDiscount) {
       prevDefaultMinDiscountRef.current = defaultMinDiscount;
-      setDiscountSliderValue(defaultMinDiscount);
-      setMinDiscount(defaultMinDiscount);
+      const clamped = Math.max(
+        0,
+        Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(defaultMinDiscount))
+      );
+      setDiscountSliderValue(clamped);
+      setDiscountInput(String(clamped));
+      setMinDiscount(clamped);
       setPage(1);
     }
   }, [defaultMinDiscount]);
@@ -290,6 +359,7 @@ export function AmazonOfficialSearchPanel({
   function handleDiscountSliderChange(next: number) {
     const clamped = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(next)));
     setDiscountSliderValue(clamped);
+    setDiscountInput(String(clamped));
     if (discountSliderDebounceRef.current) {
       window.clearTimeout(discountSliderDebounceRef.current);
     }
@@ -308,10 +378,52 @@ export function AmazonOfficialSearchPanel({
       discountSliderDebounceRef.current = null;
     }
     const clamped = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(next)));
+    setDiscountSliderValue(clamped);
+    setDiscountInput(String(clamped));
     setMinDiscount((prev) => {
       if (prev !== clamped) setPage(1);
       return clamped;
     });
+  }
+
+  function handleDiscountInputChange(rawValue: string) {
+    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 2);
+    setDiscountInput(cleaned);
+    if (discountSliderDebounceRef.current) {
+      window.clearTimeout(discountSliderDebounceRef.current);
+      discountSliderDebounceRef.current = null;
+    }
+    if (cleaned === "") return;
+    const parsed = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Number(cleaned)));
+    if (!Number.isFinite(parsed)) return;
+    setDiscountSliderValue(parsed);
+    discountSliderDebounceRef.current = window.setTimeout(() => {
+      discountSliderDebounceRef.current = null;
+      setMinDiscount((prev) => {
+        if (prev !== parsed) setPage(1);
+        return parsed;
+      });
+    }, 450);
+  }
+
+  function commitDiscountInput(rawValue: string) {
+    if (discountSliderDebounceRef.current) {
+      window.clearTimeout(discountSliderDebounceRef.current);
+      discountSliderDebounceRef.current = null;
+    }
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      setDiscountInput(String(minDiscount));
+      setDiscountSliderValue(minDiscount);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setDiscountInput(String(minDiscount));
+      setDiscountSliderValue(minDiscount);
+      return;
+    }
+    commitDiscountSlider(parsed);
   }
 
   const activeCategoryLabel = useMemo(
@@ -320,15 +432,31 @@ export function AmazonOfficialSearchPanel({
     [searchIndex]
   );
 
+  const isDirectAsinSearch = useMemo(
+    () => isDirectAsinOrUrlQuery(appliedKeywords),
+    [appliedKeywords]
+  );
+
   const outOfStockCount = useMemo(
     () => items.filter((item) => isOutOfStockSummary(item)).length,
     [items]
   );
 
-  const visibleItems = useMemo(
-    () => (hideOutOfStock ? items.filter((item) => !isOutOfStockSummary(item)) : items),
-    [items, hideOutOfStock]
-  );
+  const belowDiscountCount = useMemo(() => {
+    if (minDiscount <= 0 || isDirectAsinSearch) return 0;
+    return items.filter((item) => getEffectiveDiscountPercent(item) < minDiscount).length;
+  }, [items, minDiscount, isDirectAsinSearch]);
+
+  const visibleItems = useMemo(() => {
+    let list = items;
+    if (minDiscount > 0 && !isDirectAsinSearch) {
+      list = list.filter((item) => getEffectiveDiscountPercent(item) >= minDiscount);
+    }
+    if (hideOutOfStock) {
+      list = list.filter((item) => !isOutOfStockSummary(item));
+    }
+    return list;
+  }, [items, minDiscount, isDirectAsinSearch, hideOutOfStock]);
 
   const executeQuery = useCallback(
     async (
@@ -450,6 +578,7 @@ export function AmazonOfficialSearchPanel({
             sortBy: params.sortBy,
             itemCount: 10,
             itemPage: apiPage,
+            forceRefresh: Boolean(options?.forceRefresh),
           });
           if (seq !== fetchSeqRef.current) return;
 
@@ -560,9 +689,21 @@ export function AmazonOfficialSearchPanel({
   function handleSearchSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = searchInput.trim();
-    if (trimmed === appliedKeywords) {
+    if (!trimmed) {
+      handleClearKeywords();
+      return;
+    }
+    // Entering keyword search from category browse ("Featured") automatically switches to "Relevance"
+    // so Amazon ranks actual matching products instead of unrelated category bestsellers.
+    let nextSort = sortBy;
+    if (!appliedKeywords && sortBy === "Featured") {
+      browseSortRef.current = sortBy;
+      nextSort = "Relevance";
+      setSortBy("Relevance");
+    }
+    if (trimmed === appliedKeywords && nextSort === sortBy) {
       void executeQuery(
-        { searchIndex, keywords: trimmed, minDiscount, sortBy, page: 1, pageSize },
+        { searchIndex, keywords: trimmed, minDiscount, sortBy: nextSort, page: 1, pageSize },
         { forceRefresh: true }
       );
       setPage(1);
@@ -575,6 +716,9 @@ export function AmazonOfficialSearchPanel({
   function handleClearKeywords() {
     setSearchInput("");
     setAppliedKeywords("");
+    if (sortBy === "Relevance" && browseSortRef.current !== "Relevance") {
+      setSortBy(browseSortRef.current);
+    }
     setPage(1);
   }
 
@@ -640,52 +784,195 @@ export function AmazonOfficialSearchPanel({
   const maxPages = Math.max(1, Math.ceil(maxAccessibleItems / pageSize));
   const pageNumbers = getVisiblePageNumbers(page, maxPages);
   const cacheAgeLabel = formatCacheAge(fetchedAt, nowTick);
+  const hasActiveMobileFilters = minDiscount > 0 || sortBy !== "Featured" || hideOutOfStock;
+  const refreshTooltip = cacheAgeLabel
+    ? `手動更新（${cacheAgeLabel}${fromCache ? " · 快取" : ""}）`
+    : "手動更新此分類商品";
 
   return (
     <section className="space-y-3">
-      {/* Unified Search + Category Tabs + Filter Card */}
+      {/* Unified Search + Inline Desktop / Collapsible Mobile Filters + Category Tabs Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2.5">
-        {/* Row 1: Preserved Amazon Keyword Search Bar */}
-        <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder={
-                searchIndex === "All"
-                  ? "搜尋全部 Amazon.ca 商品關鍵字（留空瀏覽下方分類清單）..."
-                  : `在「${activeCategoryLabel}」搜尋關鍵字（留空瀏覽該分類清單）...`
-              }
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
-            />
-            {(searchInput || appliedKeywords) && (
+        {/* Row 1: Search Bar + Desktop Inline Filters (right of Search btn) / Mobile Collapsible Filter Toggle */}
+        <div className="space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 lg:min-w-0 lg:flex-1">
+            <form
+              onSubmit={handleSearchSubmit}
+              className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2"
+            >
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder={
+                    searchIndex === "All"
+                      ? "搜尋全部 Amazon.ca 商品關鍵字（留空瀏覽分類）..."
+                      : `在「${activeCategoryLabel}」搜尋關鍵字（留空瀏覽分類）...`
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+                />
+                {(searchInput || appliedKeywords) && (
+                  <button
+                    type="button"
+                    onClick={handleClearKeywords}
+                    title="清除關鍵字並返回分類清單"
+                    aria-label="清除關鍵字並返回分類清單"
+                    className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200/80 hover:text-slate-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
               <button
-                type="button"
-                onClick={handleClearKeywords}
-                title="清除關鍵字並返回分類清單"
-                aria-label="清除關鍵字並返回分類清單"
-                className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200/80 hover:text-slate-700"
+                type="submit"
+                disabled={searching}
+                title="搜尋 Amazon.ca 商品"
+                aria-label="搜尋 Amazon.ca 商品"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                <X className="h-3.5 w-3.5" />
+                {searching ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Search className="h-4 w-4" />
+                )}
               </button>
-            )}
+            </form>
+
+            {/* Mobile-only collapsible filter toggle (same pattern as FeedTab) */}
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              title="篩選折扣、排序、每頁數量與缺貨設定"
+              aria-label="篩選折扣、排序、每頁數量與缺貨設定"
+              aria-expanded={mobileFiltersOpen}
+              className={`relative inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition ${
+                mobileFiltersOpen || hasActiveMobileFilters
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Filter className="h-4 w-4" />
+              {hasActiveMobileFilters && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-indigo-600 ring-2 ring-white" />
+              )}
+            </button>
+
+            {/* Mobile-only manual refresh button */}
+            <button
+              type="button"
+              disabled={searching}
+              onClick={handleForceRefresh}
+              title={refreshTooltip}
+              aria-label={refreshTooltip}
+              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${searching ? "animate-spin" : ""}`} />
+            </button>
           </div>
-          <button
-            type="submit"
-            disabled={searching}
-            title="搜尋 Amazon.ca 商品"
-            aria-label="搜尋 Amazon.ca 商品"
-            className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+
+          {/* Filter controls: collapsible on mobile (< lg), inline right of Search button on desktop (lg+) */}
+          <div
+            className={`${
+              mobileFiltersOpen ? "flex" : "hidden"
+            } lg:flex flex-wrap lg:flex-nowrap items-center gap-1.5 sm:gap-2 pt-2 lg:pt-0 border-t border-slate-100 lg:border-0`}
           >
-            {searching ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Search className="h-4 w-4" />
-            )}
-          </button>
-        </form>
+            <div className="flex w-full lg:w-auto items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700">
+              <span className="shrink-0 whitespace-nowrap font-medium text-slate-600">折扣 ≥</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                aria-label="最低折扣百分比數字輸入"
+                value={discountInput}
+                onChange={(e) => handleDiscountInputChange(e.target.value)}
+                onBlur={() => commitDiscountInput(discountInput)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitDiscountInput(discountInput);
+                  }
+                }}
+                placeholder="0"
+                className="w-10 shrink-0 rounded-lg border border-slate-200 bg-white px-1.5 py-0.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
+              />
+              <span className="shrink-0 font-medium text-slate-500">%</span>
+              <input
+                type="range"
+                aria-label="最低折扣百分比滑桿"
+                min={0}
+                max={AMAZON_SEARCH_MIN_DISCOUNT_MAX}
+                step={1}
+                value={discountSliderValue}
+                onChange={(e) => handleDiscountSliderChange(Number(e.target.value))}
+                onMouseUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
+                onTouchEnd={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
+                onKeyUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
+                className="h-1.5 min-w-0 flex-1 lg:w-20 xl:w-24 lg:flex-none cursor-pointer accent-slate-900"
+              />
+            </div>
+
+            <select
+              aria-label="排序方式"
+              value={sortBy}
+              onChange={(e) => {
+                setSortBy(e.target.value as AmazonCreatorsSortBy);
+                setPage(1);
+              }}
+              className="flex-1 lg:flex-none rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            >
+              {SORT_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="每頁顯示數量"
+              value={pageSize}
+              onChange={(e) => {
+                const next = Number(e.target.value) as SearchPageSize;
+                setPageSize(next);
+                setPage(1);
+              }}
+              className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+            >
+              {SEARCH_PAGE_SIZE_OPTIONS.map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz} 項 / 頁
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setHideOutOfStock((prev) => !prev)}
+              aria-pressed={hideOutOfStock}
+              className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                hideOutOfStock
+                  ? "border-rose-300 bg-rose-50 text-rose-700"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {hideOutOfStock ? "已隱藏缺貨" : "隱藏缺貨"}
+              {outOfStockCount > 0 ? ` (${outOfStockCount})` : ""}
+            </button>
+
+            {/* Desktop-only manual refresh button */}
+            <button
+              type="button"
+              disabled={searching}
+              onClick={handleForceRefresh}
+              title={refreshTooltip}
+              aria-label={refreshTooltip}
+              className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${searching ? "animate-spin" : ""}`} />
+            </button>
+          </div>
+        </div>
 
         {/* Active Keyword Search Context Pill */}
         {appliedKeywords && (
@@ -705,7 +992,7 @@ export function AmazonOfficialSearchPanel({
         )}
 
         {/* Row 2A: Mobile Horizontal Scrollable Category Pill Bar + Quick Picker Toggle */}
-        <div className="sm:hidden space-y-2">
+        <div className="sm:hidden space-y-2 border-t border-slate-100 pt-2">
           <div className="flex items-center gap-1.5">
             <div
               role="tablist"
@@ -779,7 +1066,7 @@ export function AmazonOfficialSearchPanel({
         <div
           role="tablist"
           aria-label="Amazon 商品分類分頁"
-          className="hidden sm:flex sm:flex-wrap sm:items-center sm:gap-1.5"
+          className="hidden sm:flex sm:flex-wrap sm:items-center sm:gap-1.5 border-t border-slate-100 pt-2"
         >
           {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => {
             const active = searchIndex === cat.value;
@@ -800,96 +1087,6 @@ export function AmazonOfficialSearchPanel({
               </button>
             );
           })}
-        </div>
-
-        {/* Row 3: Discount, Sort & Hide-OOS Filters + Force Refresh */}
-        <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
-            <div className="flex w-full sm:w-auto items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700">
-              <span className="shrink-0 whitespace-nowrap font-medium text-slate-600">
-                {discountSliderValue > 0 ? `折扣 ≥ ${discountSliderValue}%` : "折扣 不限"}
-              </span>
-              <input
-                type="range"
-                aria-label="最低折扣百分比滑桿"
-                min={0}
-                max={AMAZON_SEARCH_MIN_DISCOUNT_MAX}
-                step={1}
-                value={discountSliderValue}
-                onChange={(e) => handleDiscountSliderChange(Number(e.target.value))}
-                onMouseUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
-                onTouchEnd={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
-                onKeyUp={(e) => commitDiscountSlider(Number(e.currentTarget.value))}
-                className="h-1.5 min-w-0 flex-1 sm:w-28 sm:flex-none cursor-pointer accent-slate-900"
-              />
-            </div>
-
-            <select
-              aria-label="排序方式"
-              value={sortBy}
-              onChange={(e) => {
-                setSortBy(e.target.value as AmazonCreatorsSortBy);
-                setPage(1);
-              }}
-              className="flex-1 sm:flex-none rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-            >
-              {SORT_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-
-            <select
-              aria-label="每頁顯示數量"
-              value={pageSize}
-              onChange={(e) => {
-                const next = Number(e.target.value) as SearchPageSize;
-                setPageSize(next);
-                setPage(1);
-              }}
-              className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
-            >
-              {SEARCH_PAGE_SIZE_OPTIONS.map((sz) => (
-                <option key={sz} value={sz}>
-                  {sz} 項 / 頁
-                </option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              onClick={() => setHideOutOfStock((prev) => !prev)}
-              aria-pressed={hideOutOfStock}
-              className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
-                hideOutOfStock
-                  ? "border-rose-300 bg-rose-50 text-rose-700"
-                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-              }`}
-            >
-              {hideOutOfStock ? "已隱藏缺貨" : "隱藏缺貨"}
-              {outOfStockCount > 0 ? ` (${outOfStockCount})` : ""}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            disabled={searching}
-            onClick={handleForceRefresh}
-            title={
-              cacheAgeLabel
-                ? `手動更新（${cacheAgeLabel}${fromCache ? " · 快取" : ""}）`
-                : "手動更新此分類商品"
-            }
-            aria-label={
-              cacheAgeLabel
-                ? `手動更新（${cacheAgeLabel}${fromCache ? " · 快取" : ""}）`
-                : "手動更新此分類商品"
-            }
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${searching ? "animate-spin" : ""}`} />
-          </button>
         </div>
       </div>
 
@@ -922,9 +1119,11 @@ export function AmazonOfficialSearchPanel({
           <div className="px-4 py-10 text-center text-xs text-slate-400">
             {errorMsg
               ? "目前無法載入商品資料，請稍後重試。"
-              : items.length > 0 && hideOutOfStock
-                ? `本頁 ${outOfStockCount} 項商品均為缺貨／無價，已依設定隱藏。可切換下一頁或取消「隱藏缺貨」。`
-                : "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"}
+              : items.length > 0 && belowDiscountCount > 0 && !(hideOutOfStock && outOfStockCount === items.length)
+                ? `本頁 ${belowDiscountCount} 項商品實際折扣低於 ${minDiscount}%，已自動過濾。可切換下一頁或調低折扣門檻。`
+                : items.length > 0 && hideOutOfStock
+                  ? `本頁 ${outOfStockCount} 項商品均為缺貨／無價，已依設定隱藏。可切換下一頁或取消「隱藏缺貨」。`
+                  : "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">

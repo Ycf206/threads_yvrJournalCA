@@ -3724,6 +3724,117 @@ describe("Thread chain & first-reply link helpers", () => {
         .amazon_search_default_min_discount
     ).toBe(99);
   });
+
+  it("defaults keyword searches to Relevance, supports direct ASIN lookup, and caches repeated search queries", async () => {
+    clearAmazonCreatorsTokenCache();
+    const sentUrls: string[] = [];
+    const sentBodies: Array<Record<string, unknown>> = [];
+
+    const env = {
+      AMAZON_CREDENTIAL_ID: "cred_id_test",
+      AMAZON_CREDENTIAL_SECRET: "cred_secret_test",
+      AMAZON_PARTNER_TAG: "yvrjournal-20",
+    } as unknown as Parameters<typeof searchAmazonCreatorsItems>[0];
+
+    const fakeDb = {
+      prepare: () => ({
+        bind: () => ({
+          all: async () => ({
+            results: [
+              { key: "amazon_creators_enabled", value: "true" },
+              { key: "amazon_creators_last_success_at", value: "2026-12-25T16:00:00.000Z" },
+            ],
+          }),
+          run: async () => ({ meta: { changes: 1 } }),
+        }),
+        all: async () => ({
+          results: [
+            { key: "amazon_creators_enabled", value: "true" },
+            { key: "amazon_creators_last_success_at", value: "2026-12-25T16:00:00.000Z" },
+          ],
+        }),
+      }),
+      batch: async () => [],
+    } as unknown as D1Database;
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("oauth") || url.includes("token")) {
+        return new Response(JSON.stringify({ access_token: "tok_test", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      sentUrls.push(url);
+      sentBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      if (url.endsWith("/getItems")) {
+        return new Response(
+          JSON.stringify({
+            itemsResult: {
+              items: [
+                {
+                  asin: "B0GOOGLE01",
+                  itemInfo: { title: { displayValue: "Google Pixel Buds Pro 2" } },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          searchResult: {
+            totalResultCount: 42,
+            items: [
+              {
+                asin: "B0GOOGLE02",
+                itemInfo: { title: { displayValue: "Google TV Streamer 4K" } },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    try {
+      const now = new Date("2026-12-25T16:01:00.000Z");
+      // 1. Keyword search without explicit sortBy defaults to Relevance
+      const kwRes = await searchAmazonCreatorsItems(env, fakeDb, {
+        keywords: "google",
+        searchIndex: "Electronics",
+        now,
+      });
+      expect(kwRes.ok).toBe(true);
+      expect(sentUrls[0]).toContain("/searchItems");
+      expect(sentBodies[0].keywords).toBe("google");
+      expect(sentBodies[0].sortBy).toBe("Relevance");
+
+      // 2. Repeating identical query within 5 min hits in-isolate cache (no extra fetch)
+      const cachedRes = await searchAmazonCreatorsItems(env, fakeDb, {
+        keywords: "google",
+        searchIndex: "Electronics",
+        now: new Date("2026-12-25T16:02:00.000Z"),
+      });
+      expect(cachedRes.ok).toBe(true);
+      expect(sentUrls).toHaveLength(1);
+
+      // 3. Direct ASIN in search input routes to /getItems
+      const asinRes = await searchAmazonCreatorsItems(env, fakeDb, {
+        keywords: "B0GOOGLE01",
+        searchIndex: "All",
+        now,
+      });
+      expect(asinRes.ok).toBe(true);
+      expect(asinRes.items).toHaveLength(1);
+      expect(asinRes.items[0].asin).toBe("B0GOOGLE01");
+      expect(sentUrls[1]).toContain("/getItems");
+    } finally {
+      fetchSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
+    }
+  });
 });
 
 

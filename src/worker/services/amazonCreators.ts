@@ -39,6 +39,19 @@ export const CREATORS_DEFAULT_RESOURCES = [
   "parentASIN",
 ] as const;
 
+// Leaner resource projection for search list cards to reduce Amazon Creators API payload & TTFB
+export const CREATORS_SEARCH_RESOURCES = [
+  "browseNodeInfo.browseNodes.salesRank",
+  "browseNodeInfo.websiteSalesRank",
+  "images.primary.medium",
+  "itemInfo.title",
+  "itemInfo.features",
+  "offersV2.listings.price",
+  "offersV2.listings.availability",
+  "offersV2.listings.dealDetails",
+  "offersV2.listings.isBuyBoxWinner",
+] as const;
+
 const AMAZON_CA_SEARCH_INDEX_SET = new Set<string>(AMAZON_CA_VALID_SEARCH_INDICES);
 
 // Maps deprecated US-only SearchIndex values (e.g. from stale clients) to valid amazon.ca equivalents
@@ -88,10 +101,24 @@ interface CachedToken {
   expiresAtMs: number;
 }
 
+interface CachedSearchResponse {
+  items: AmazonCreatorsItemSummary[];
+  totalResultCount: number | null;
+  itemPage: number;
+  usedFallbackKeyword: string | null;
+  expiresAtMs: number;
+}
+
+const SEARCH_EDGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_EDGE_CACHE_MAX_ENTRIES = 60;
+const SUCCESS_PERSIST_INTERVAL_MS = 5 * 60 * 1000;
+
 const tokenCache = new Map<string, CachedToken>();
+const searchResponseCache = new Map<string, CachedSearchResponse>();
 
 export function clearAmazonCreatorsTokenCache(): void {
   tokenCache.clear();
+  searchResponseCache.clear();
 }
 
 function isStrictAsin(token: string): boolean {
@@ -1262,12 +1289,14 @@ export async function searchAmazonCreatorsItems(
     sortBy?: AmazonCreatorsSortBy;
     itemCount?: number;
     itemPage?: number;
+    forceRefresh?: boolean;
     now?: Date;
   }
 ): Promise<AmazonCreatorsSearchResponse> {
   const now = params.now ?? new Date();
+  const nowMs = now.getTime();
   const itemPage = Math.max(1, Math.min(10, Math.round(params.itemPage ?? 1)));
-  const state = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+  const state = await getAmazonCreatorsRuntimeState(db, env, nowMs);
 
   if (state.status !== "active") {
     return {
@@ -1289,36 +1318,98 @@ export async function searchAmazonCreatorsItems(
     Number.isFinite(params.minSavingPercent) &&
     params.minSavingPercent >= 1 &&
     params.minSavingPercent <= 99;
-  const hasSort = Boolean(params.sortBy && params.sortBy.trim());
 
+  // Direct ASIN or Amazon.ca URL lookup so pasting a product code/link into the search bar finds it immediately
+  if (keywords && !brand && itemPage === 1) {
+    const directAsin = extractAmazonAsinFromInput(keywords);
+    if (directAsin) {
+      const lookupRes = await lookupAmazonCreatorsItem(env, db, directAsin, { now });
+      if (!lookupRes.ok) {
+        return {
+          ok: false,
+          items: [],
+          totalResultCount: 0,
+          itemPage: 1,
+          usedFallbackKeyword: null,
+          degraded: lookupRes.degraded,
+          fallbackReason: lookupRes.fallbackReason,
+          creatorsState: lookupRes.creatorsState,
+          error: lookupRes.error,
+        };
+      }
+      return {
+        ok: true,
+        items: lookupRes.item ? [lookupRes.item] : [],
+        totalResultCount: lookupRes.item ? 1 : 0,
+        itemPage: 1,
+        usedFallbackKeyword: null,
+        degraded: false,
+        creatorsState: lookupRes.creatorsState,
+      };
+    }
+  }
+
+  // Explicit sort: for keyword searches without an explicit sort, use "Relevance" so Amazon ranks
+  // matching products first instead of falling back to category bestsellers ("Featured").
+  const rawSort = (params.sortBy ?? "").trim();
+  const effectiveSort = rawSort || (keywords ? "Relevance" : "");
   const itemCount = Math.max(1, Math.min(10, Math.round(params.itemCount ?? 10)));
+  const normalizedMinSaving = hasMinDiscount ? Math.round(params.minSavingPercent!) : 0;
+
+  let usedFallbackKeyword: string | null = null;
+  let effectiveKeywords = keywords;
+  if (!effectiveKeywords && !brand) {
+    const fallbackKw = CATEGORY_FALLBACK_KEYWORDS[searchIndex] || "deal";
+    effectiveKeywords = fallbackKw;
+    usedFallbackKeyword = fallbackKw;
+  }
+
+  // Short in-isolate cache (5 min TTL) cuts latency & protects 1 TPS across reloads/devices
+  const edgeCacheKey = [
+    searchIndex,
+    effectiveKeywords.toLowerCase(),
+    brand.toLowerCase(),
+    String(normalizedMinSaving),
+    effectiveSort,
+    String(itemCount),
+    String(itemPage),
+  ].join("::");
+
+  if (!params.forceRefresh) {
+    const cached = searchResponseCache.get(edgeCacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return {
+        ok: true,
+        items: cached.items,
+        totalResultCount: cached.totalResultCount,
+        itemPage: cached.itemPage,
+        usedFallbackKeyword: cached.usedFallbackKeyword,
+        degraded: false,
+        creatorsState: state,
+      };
+    }
+  }
+
   const baseBody: Record<string, unknown> = {
     searchIndex,
     itemCount,
     itemPage,
     marketplace: AMAZON_CA_MARKETPLACE,
     partnerTag: env.AMAZON_PARTNER_TAG!.trim(),
-    resources: [...CREATORS_DEFAULT_RESOURCES],
+    resources: [...CREATORS_SEARCH_RESOURCES],
   };
 
-  let usedFallbackKeyword: string | null = null;
-  if (keywords) {
-    baseBody.keywords = keywords;
-  } else if (!brand) {
-    // Amazon Creators API SearchItems requires at least one primary query parameter (keywords/brand/etc.).
-    // Attach the category-matched default keyword directly on the first request to avoid a wasted HTTP 400 round-trip.
-    const fallbackKw = CATEGORY_FALLBACK_KEYWORDS[searchIndex] || "deal";
-    baseBody.keywords = fallbackKw;
-    usedFallbackKeyword = fallbackKw;
+  if (effectiveKeywords) {
+    baseBody.keywords = effectiveKeywords;
   }
   if (brand) {
     baseBody.brand = brand;
   }
-  if (hasMinDiscount) {
-    baseBody.minSavingPercent = Math.round(params.minSavingPercent!);
+  if (normalizedMinSaving >= 1) {
+    baseBody.minSavingPercent = normalizedMinSaving;
   }
-  if (hasSort) {
-    baseBody.sortBy = params.sortBy!.trim();
+  if (effectiveSort) {
+    baseBody.sortBy = effectiveSort;
   }
 
   const resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
@@ -1329,7 +1420,7 @@ export async function searchAmazonCreatorsItems(
     if (resp.httpStatus !== 400) {
       await recordAmazonCreatorsFailure(db, resp.httpStatus, errMsg, now);
     }
-    const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+    const nextState = await getAmazonCreatorsRuntimeState(db, env, nowMs);
     return {
       ok: false,
       items: [],
@@ -1343,8 +1434,26 @@ export async function searchAmazonCreatorsItems(
     };
   }
 
-  await recordAmazonCreatorsSuccess(db, now);
-  const nextState = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+  // Avoid redundant D1 writes + second SELECT on every healthy search:
+  // only write to D1 if recovering from a prior error/cooldown or lastSuccessAt is older than 5 min.
+  const lastSuccessMs = state.lastSuccessAt ? Date.parse(state.lastSuccessAt) : Number.NaN;
+  const shouldPersistSuccess =
+    Boolean(state.lastError || state.cooldownUntil || state.cooldownReason) ||
+    !Number.isFinite(lastSuccessMs) ||
+    nowMs - lastSuccessMs >= SUCCESS_PERSIST_INTERVAL_MS;
+
+  if (shouldPersistSuccess) {
+    await recordAmazonCreatorsSuccess(db, now);
+  }
+
+  const nextState: AmazonCreatorsRuntimeState = {
+    ...state,
+    status: "active",
+    cooldownUntil: null,
+    cooldownReason: null,
+    lastError: null,
+    lastSuccessAt: shouldPersistSuccess ? now.toISOString() : state.lastSuccessAt,
+  };
 
   const root = asRecord(resp.rawJson);
   const searchResult = asRecord(root?.searchResult);
@@ -1353,6 +1462,19 @@ export async function searchAmazonCreatorsItems(
     .map((entry) => normalizeCreatorsItemSummary(entry))
     .filter((entry): entry is AmazonCreatorsItemSummary => Boolean(entry));
   const totalResultCount = asNumber(searchResult?.totalResultCount);
+
+  // Store in bounded in-isolate cache
+  if (searchResponseCache.size >= SEARCH_EDGE_CACHE_MAX_ENTRIES) {
+    const oldestKey = searchResponseCache.keys().next().value;
+    if (oldestKey !== undefined) searchResponseCache.delete(oldestKey);
+  }
+  searchResponseCache.set(edgeCacheKey, {
+    items,
+    totalResultCount,
+    itemPage,
+    usedFallbackKeyword,
+    expiresAtMs: nowMs + SEARCH_EDGE_CACHE_TTL_MS,
+  });
 
   return {
     ok: true,

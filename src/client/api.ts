@@ -683,6 +683,7 @@ export const api = {
     sortBy?: AmazonCreatorsSortBy;
     itemCount?: number;
     itemPage?: number;
+    forceRefresh?: boolean;
   }) =>
     request<AmazonCreatorsSearchResponse>("/api/amazon/creators/search", {
       method: "POST",
@@ -715,12 +716,14 @@ export const api = {
   getAmazonPublishHistory: (params?: {
     search?: string;
     sourceType?: "" | AmazonPublishSourceType;
+    sortBy?: import("../shared/types").AmazonPublishHistorySortBy;
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params?.search) qs.set("search", params.search);
     if (params?.sourceType) qs.set("sourceType", params.sourceType);
+    if (params?.sortBy) qs.set("sortBy", params.sortBy);
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";

@@ -896,6 +896,7 @@ export async function listAmazonPublishHistory(
   options?: {
     search?: string;
     sourceType?: "" | AmazonPublishSourceType;
+    sortBy?: "newest" | "oldest" | "title_asc" | "title_desc" | "source";
     limit?: number;
     offset?: number;
   }
@@ -904,6 +905,22 @@ export async function listAmazonPublishHistory(
   const sourceType = options?.sourceType ?? "";
   const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 50)));
   const offset = Math.max(0, Math.round(options?.offset ?? 0));
+
+  const orderBySql = (() => {
+    switch (options?.sortBy) {
+      case "oldest":
+        return "published_at ASC, created_at ASC";
+      case "title_asc":
+        return "LOWER(product_title) ASC, published_at DESC";
+      case "title_desc":
+        return "LOWER(product_title) DESC, published_at DESC";
+      case "source":
+        return "source_type ASC, published_at DESC";
+      case "newest":
+      default:
+        return "published_at DESC, created_at DESC";
+    }
+  })();
 
   const where: string[] = [];
   const params: unknown[] = [];
@@ -925,7 +942,7 @@ export async function listAmazonPublishHistory(
         `SELECT *
          FROM amazon_publish_history
          ${whereSql}
-         ORDER BY published_at DESC, created_at DESC
+         ORDER BY ${orderBySql}
          LIMIT ? OFFSET ?`
       )
       .bind(...params, limit, offset)

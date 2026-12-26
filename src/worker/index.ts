@@ -3509,6 +3509,7 @@ app.post("/api/amazon/creators/search", async (c) => {
     sortBy?: AmazonCreatorsSortBy;
     itemCount?: number;
     itemPage?: number;
+    forceRefresh?: boolean;
   };
 
   const result = await searchAmazonCreatorsItems(c.env, c.env.DB, {
@@ -3520,6 +3521,7 @@ app.post("/api/amazon/creators/search", async (c) => {
     sortBy: typeof body.sortBy === "string" ? (body.sortBy as AmazonCreatorsSortBy) : "",
     itemCount: typeof body.itemCount === "number" ? body.itemCount : 10,
     itemPage: typeof body.itemPage === "number" ? body.itemPage : 1,
+    forceRefresh: Boolean(body.forceRefresh),
   });
 
   return c.json(result, 200);
@@ -3670,6 +3672,14 @@ app.get("/api/amazon/history", async (c) => {
     rawSourceType === "camel" || rawSourceType === "search" || rawSourceType === "manual"
       ? rawSourceType
       : "";
+  const rawSortBy = c.req.query("sortBy")?.trim() || "";
+  const sortBy =
+    rawSortBy === "oldest" ||
+    rawSortBy === "title_asc" ||
+    rawSortBy === "title_desc" ||
+    rawSortBy === "source"
+      ? rawSortBy
+      : "newest";
   const limit = Math.max(1, Math.min(100, Number(c.req.query("limit") ?? "30") || 30));
   const offset = Math.max(0, Number(c.req.query("offset") ?? "0") || 0);
 
@@ -3686,6 +3696,7 @@ app.get("/api/amazon/history", async (c) => {
   const listed = await listAmazonPublishHistory(c.env.DB, {
     search,
     sourceType,
+    sortBy,
     limit,
     offset,
   });

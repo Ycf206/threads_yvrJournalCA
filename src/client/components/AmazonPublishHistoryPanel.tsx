@@ -1,17 +1,20 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowUpDown,
+  AtSign,
   ChevronLeft,
   ChevronRight,
   ClipboardList,
-  ExternalLink,
   Loader2,
   RefreshCw,
   Search,
+  ShoppingBag,
   Trash2,
   X,
 } from "lucide-react";
 import {
   type AmazonPublishHistoryItem,
+  type AmazonPublishHistorySortBy,
   type AmazonPublishSourceType,
 } from "../../shared/types";
 import { api } from "../api";
@@ -47,6 +50,17 @@ const SOURCE_FILTER_OPTIONS: ReadonlyArray<{
   { value: "manual", label: "手動新增" },
 ];
 
+const SORT_OPTIONS: ReadonlyArray<{
+  value: AmazonPublishHistorySortBy;
+  label: string;
+}> = [
+  { value: "newest", label: "時間：由新至舊" },
+  { value: "oldest", label: "時間：由舊至新" },
+  { value: "title_asc", label: "名稱：A → Z" },
+  { value: "title_desc", label: "名稱：Z → A" },
+  { value: "source", label: "來源分類" },
+];
+
 interface AmazonPublishHistoryPanelProps {
   retentionDays: number;
   refreshSignal: number;
@@ -63,6 +77,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [sourceType, setSourceType] = useState<"" | AmazonPublishSourceType>("");
+  const [sortBy, setSortBy] = useState<AmazonPublishHistorySortBy>("newest");
   const [loading, setLoading] = useState(true);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
 
@@ -78,6 +93,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
         const res = await api.getAmazonPublishHistory({
           search: search.trim() || undefined,
           sourceType,
+          sortBy,
           limit: PAGE_SIZE,
           offset: (page - 1) * PAGE_SIZE,
         });
@@ -95,15 +111,15 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
         }
       }
     },
-    [search, sourceType, page, notify]
+    [search, sourceType, sortBy, page, notify]
   );
 
-  // Reset to page 1 when filters change
+  // Reset to page 1 when filters or sort change
   useEffect(() => {
     setPage(1);
-  }, [search, sourceType]);
+  }, [search, sourceType, sortBy]);
 
-  // Reload whenever filters, page, retentionDays, or refreshSignal changes
+  // Reload whenever filters, sort, page, retentionDays, or refreshSignal changes
   useEffect(() => {
     const delayMs = search.trim() ? 200 : 0;
     if (delayMs === 0) {
@@ -138,8 +154,8 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
 
   return (
     <section className="space-y-3">
-      {/* Filter Toolbar */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 sm:space-y-0 sm:flex sm:items-center sm:gap-2">
+      {/* Filter & Sort Toolbar */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
         <div className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           <input
@@ -162,7 +178,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-2 lg:justify-end">
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-0.5">
             {SOURCE_FILTER_OPTIONS.map((opt) => {
               const active = sourceType === opt.value;
@@ -183,16 +199,34 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
             })}
           </div>
 
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void loadHistory()}
-            title="重新整理發佈記錄"
-            aria-label="重新整理發佈記錄"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
+              <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <select
+                aria-label="發佈記錄排序方式"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as AmazonPublishHistorySortBy)}
+                className="bg-transparent text-xs text-slate-700 focus:outline-none"
+              >
+                {SORT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void loadHistory()}
+              title="重新整理發佈記錄"
+              aria-label="重新整理發佈記錄"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -224,8 +258,8 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
                   <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold text-slate-500">
                     <th className="w-40 px-4 py-2.5">日期時間</th>
                     <th className="px-4 py-2.5">產品</th>
-                    <th className="w-32 px-4 py-2.5">產品連結</th>
-                    <th className="w-32 px-4 py-2.5">Threads 連結</th>
+                    <th className="w-20 px-3 py-2.5 text-center">產品連結</th>
+                    <th className="w-24 px-3 py-2.5 text-center">Threads</th>
                     <th className="w-12 px-3 py-2.5 text-right" aria-label="操作" />
                   </tr>
                 </thead>
@@ -257,36 +291,36 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
                             </div>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 align-top">
+                        <td className="whitespace-nowrap px-3 py-3 align-top text-center">
                           {item.product_url ? (
                             <a
                               href={item.product_url}
                               target="_blank"
                               rel="noopener noreferrer"
-                              title={item.product_url}
-                              className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
+                              title={`開啟商品：${item.product_url}`}
+                              aria-label="開啟 Amazon 商品頁"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-200 bg-amber-50/80 text-amber-800 hover:bg-amber-100"
                             >
-                              <span>開啟商品</span>
-                              <ExternalLink className="h-3 w-3 shrink-0" />
+                              <ShoppingBag className="h-3.5 w-3.5" />
                             </a>
                           ) : (
-                            <span className="text-[11px] text-slate-400">—</span>
+                            <span className="text-[11px] text-slate-300">—</span>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 align-top">
+                        <td className="whitespace-nowrap px-3 py-3 align-top text-center">
                           {item.threads_permalink ? (
                             <a
                               href={item.threads_permalink}
                               target="_blank"
                               rel="noopener noreferrer"
-                              title={item.threads_permalink}
-                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
+                              title={`查看 Threads 帖文：${item.threads_permalink}`}
+                              aria-label="查看 Threads 帖文"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50/80 text-indigo-800 hover:bg-indigo-100"
                             >
-                              <span>查看帖文</span>
-                              <ExternalLink className="h-3 w-3 shrink-0" />
+                              <AtSign className="h-3.5 w-3.5" />
                             </a>
                           ) : (
-                            <span className="text-[11px] text-slate-400">—</span>
+                            <span className="text-[11px] text-slate-300">—</span>
                           )}
                         </td>
                         <td className="whitespace-nowrap px-3 py-3 align-top text-right">
@@ -335,55 +369,52 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
                           </span>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => void handleDelete(item)}
-                        title="刪除此筆記錄"
-                        aria-label="刪除此筆記錄"
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                      >
-                        {isDeleting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Trash2 className="h-3.5 w-3.5" />
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {item.product_url && (
+                          <a
+                            href={item.product_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="開啟 Amazon 商品頁"
+                            aria-label="開啟 Amazon 商品頁"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-200 bg-amber-50/80 text-amber-800 hover:bg-amber-100"
+                          >
+                            <ShoppingBag className="h-3.5 w-3.5" />
+                          </a>
                         )}
-                      </button>
+                        {item.threads_permalink && (
+                          <a
+                            href={item.threads_permalink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="查看 Threads 帖文"
+                            aria-label="查看 Threads 帖文"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50/80 text-indigo-800 hover:bg-indigo-100"
+                          >
+                            <AtSign className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => void handleDelete(item)}
+                          title="刪除此筆記錄"
+                          aria-label="刪除此筆記錄"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                        >
+                          {isDeleting ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
 
                     <p className="text-xs font-medium text-slate-900 leading-snug">
                       {item.product_title}
                     </p>
-
-                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                      {item.product_url ? (
-                        <a
-                          href={item.product_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-100"
-                        >
-                          <span>產品連結</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">無產品連結</span>
-                      )}
-
-                      {item.threads_permalink ? (
-                        <a
-                          href={item.threads_permalink}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
-                        >
-                          <span>Threads 連結</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">無 Threads 連結</span>
-                      )}
-                    </div>
                   </article>
                 );
               })}

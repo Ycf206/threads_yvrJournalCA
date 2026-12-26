@@ -615,8 +615,16 @@ export interface AmazonPublishHistoryItem {
   created_at: string;
 }
 
+export type AmazonPublishHistorySortBy =
+  | "newest"
+  | "oldest"
+  | "title_asc"
+  | "title_desc"
+  | "source";
+
 export type AmazonCreatorsSortBy =
   | ""
+  | "Relevance"
   | "Price:LowToHigh"
   | "Price:HighToLow"
   | "Featured"
