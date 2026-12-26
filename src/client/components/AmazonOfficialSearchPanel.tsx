@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Award,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -276,6 +277,12 @@ export function AmazonOfficialSearchPanel({
   const [mobileCatDrawerOpen, setMobileCatDrawerOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [items, setItems] = useState<AmazonCreatorsItemSummary[]>([]);
+  const [filteredStats, setFilteredStats] = useState<{
+    rawCount: number;
+    outOfStockCount: number;
+    belowDiscountCount: number;
+    knownMaxPages: number | null;
+  }>({ rawCount: 0, outOfStockCount: 0, belowDiscountCount: 0, knownMaxPages: null });
   const [totalResultCount, setTotalResultCount] = useState<number | null>(null);
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [fromCache, setFromCache] = useState(false);
@@ -432,31 +439,9 @@ export function AmazonOfficialSearchPanel({
     [searchIndex]
   );
 
-  const isDirectAsinSearch = useMemo(
-    () => isDirectAsinOrUrlQuery(appliedKeywords),
-    [appliedKeywords]
-  );
-
-  const outOfStockCount = useMemo(
-    () => items.filter((item) => isOutOfStockSummary(item)).length,
-    [items]
-  );
-
-  const belowDiscountCount = useMemo(() => {
-    if (minDiscount <= 0 || isDirectAsinSearch) return 0;
-    return items.filter((item) => getEffectiveDiscountPercent(item) < minDiscount).length;
-  }, [items, minDiscount, isDirectAsinSearch]);
-
-  const visibleItems = useMemo(() => {
-    let list = items;
-    if (minDiscount > 0 && !isDirectAsinSearch) {
-      list = list.filter((item) => getEffectiveDiscountPercent(item) >= minDiscount);
-    }
-    if (hideOutOfStock) {
-      list = list.filter((item) => !isOutOfStockSummary(item));
-    }
-    return list;
-  }, [items, minDiscount, isDirectAsinSearch, hideOutOfStock]);
+  const outOfStockCount = filteredStats.outOfStockCount;
+  const belowDiscountCount = filteredStats.belowDiscountCount;
+  const visibleItems = items;
 
   const executeQuery = useCallback(
     async (
@@ -467,24 +452,50 @@ export function AmazonOfficialSearchPanel({
         sortBy: AmazonCreatorsSortBy;
         page: number;
         pageSize: SearchPageSize;
+        hideOutOfStock: boolean;
       },
       options?: { forceRefresh?: boolean }
     ) => {
-      const { apiPages, sliceStart, sliceCount } = getRequiredApiPages(
-        params.page,
-        params.pageSize
-      );
+      const MAX_BACKFILL_NETWORK_FETCHES = 4;
+      const isDirectAsin = isDirectAsinOrUrlQuery(params.keywords);
       const nowMs = Date.now();
 
-      const applyResolvedEntries = (
-        entries: SearchCacheEntry[],
-        allFromCache: boolean,
-        resolvedNowMs: number
-      ) => {
-        const combined: AmazonCreatorsItemSummary[] = [];
+      const isApiPageExhausted = (entry: SearchCacheEntry): boolean => {
+        if (entry.itemPage >= 10 || entry.items.length === 0) return true;
+        if (
+          typeof entry.totalResultCount === "number" &&
+          entry.totalResultCount <= entry.itemPage * 10
+        ) {
+          return true;
+        }
+        if (typeof entry.totalResultCount !== "number" && entry.items.length < 10) {
+          return true;
+        }
+        return false;
+      };
+
+      const matchesFilter = (item: AmazonCreatorsItemSummary): boolean => {
+        if (
+          params.minDiscount > 0 &&
+          !isDirectAsin &&
+          getEffectiveDiscountPercent(item) < params.minDiscount
+        ) {
+          return false;
+        }
+        if (params.hideOutOfStock && isOutOfStockSummary(item)) {
+          return false;
+        }
+        return true;
+      };
+
+      const buildFilteredAggregate = (entries: SearchCacheEntry[]) => {
+        const allRaw: AmazonCreatorsItemSummary[] = [];
+        const qualifying: AmazonCreatorsItemSummary[] = [];
         const seenAsins = new Set<string>();
         let latestTotal: number | null = null;
         let oldestFetchedAt = Number.POSITIVE_INFINITY;
+        let oosCount = 0;
+        let belowCount = 0;
 
         for (const entry of entries) {
           if (typeof entry.totalResultCount === "number") {
@@ -496,46 +507,123 @@ export function AmazonOfficialSearchPanel({
           for (const item of entry.items) {
             if (seenAsins.has(item.asin)) continue;
             seenAsins.add(item.asin);
-            combined.push(item);
+            allRaw.push(item);
+            if (isOutOfStockSummary(item)) oosCount++;
+            if (
+              params.minDiscount > 0 &&
+              !isDirectAsin &&
+              getEffectiveDiscountPercent(item) < params.minDiscount
+            ) {
+              belowCount++;
+            }
+            if (matchesFilter(item)) {
+              qualifying.push(item);
+            }
           }
         }
 
-        const sliced = combined.slice(sliceStart, sliceStart + sliceCount);
         const lastEntry = entries[entries.length - 1];
-        const endedAtLastApiPage = Boolean(
-          lastEntry &&
-            (lastEntry.items.length < 10 || lastEntry.itemPage >= 10) &&
-            sliceStart + sliceCount >= combined.length
-        );
+        const exhausted = Boolean(lastEntry && isApiPageExhausted(lastEntry));
+        return {
+          allRaw,
+          qualifying,
+          latestTotal,
+          oldestFetchedAt,
+          oosCount,
+          belowCount,
+          exhausted,
+        };
+      };
+
+      const applyResult = (
+        entries: SearchCacheEntry[],
+        sliceStart: number,
+        startedFromPageOne: boolean,
+        allFromCache: boolean,
+        resolvedNowMs: number
+      ) => {
+        const agg = buildFilteredAggregate(entries);
+        const sliced = agg.qualifying.slice(sliceStart, sliceStart + params.pageSize);
+        const knownMaxPages =
+          startedFromPageOne && agg.exhausted
+            ? Math.max(1, Math.ceil(agg.qualifying.length / params.pageSize))
+            : null;
+        const ended = agg.exhausted && sliceStart + params.pageSize >= agg.qualifying.length;
 
         setItems(sliced);
-        setTotalResultCount(latestTotal);
-        setReachedEnd(endedAtLastApiPage);
-        setFetchedAt(Number.isFinite(oldestFetchedAt) ? oldestFetchedAt : resolvedNowMs);
+        setFilteredStats({
+          rawCount: agg.allRaw.length,
+          outOfStockCount: agg.oosCount,
+          belowDiscountCount: agg.belowCount,
+          knownMaxPages,
+        });
+        setTotalResultCount(agg.latestTotal);
+        setReachedEnd(ended);
+        setFetchedAt(Number.isFinite(agg.oldestFetchedAt) ? agg.oldestFetchedAt : resolvedNowMs);
         setFromCache(allFromCache);
         setNowTick(resolvedNowMs);
       };
 
-      // Fast path: all required 10-item API pages are fresh in cache
-      if (!options?.forceRefresh) {
-        const cachedEntries: SearchCacheEntry[] = [];
-        let allCached = true;
-        for (const apiPage of apiPages) {
-          const entry = searchResultCache.get(buildCacheKey({ ...params, apiPage }));
-          if (entry && nowMs - entry.fetchedAt < SEARCH_CACHE_TTL_MS) {
-            cachedEntries.push(entry);
-            if (entry.items.length < 10) break;
-          } else {
-            allCached = false;
-            break;
+      // Decide starting API page & local slice target:
+      // - Scan sequentially from API page 1 reusing cached pages so every UI page (Page 1, 2, 3...)
+      //   fills up to the exact requested pageSize (e.g. 10) even when Amazon returns <10 raw items
+      //   or client-side filters (live discount >= N%, hideOutOfStock) remove items.
+      // - On non-sequential jumps (e.g. Page 1 -> Page 7) where intermediate API pages aren't cached,
+      //   jump directly to the target API page and top up from there.
+      const desiredStart = (params.page - 1) * params.pageSize;
+      const desiredEnd = desiredStart + params.pageSize;
+
+      let startApiPage = 1;
+      let maxApiPage = isDirectAsin ? 1 : 10;
+      let localSliceStart = desiredStart;
+      let targetQualifyingCount = desiredEnd;
+      let startedFromPageOne = true;
+
+      if (!isDirectAsin) {
+        let firstUncachedApiPage = 1;
+        if (!options?.forceRefresh) {
+          for (let p = 1; p <= 10; p++) {
+            const entry = searchResultCache.get(buildCacheKey({ ...params, apiPage: p }));
+            if (entry && nowMs - entry.fetchedAt < SEARCH_CACHE_TTL_MS) {
+              firstUncachedApiPage = p + 1;
+              if (isApiPageExhausted(entry)) {
+                firstUncachedApiPage = 11;
+                break;
+              }
+            } else {
+              break;
+            }
           }
         }
-        if (allCached && cachedEntries.length > 0) {
-          fetchSeqRef.current++;
-          setSearching(false);
-          setErrorMsg(null);
-          applyResolvedEntries(cachedEntries, true, nowMs);
-          return;
+
+        const directJumpApiPage = Math.max(1, Math.min(10, Math.floor(desiredStart / 10) + 1));
+        if (params.page > 1 && firstUncachedApiPage < directJumpApiPage) {
+          startApiPage = directJumpApiPage;
+          localSliceStart = desiredStart % 10;
+          targetQualifyingCount = localSliceStart + params.pageSize;
+          startedFromPageOne = false;
+        }
+      }
+
+      // Fast path: if contiguous cached entries starting at startApiPage already satisfy this page,
+      // apply immediately (0 ms, no loading skeleton flash).
+      if (!options?.forceRefresh) {
+        const cachedWindow: SearchCacheEntry[] = [];
+        for (let p = startApiPage; p <= maxApiPage; p++) {
+          const entry = searchResultCache.get(buildCacheKey({ ...params, apiPage: p }));
+          if (entry && nowMs - entry.fetchedAt < SEARCH_CACHE_TTL_MS) {
+            cachedWindow.push(entry);
+            const aggNow = buildFilteredAggregate(cachedWindow);
+            if (aggNow.qualifying.length >= targetQualifyingCount || aggNow.exhausted) {
+              fetchSeqRef.current++;
+              setSearching(false);
+              setErrorMsg(null);
+              applyResult(cachedWindow, localSliceStart, startedFromPageOne, true, nowMs);
+              return;
+            }
+          } else {
+            break;
+          }
         }
       }
 
@@ -546,20 +634,29 @@ export function AmazonOfficialSearchPanel({
       try {
         const resolvedEntries: SearchCacheEntry[] = [];
         let fetchedAnyFromNetwork = false;
+        let uncachedNetworkFetches = 0;
         let lastNetworkStartMs = 0;
 
-        for (const apiPage of apiPages) {
+        for (let apiPage = startApiPage; apiPage <= maxApiPage; apiPage++) {
           if (seq !== fetchSeqRef.current) return;
           const cacheKey = buildCacheKey({ ...params, apiPage });
           const cached = !options?.forceRefresh ? searchResultCache.get(cacheKey) : undefined;
 
           if (cached && Date.now() - cached.fetchedAt < SEARCH_CACHE_TTL_MS) {
             resolvedEntries.push(cached);
-            if (cached.items.length < 10) break;
+            const aggNow = buildFilteredAggregate(resolvedEntries);
+            if (aggNow.qualifying.length >= targetQualifyingCount || aggNow.exhausted) {
+              break;
+            }
             continue;
           }
 
-          // Respect Amazon Creators API 1 TPS rate limit when fetching 2 uncached pages for 20 items/page
+          // Guard against slow multi-page scans when a very strict filter matches few items
+          if (resolvedEntries.length > 0 && uncachedNetworkFetches >= MAX_BACKFILL_NETWORK_FETCHES) {
+            break;
+          }
+
+          // Respect Amazon Creators API 1 TPS rate limit between uncached calls
           if (lastNetworkStartMs > 0) {
             const elapsed = Date.now() - lastNetworkStartMs;
             if (elapsed < MIN_CREATORS_REQUEST_GAP_MS) {
@@ -584,16 +681,22 @@ export function AmazonOfficialSearchPanel({
 
           if (!res.cached) {
             lastNetworkStartMs = requestStartMs;
+            uncachedNetworkFetches++;
           }
 
           onStateChange(res.creatorsState);
           if (!res.ok) {
-            // If page 1 already succeeded and page 2 failed cleanly, still display page 1 items
             if (resolvedEntries.length > 0) {
               notify("info", res.fallbackReason || res.error || "部分頁次載入失敗，已顯示已取得商品");
               break;
             }
             setItems([]);
+            setFilteredStats({
+              rawCount: 0,
+              outOfStockCount: 0,
+              belowDiscountCount: 0,
+              knownMaxPages: null,
+            });
             setTotalResultCount(null);
             setReachedEnd(true);
             setFetchedAt(null);
@@ -616,12 +719,20 @@ export function AmazonOfficialSearchPanel({
           searchResultCache.set(cacheKey, entry);
           resolvedEntries.push(entry);
 
-          // Stop fetching next API page if Amazon already ran out of items
-          if (entry.items.length < 10) break;
+          const aggNow = buildFilteredAggregate(resolvedEntries);
+          if (aggNow.qualifying.length >= targetQualifyingCount || aggNow.exhausted) {
+            break;
+          }
         }
 
         if (seq !== fetchSeqRef.current) return;
-        applyResolvedEntries(resolvedEntries, !fetchedAnyFromNetwork, Date.now());
+        applyResult(
+          resolvedEntries,
+          localSliceStart,
+          startedFromPageOne,
+          !fetchedAnyFromNetwork,
+          Date.now()
+        );
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
         const msg = err instanceof Error ? err.message : "官方搜尋失敗";
@@ -636,7 +747,7 @@ export function AmazonOfficialSearchPanel({
     [notify, onStateChange]
   );
 
-  // Auto-load current category tab (and re-query on tab / filter / keyword / page / pageSize change).
+  // Auto-load current category tab (and re-query on tab / filter / keyword / page / pageSize / hideOutOfStock change).
   // Cached entries resolve immediately (0 ms); uncached tab switches use a light 220 ms debounce
   // to avoid hammering Amazon's 1 TPS rate limit during rapid clicks.
   useEffect(() => {
@@ -649,6 +760,7 @@ export function AmazonOfficialSearchPanel({
       sortBy,
       page,
       pageSize,
+      hideOutOfStock,
     };
     const { apiPages } = getRequiredApiPages(page, pageSize);
     const nowMs = Date.now();
@@ -675,6 +787,7 @@ export function AmazonOfficialSearchPanel({
     sortBy,
     page,
     pageSize,
+    hideOutOfStock,
     executeQuery,
   ]);
 
@@ -710,7 +823,15 @@ export function AmazonOfficialSearchPanel({
     }
     if (trimmed === appliedKeywords && nextSort === sortBy) {
       void executeQuery(
-        { searchIndex, keywords: trimmed, minDiscount, sortBy: nextSort, page: 1, pageSize },
+        {
+          searchIndex,
+          keywords: trimmed,
+          minDiscount,
+          sortBy: nextSort,
+          page: 1,
+          pageSize,
+          hideOutOfStock,
+        },
         { forceRefresh: true }
       );
       setPage(1);
@@ -731,7 +852,15 @@ export function AmazonOfficialSearchPanel({
 
   function handleForceRefresh() {
     void executeQuery(
-      { searchIndex, keywords: appliedKeywords, minDiscount, sortBy, page, pageSize },
+      {
+        searchIndex,
+        keywords: appliedKeywords,
+        minDiscount,
+        sortBy,
+        page,
+        pageSize,
+        hideOutOfStock,
+      },
       { forceRefresh: true }
     );
   }
@@ -788,7 +917,11 @@ export function AmazonOfficialSearchPanel({
 
   const maxAccessibleItems =
     typeof totalResultCount === "number" ? Math.min(100, Math.max(0, totalResultCount)) : 100;
-  const maxPages = Math.max(1, Math.ceil(maxAccessibleItems / pageSize));
+  const rawMaxPages = Math.max(1, Math.ceil(maxAccessibleItems / pageSize));
+  const maxPages =
+    filteredStats.knownMaxPages !== null
+      ? Math.min(rawMaxPages, filteredStats.knownMaxPages)
+      : rawMaxPages;
   const pageNumbers = getVisiblePageNumbers(page, maxPages);
   const cacheAgeLabel = formatCacheAge(fetchedAt, nowTick);
   const hasActiveMobileFilters = minDiscount > 0 || sortBy !== "Featured" || hideOutOfStock;
@@ -955,7 +1088,10 @@ export function AmazonOfficialSearchPanel({
 
             <button
               type="button"
-              onClick={() => setHideOutOfStock((prev) => !prev)}
+              onClick={() => {
+                setHideOutOfStock((prev) => !prev);
+                setPage(1);
+              }}
               aria-pressed={hideOutOfStock}
               className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
                 hideOutOfStock
@@ -1008,6 +1144,7 @@ export function AmazonOfficialSearchPanel({
             >
               {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => {
                 const active = searchIndex === cat.value;
+                const isAll = cat.value === "All";
                 return (
                   <button
                     key={cat.value}
@@ -1017,14 +1154,20 @@ export function AmazonOfficialSearchPanel({
                     type="button"
                     role="tab"
                     aria-selected={active}
+                    title={isAll ? cat.label : undefined}
+                    aria-label={isAll ? cat.label : undefined}
                     onClick={() => handleSelectCategory(cat.value)}
-                    className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                    className={`shrink-0 whitespace-nowrap rounded-full text-xs font-medium transition ${
+                      isAll
+                        ? "inline-flex h-7 w-7 items-center justify-center"
+                        : "px-3 py-1.5"
+                    } ${
                       active
                         ? "bg-slate-900 text-white shadow-xs"
                         : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                     }`}
                   >
-                    {cat.label}
+                    {isAll ? <LayoutGrid className="h-3.5 w-3.5" /> : cat.label}
                   </button>
                 );
               })}
@@ -1042,7 +1185,9 @@ export function AmazonOfficialSearchPanel({
                   : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
               }`}
             >
-              <LayoutGrid className="h-3.5 w-3.5" />
+              <ChevronDown
+                className={`h-4 w-4 transition-transform ${mobileCatDrawerOpen ? "rotate-180" : ""}`}
+              />
             </button>
           </div>
 
@@ -1050,18 +1195,22 @@ export function AmazonOfficialSearchPanel({
             <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-slate-200 bg-slate-50/90 p-2">
               {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => {
                 const active = searchIndex === cat.value;
+                const isAll = cat.value === "All";
                 return (
                   <button
                     key={cat.value}
                     type="button"
                     onClick={() => handleSelectCategory(cat.value)}
                     className={`truncate rounded-lg px-2 py-1.5 text-center text-[11px] font-medium transition ${
+                      isAll ? "inline-flex items-center justify-center gap-1" : ""
+                    } ${
                       active
                         ? "bg-slate-900 text-white shadow-xs"
                         : "border border-slate-200/80 bg-white text-slate-700 hover:bg-slate-100"
                     }`}
                   >
-                    {cat.label}
+                    {isAll && <LayoutGrid className="h-3 w-3 shrink-0" />}
+                    <span className="truncate">{cat.label}</span>
                   </button>
                 );
               })}
@@ -1077,20 +1226,27 @@ export function AmazonOfficialSearchPanel({
         >
           {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => {
             const active = searchIndex === cat.value;
+            const isAll = cat.value === "All";
             return (
               <button
                 key={cat.value}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                title={isAll ? cat.label : undefined}
+                aria-label={isAll ? cat.label : undefined}
                 onClick={() => handleSelectCategory(cat.value)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                className={`rounded-full text-xs font-medium transition ${
+                  isAll
+                    ? "inline-flex h-6 w-6 items-center justify-center"
+                    : "px-3 py-1"
+                } ${
                   active
                     ? "bg-slate-900 text-white shadow-xs"
                     : "bg-slate-100/90 text-slate-600 hover:bg-slate-200/80 hover:text-slate-900"
                 }`}
               >
-                {cat.label}
+                {isAll ? <LayoutGrid className="h-3.5 w-3.5" /> : cat.label}
               </button>
             );
           })}
@@ -1126,10 +1282,12 @@ export function AmazonOfficialSearchPanel({
           <div className="px-4 py-10 text-center text-xs text-slate-400">
             {errorMsg
               ? "目前無法載入商品資料，請稍後重試。"
-              : items.length > 0 && belowDiscountCount > 0 && !(hideOutOfStock && outOfStockCount === items.length)
-                ? `本頁 ${belowDiscountCount} 項商品實際折扣低於 ${minDiscount}%，已自動過濾。可切換下一頁或調低折扣門檻。`
-                : items.length > 0 && hideOutOfStock
-                  ? `本頁 ${outOfStockCount} 項商品均為缺貨／無價，已依設定隱藏。可切換下一頁或取消「隱藏缺貨」。`
+              : filteredStats.rawCount > 0 &&
+                  belowDiscountCount > 0 &&
+                  !(hideOutOfStock && outOfStockCount === filteredStats.rawCount)
+                ? `已掃描 ${filteredStats.rawCount} 項商品，其中 ${belowDiscountCount} 項實際折扣低於 ${minDiscount}%，已自動過濾。可調低折扣門檻或更換分類。`
+                : filteredStats.rawCount > 0 && hideOutOfStock
+                  ? `已掃描 ${filteredStats.rawCount} 項商品均為缺貨／無價，已依設定隱藏。可取消「隱藏缺貨」或更換分類。`
                   : "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"}
           </div>
         ) : (
@@ -1257,7 +1415,7 @@ export function AmazonOfficialSearchPanel({
         )}
 
         {/* Pagination footer */}
-        {!searching && (items.length > 0 || page > 1) && (
+        {!searching && (items.length > 0 || filteredStats.rawCount > 0 || page > 1) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
             <span>
               第 {page}/{maxPages} 頁
