@@ -24,6 +24,8 @@ export const CREATORS_COGNITO_TOKEN_URL_NA =
   "https://creatorsapi.auth.us-east-1.amazoncognito.com/oauth2/token";
 
 export const CREATORS_DEFAULT_RESOURCES = [
+  "browseNodeInfo.browseNodes.salesRank",
+  "browseNodeInfo.websiteSalesRank",
   "images.primary.large",
   "images.primary.medium",
   "itemInfo.title",
@@ -250,6 +252,39 @@ export function normalizeCreatorsItemSummary(rawItem: unknown): AmazonCreatorsIt
   const dealDetails = asRecord(preferredListing?.dealDetails);
   const merchantInfo = asRecord(preferredListing?.merchantInfo);
 
+  // Extract official Best Sellers Rank from browseNodeInfo (prefer specific category rank, fallback to root websiteSalesRank)
+  const browseNodeInfo = asRecord(item.browseNodeInfo);
+  const websiteSalesRank = asRecord(browseNodeInfo?.websiteSalesRank);
+  const browseNodesRaw = Array.isArray(browseNodeInfo?.browseNodes) ? browseNodeInfo.browseNodes : [];
+  let salesRank: number | null = null;
+  let salesRankCategory: string | null = null;
+  for (const nodeEntry of browseNodesRaw) {
+    const node = asRecord(nodeEntry);
+    const rank = asNumber(node?.salesRank);
+    if (rank !== null && rank > 0) {
+      if (salesRank === null || rank < salesRank) {
+        salesRank = Math.round(rank);
+        salesRankCategory =
+          asString(node?.displayName) ?? asString(node?.contextFreeName) ?? null;
+      }
+    }
+  }
+  const rootRank = asNumber(websiteSalesRank?.salesRank);
+  if (salesRank === null && rootRank !== null && rootRank > 0) {
+    salesRank = Math.round(rootRank);
+    salesRankCategory =
+      asString(websiteSalesRank?.displayName) ??
+      asString(websiteSalesRank?.contextFreeName) ??
+      null;
+  }
+
+  // Passively parse customerReviews if Amazon populates it for eligible accounts
+  const customerReviews = asRecord(item.customerReviews);
+  const starRatingObj = asRecord(customerReviews?.starRating);
+  const starRating =
+    asNumber(starRatingObj?.value) ?? asNumber(customerReviews?.starRating) ?? null;
+  const reviewCount = asNumber(customerReviews?.count) ?? null;
+
   return {
     asin,
     parentAsin: asString(item.parentASIN) ?? asString(item.parentAsin),
@@ -276,6 +311,10 @@ export function normalizeCreatorsItemSummary(rawItem: unknown): AmazonCreatorsIt
         ? preferredListing.isBuyBoxWinner
         : null,
     features,
+    salesRank,
+    salesRankCategory,
+    starRating,
+    reviewCount: reviewCount !== null ? Math.round(reviewCount) : null,
   };
 }
 

@@ -1,10 +1,12 @@
 import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
 import {
+  AMAZON_CREATORS_SEARCH_CATEGORIES,
   DEFAULT_AMAZON_WRITING_RULES,
   DEFAULT_EVENT_WRITING_RULES,
   DEFAULT_FLYER_WRITING_RULES,
   DEFAULT_TOPIC_TAG,
   DEFAULT_WRITING_RULES,
+  type AmazonCaSearchIndex,
   type ThinkingLevel,
 } from "../../shared/types";
 import type { WorkerEnv } from "../types";
@@ -29,6 +31,7 @@ export interface SettingsMap {
   amazon_style_reference: string;
   amazon_writing_rules: string[];
   amazon_camel_enabled: boolean;
+  amazon_search_default_category: AmazonCaSearchIndex;
   amazon_search_default_min_discount: number;
   amazon_creators_enabled: boolean;
   amazon_creators_cooldown_until: string | null;
@@ -191,6 +194,11 @@ export function parseSettingsRows(
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
     amazon_camel_enabled: (raw.get("amazon_camel_enabled") ?? "false") === "true",
+    amazon_search_default_category: (() => {
+      const cat = raw.get("amazon_search_default_category")?.trim() || "All";
+      const match = AMAZON_CREATORS_SEARCH_CATEGORIES.find((c) => c.value === cat);
+      return match ? match.value : "All";
+    })(),
     amazon_search_default_min_discount: (() => {
       const n = Number(raw.get("amazon_search_default_min_discount") ?? "0");
       return [0, 15, 25, 40, 50].includes(n) ? n : 0;

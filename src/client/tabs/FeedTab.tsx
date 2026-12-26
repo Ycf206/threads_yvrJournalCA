@@ -10,7 +10,6 @@ import {
   Loader2,
   Plus,
   RefreshCw,
-  Save,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -180,12 +179,31 @@ export const FeedTab = memo(function FeedTab({
     setStyleModalOpen(true);
   }
 
+  async function persistFeedRules(nextRules: string[]) {
+    const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+    setSavingStyle(true);
+    try {
+      await api.updateSettings({
+        geminiWritingRules: cleaned,
+      });
+      onStyleSettingsSaved({
+        writingRules: cleaned,
+      });
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "自動儲存資訊風格設定失敗");
+    } finally {
+      setSavingStyle(false);
+    }
+  }
+
   function handleAddFeedRule(e: React.FormEvent) {
     e.preventDefault();
     const text = newRuleText.trim();
     if (!text) return;
-    setRulesDraft((prev) => [...prev, text]);
+    const nextRules = [...rulesDraft, text].slice(0, 30);
+    setRulesDraft(nextRules);
     setNewRuleText("");
+    void persistFeedRules(nextRules);
     requestAnimationFrame(() => {
       const el = rulesListRef.current;
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -194,57 +212,23 @@ export const FeedTab = memo(function FeedTab({
 
   function handleSaveEditedFeedRule(index: number) {
     const text = editingRuleText.trim();
-    if (!text) {
-      setRulesDraft((prev) => prev.filter((_, i) => i !== index));
-    } else {
-      setRulesDraft((prev) => prev.map((r, i) => (i === index ? text : r)));
-    }
+    const nextRules = !text
+      ? rulesDraft.filter((_, i) => i !== index)
+      : rulesDraft.map((r, i) => (i === index ? text : r));
+    setRulesDraft(nextRules);
     setEditingRuleIdx(null);
+    void persistFeedRules(nextRules);
   }
 
   function handleDeleteFeedRule(index: number) {
-    setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    const nextRules = rulesDraft.filter((_, i) => i !== index);
+    setRulesDraft(nextRules);
     if (editingRuleIdx === index) {
       setEditingRuleIdx(null);
     } else if (editingRuleIdx !== null && editingRuleIdx > index) {
       setEditingRuleIdx(editingRuleIdx - 1);
     }
-  }
-
-  async function handleSaveStyleSettings() {
-    let finalRules = [...rulesDraft];
-    if (editingRuleIdx !== null && editingRuleIdx < finalRules.length) {
-      const edited = editingRuleText.trim();
-      if (edited) {
-        finalRules[editingRuleIdx] = edited;
-      } else {
-        finalRules = finalRules.filter((_, i) => i !== editingRuleIdx);
-      }
-    }
-    const pendingNew = newRuleText.trim();
-    if (pendingNew) {
-      finalRules.push(pendingNew);
-    }
-    finalRules = finalRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
-
-    setSavingStyle(true);
-    try {
-      await api.updateSettings({
-        geminiWritingRules: finalRules,
-      });
-      setRulesDraft(finalRules);
-      setNewRuleText("");
-      setEditingRuleIdx(null);
-      onStyleSettingsSaved({
-        writingRules: finalRules,
-      });
-      notify("success", "已儲存資訊帖文生成風格設定");
-      setStyleModalOpen(false);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存資訊風格設定失敗");
-    } finally {
-      setSavingStyle(false);
-    }
+    void persistFeedRules(nextRules);
   }
 
   const loadFeed = useCallback(
@@ -919,10 +903,14 @@ export const FeedTab = memo(function FeedTab({
                 <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
                   資訊帖文風格設定
                 </h3>
+                {savingStyle && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                    <Loader2 className="h-3 w-3 animate-spin" /> 儲存中
+                  </span>
+                )}
               </div>
               <button
                 type="button"
-                disabled={savingStyle}
                 onClick={() => setStyleModalOpen(false)}
                 title="關閉"
                 aria-label="關閉"
@@ -1048,33 +1036,6 @@ export const FeedTab = memo(function FeedTab({
                   )}
                 </div>
               </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
-              <button
-                type="button"
-                disabled={savingStyle}
-                onClick={() => setStyleModalOpen(false)}
-                title="取消"
-                aria-label="取消"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-              >
-                <X className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                disabled={savingStyle}
-                onClick={() => void handleSaveStyleSettings()}
-                title="儲存資訊風格設定"
-                aria-label="儲存資訊風格設定"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {savingStyle ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Save className="h-4 w-4" />
-                )}
-              </button>
             </div>
           </div>
         </div>

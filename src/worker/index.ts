@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import {
   ALLOWED_FREQUENCIES,
+  AMAZON_CREATORS_SEARCH_CATEGORIES,
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
@@ -404,6 +405,7 @@ async function buildSystemStatusFromData(
     amazonStyleReference: settings.amazon_style_reference,
     amazonWritingRules: settings.amazon_writing_rules,
     amazonCamelEnabled: settings.amazon_camel_enabled,
+    amazonSearchDefaultCategory: settings.amazon_search_default_category,
     amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
     amazonCreators: computeAmazonCreatorsRuntimeState(env, {
       enabled: settings.amazon_creators_enabled,
@@ -758,6 +760,7 @@ app.put("/api/settings", async (c) => {
     amazonStyleReference: string;
     amazonWritingRules: string[];
     amazonCamelEnabled: boolean;
+    amazonSearchDefaultCategory: string;
     amazonSearchDefaultMinDiscount: number;
     amazonCreatorsEnabled: boolean;
     eventStyleReference: string;
@@ -831,6 +834,11 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.amazonCamelEnabled === "boolean") {
     updates.push(["amazon_camel_enabled", String(body.amazonCamelEnabled)]);
+  }
+  if (typeof body.amazonSearchDefaultCategory === "string") {
+    const cat = body.amazonSearchDefaultCategory.trim();
+    const match = AMAZON_CREATORS_SEARCH_CATEGORIES.find((item) => item.value === cat);
+    updates.push(["amazon_search_default_category", match ? match.value : "All"]);
   }
   if (typeof body.amazonSearchDefaultMinDiscount === "number") {
     const val = Math.round(body.amazonSearchDefaultMinDiscount);

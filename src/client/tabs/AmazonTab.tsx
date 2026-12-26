@@ -15,7 +15,6 @@ import {
   Plus,
   RefreshCw,
   Rss,
-  Save,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -25,7 +24,9 @@ import {
   Zap,
 } from "lucide-react";
 import {
+  AMAZON_CREATORS_SEARCH_CATEGORIES,
   AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS,
+  type AmazonCaSearchIndex,
   type AmazonCreatorsRuntimeState,
   type AmazonDeal,
   type AmazonDealFeedKey,
@@ -167,6 +168,7 @@ interface AmazonTabProps {
   initialStyleReference: string;
   initialWritingRules: string[];
   initialCamelEnabled: boolean;
+  initialSearchDefaultCategory: AmazonCaSearchIndex;
   initialSearchDefaultMinDiscount: number;
   initialCreatorsState: AmazonCreatorsRuntimeState;
   secrets: SystemStatus["secrets"];
@@ -182,6 +184,7 @@ export const AmazonTab = memo(function AmazonTab({
   initialStyleReference,
   initialWritingRules,
   initialCamelEnabled,
+  initialSearchDefaultCategory,
   initialSearchDefaultMinDiscount,
   initialCreatorsState,
   secrets,
@@ -199,6 +202,10 @@ export const AmazonTab = memo(function AmazonTab({
   });
   const [camelEnabled, setCamelEnabled] = useState<boolean>(initialCamelEnabled);
   const [savingCamelToggle, setSavingCamelToggle] = useState(false);
+  const [searchDefaultCategory, setSearchDefaultCategory] = useState<AmazonCaSearchIndex>(
+    initialSearchDefaultCategory
+  );
+  const [savingDefaultCategory, setSavingDefaultCategory] = useState(false);
   const [searchDefaultMinDiscount, setSearchDefaultMinDiscount] = useState<number>(
     initialSearchDefaultMinDiscount
   );
@@ -255,6 +262,13 @@ export const AmazonTab = memo(function AmazonTab({
   const hiddenIdsRef = useRef<Set<string>>(new Set());
   const prevRemovedSeqRef = useRef<number>(removedDealNotice?.seq ?? 0);
   const rulesListRef = useRef<HTMLDivElement | null>(null);
+  const styleDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (styleDebounceRef.current) window.clearTimeout(styleDebounceRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     setStyleDraft(initialStyleReference);
@@ -267,6 +281,10 @@ export const AmazonTab = memo(function AmazonTab({
   useEffect(() => {
     setCamelEnabled(initialCamelEnabled);
   }, [initialCamelEnabled]);
+
+  useEffect(() => {
+    setSearchDefaultCategory(initialSearchDefaultCategory);
+  }, [initialSearchDefaultCategory]);
 
   useEffect(() => {
     setSearchDefaultMinDiscount(initialSearchDefaultMinDiscount);
@@ -503,6 +521,24 @@ export const AmazonTab = memo(function AmazonTab({
     await loadDeals({ silent: true });
   }, [onRefreshStatus, loadDeals]);
 
+  async function handleChangeSearchDefaultCategory(next: AmazonCaSearchIndex) {
+    const prev = searchDefaultCategory;
+    setSearchDefaultCategory(next);
+    setSavingDefaultCategory(true);
+    try {
+      await api.updateSettings({ amazonSearchDefaultCategory: next });
+      await onRefreshStatus();
+      const label =
+        AMAZON_CREATORS_SEARCH_CATEGORIES.find((c) => c.value === next)?.label ?? "全部分類";
+      notify("success", `已將官方搜尋預設分頁設為「${label}」`);
+    } catch (err) {
+      setSearchDefaultCategory(prev);
+      notify("error", err instanceof Error ? err.message : "更新預設分頁失敗");
+    } finally {
+      setSavingDefaultCategory(false);
+    }
+  }
+
   async function handleChangeSearchDefaultMinDiscount(next: number) {
     const prev = searchDefaultMinDiscount;
     setSearchDefaultMinDiscount(next);
@@ -521,12 +557,54 @@ export const AmazonTab = memo(function AmazonTab({
     }
   }
 
+  async function persistAmazonStyleSettings(nextStyle: string, nextRules: string[]) {
+    const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+    setSavingStyle(true);
+    try {
+      await api.updateSettings({
+        amazonStyleReference: nextStyle,
+        amazonWritingRules: cleaned,
+      });
+      onStyleSettingsSaved(nextStyle, cleaned);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "自動儲存 Amazon 風格設定失敗");
+    } finally {
+      setSavingStyle(false);
+    }
+  }
+
+  function scheduleAmazonStyleSave(nextStyle: string, nextRules: string[], immediate = false) {
+    if (styleDebounceRef.current) {
+      window.clearTimeout(styleDebounceRef.current);
+      styleDebounceRef.current = null;
+    }
+    if (immediate) {
+      void persistAmazonStyleSettings(nextStyle, nextRules);
+      return;
+    }
+    styleDebounceRef.current = window.setTimeout(() => {
+      styleDebounceRef.current = null;
+      void persistAmazonStyleSettings(nextStyle, nextRules);
+    }, 550);
+  }
+
+  function closeStyleModal() {
+    if (styleDebounceRef.current) {
+      window.clearTimeout(styleDebounceRef.current);
+      styleDebounceRef.current = null;
+      void persistAmazonStyleSettings(styleDraft, rulesDraft);
+    }
+    setStyleModalOpen(false);
+  }
+
   function handleAddAmazonRule(e: React.FormEvent) {
     e.preventDefault();
     const text = newRuleText.trim();
     if (!text) return;
-    setRulesDraft((prev) => [...prev, text]);
+    const nextRules = [...rulesDraft, text].slice(0, 30);
+    setRulesDraft(nextRules);
     setNewRuleText("");
+    scheduleAmazonStyleSave(styleDraft, nextRules, true);
     requestAnimationFrame(() => {
       const el = rulesListRef.current;
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -535,56 +613,23 @@ export const AmazonTab = memo(function AmazonTab({
 
   function handleSaveEditedAmazonRule(index: number) {
     const text = editingRuleText.trim();
-    if (!text) {
-      setRulesDraft((prev) => prev.filter((_, i) => i !== index));
-    } else {
-      setRulesDraft((prev) => prev.map((r, i) => (i === index ? text : r)));
-    }
+    const nextRules = !text
+      ? rulesDraft.filter((_, i) => i !== index)
+      : rulesDraft.map((r, i) => (i === index ? text : r));
+    setRulesDraft(nextRules);
     setEditingRuleIdx(null);
+    scheduleAmazonStyleSave(styleDraft, nextRules, true);
   }
 
   function handleDeleteAmazonRule(index: number) {
-    setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    const nextRules = rulesDraft.filter((_, i) => i !== index);
+    setRulesDraft(nextRules);
     if (editingRuleIdx === index) {
       setEditingRuleIdx(null);
     } else if (editingRuleIdx !== null && editingRuleIdx > index) {
       setEditingRuleIdx(editingRuleIdx - 1);
     }
-  }
-
-  async function handleSaveStyleReference() {
-    let finalRules = [...rulesDraft];
-    if (editingRuleIdx !== null && editingRuleIdx < finalRules.length) {
-      const edited = editingRuleText.trim();
-      if (edited) {
-        finalRules[editingRuleIdx] = edited;
-      } else {
-        finalRules = finalRules.filter((_, i) => i !== editingRuleIdx);
-      }
-    }
-    const pendingNew = newRuleText.trim();
-    if (pendingNew) {
-      finalRules.push(pendingNew);
-    }
-    finalRules = finalRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
-
-    setSavingStyle(true);
-    try {
-      await api.updateSettings({
-        amazonStyleReference: styleDraft,
-        amazonWritingRules: finalRules,
-      });
-      setRulesDraft(finalRules);
-      setNewRuleText("");
-      setEditingRuleIdx(null);
-      onStyleSettingsSaved(styleDraft, finalRules);
-      notify("success", "已儲存 Amazon 帖文風格與生成風格清單");
-      setStyleModalOpen(false);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存風格設定失敗");
-    } finally {
-      setSavingStyle(false);
-    }
+    scheduleAmazonStyleSave(styleDraft, nextRules, true);
   }
 
   async function handleDeleteDeal(deal: AmazonDeal) {
@@ -1018,6 +1063,7 @@ export const AmazonTab = memo(function AmazonTab({
       {viewMode === "search" ? (
         <AmazonOfficialSearchPanel
           creatorsState={creatorsState}
+          defaultCategory={searchDefaultCategory}
           defaultMinDiscount={searchDefaultMinDiscount}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onStateChange={setCreatorsState}
@@ -1161,11 +1207,15 @@ export const AmazonTab = memo(function AmazonTab({
                 <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
                   Amazon 分頁設定
                 </h3>
+                {savingStyle && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                    <Loader2 className="h-3 w-3 animate-spin" /> 儲存中
+                  </span>
+                )}
               </div>
               <button
                 type="button"
-                disabled={savingStyle}
-                onClick={() => setStyleModalOpen(false)}
+                onClick={closeStyleModal}
                 title="關閉"
                 aria-label="關閉"
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
@@ -1238,49 +1288,65 @@ export const AmazonTab = memo(function AmazonTab({
                 notify={notify}
               />
 
-              {/* Section 2.5: Official Search Default Filter */}
-              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
+              {/* Section 2.5: Official Search Defaults (Category + Discount) */}
+              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2 min-w-0">
                     <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
                       <Search className="h-4 w-4" />
                     </div>
-                    <div>
-                      <h4 className="text-sm font-semibold text-slate-900">
-                        官方搜尋分類預設折扣
-                      </h4>
-                      <p className="text-[11px] text-slate-500">
-                        開啟「官方搜尋」與切換分類分頁時套用的預設最低折扣條件
-                      </p>
-                    </div>
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      官方搜尋預設設定
+                    </h4>
                   </div>
 
-                  <select
-                    aria-label="官方搜尋預設最低折扣"
-                    disabled={savingDefaultDiscount}
-                    value={searchDefaultMinDiscount}
-                    onChange={(e) =>
-                      void handleChangeSearchDefaultMinDiscount(Number(e.target.value))
-                    }
-                    className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-                  >
-                    {AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                      <span>預設分頁</span>
+                      <select
+                        aria-label="官方搜尋預設分頁"
+                        disabled={savingDefaultCategory}
+                        value={searchDefaultCategory}
+                        onChange={(e) =>
+                          void handleChangeSearchDefaultCategory(
+                            e.target.value as AmazonCaSearchIndex
+                          )
+                        }
+                        className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                      >
+                        {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => (
+                          <option key={cat.value} value={cat.value}>
+                            {cat.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+                      <span>預設折扣</span>
+                      <select
+                        aria-label="官方搜尋預設最低折扣"
+                        disabled={savingDefaultDiscount}
+                        value={searchDefaultMinDiscount}
+                        onChange={(e) =>
+                          void handleChangeSearchDefaultMinDiscount(Number(e.target.value))
+                        }
+                        className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                      >
+                        {AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                 </div>
               </section>
 
               {/* Section 3: Amazon Post Style Reference & Writing Rules */}
               <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h4 className="text-sm font-semibold text-slate-900">Amazon 帖文風格設定</h4>
-                  <span className="text-[11px] text-slate-400">
-                    修改下方風格參考或規則清單後，請點擊右下角儲存
-                  </span>
-                </div>
+                <h4 className="text-sm font-semibold text-slate-900">Amazon 帖文風格設定</h4>
 
                 <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
                   {/* Left: Amazon Style Reference Textarea */}
@@ -1291,7 +1357,12 @@ export const AmazonTab = memo(function AmazonTab({
                     <textarea
                       rows={9}
                       value={styleDraft}
-                      onChange={(e) => setStyleDraft(e.target.value)}
+                      onChange={(e) => {
+                        const next = e.target.value;
+                        setStyleDraft(next);
+                        scheduleAmazonStyleSave(next, rulesDraft, false);
+                      }}
+                      onBlur={() => scheduleAmazonStyleSave(styleDraft, rulesDraft, true)}
                       placeholder="貼上希望 Gemini 模仿的 Amazon 帖文範例、排版格式或語氣要求..."
                       className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
                     />
@@ -1414,33 +1485,6 @@ export const AmazonTab = memo(function AmazonTab({
                   </div>
                 </div>
               </section>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
-              <button
-                type="button"
-                disabled={savingStyle}
-                onClick={() => setStyleModalOpen(false)}
-                title="關閉"
-                aria-label="關閉"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-              >
-                <X className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                disabled={savingStyle}
-                onClick={() => void handleSaveStyleReference()}
-                title="儲存 Amazon 帖文風格設定"
-                aria-label="儲存 Amazon 帖文風格設定"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {savingStyle ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Save className="h-4 w-4" />
-                )}
-              </button>
             </div>
           </div>
         </div>

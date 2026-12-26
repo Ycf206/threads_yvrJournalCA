@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,7 +8,6 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Loader2,
-  Save,
   X,
 } from "lucide-react";
 import {
@@ -48,7 +47,11 @@ export function ApprovalSettingsModal({
   const [topicTag, setTopicTag] = useState(settings.topicTag || DEFAULT_TOPIC_TAG);
   const [topicMenuOpen, setTopicMenuOpen] = useState(false);
   const [customInstruction, setCustomInstruction] = useState(settings.customInstruction);
-  const [saving, setSaving] = useState(false);
+  const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
+
+  const debounceTimerRef = useRef<number | null>(null);
+  const savedHideTimerRef = useRef<number | null>(null);
+  const saveSeqRef = useRef(0);
 
   const feedSources = useMemo(
     () =>
@@ -66,62 +69,151 @@ export function ApprovalSettingsModal({
     setTopicTag(settings.topicTag || DEFAULT_TOPIC_TAG);
     setCustomInstruction(settings.customInstruction);
     setTopicMenuOpen(false);
+    setAutoSaveState("idle");
   }, [open, settings]);
 
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) window.clearTimeout(debounceTimerRef.current);
+      if (savedHideTimerRef.current) window.clearTimeout(savedHideTimerRef.current);
+    };
+  }, []);
+
+  const persistSnapshot = useCallback(
+    async (draft: {
+      enabled: boolean;
+      sourceIds: string[];
+      dailyLimitRaw: string;
+      includeSourceUrl: boolean;
+      linkInFirstReply: boolean;
+      topicTag: string;
+      customInstruction: string;
+    }) => {
+      const parsedLimit = Number.parseInt(draft.dailyLimitRaw.trim(), 10);
+      const dailyLimit = Number.isFinite(parsedLimit)
+        ? Math.max(1, Math.min(50, parsedLimit))
+        : settings.dailyLimit;
+      const validIds = feedSources.map((s) => s.id);
+      const cleanedSourceIds = draft.sourceIds.filter((id) => validIds.includes(id));
+      const cleanedTopicTag = draft.topicTag.trim().slice(0, 80) || DEFAULT_TOPIC_TAG;
+      const cleanedInstruction = draft.customInstruction.trim().slice(0, 1000);
+      const effectiveFirstReply = draft.includeSourceUrl && draft.linkInFirstReply;
+
+      const seq = ++saveSeqRef.current;
+      setAutoSaveState("saving");
+      try {
+        await api.updateSettings({
+          approvalAutoEnabled: draft.enabled,
+          approvalSourceIds: cleanedSourceIds,
+          approvalDailyLimit: dailyLimit,
+          approvalIncludeSourceUrl: draft.includeSourceUrl,
+          approvalLinkInFirstReply: effectiveFirstReply,
+          approvalTopicTag: cleanedTopicTag,
+          approvalCustomInstruction: cleanedInstruction,
+        });
+
+        const next: ApprovalAutomationSettings = {
+          enabled: draft.enabled,
+          sourceIds: cleanedSourceIds,
+          dailyLimit,
+          includeSourceUrl: draft.includeSourceUrl,
+          linkInFirstReply: effectiveFirstReply,
+          topicTag: cleanedTopicTag,
+          customInstruction: cleanedInstruction,
+        };
+        onSaved(next);
+        if (seq === saveSeqRef.current) {
+          setAutoSaveState("saved");
+          if (savedHideTimerRef.current) window.clearTimeout(savedHideTimerRef.current);
+          savedHideTimerRef.current = window.setTimeout(() => setAutoSaveState("idle"), 1600);
+        }
+      } catch (err) {
+        if (seq === saveSeqRef.current) {
+          setAutoSaveState("idle");
+        }
+        notify("error", err instanceof Error ? err.message : "自動儲存審批設定失敗");
+      }
+    },
+    [feedSources, notify, onSaved, settings.dailyLimit]
+  );
+
+  const schedulePersist = useCallback(
+    (
+      draft: {
+        enabled: boolean;
+        sourceIds: string[];
+        dailyLimitRaw: string;
+        includeSourceUrl: boolean;
+        linkInFirstReply: boolean;
+        topicTag: string;
+        customInstruction: string;
+      },
+      immediate: boolean
+    ) => {
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (immediate) {
+        void persistSnapshot(draft);
+        return;
+      }
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null;
+        void persistSnapshot(draft);
+      }, 500);
+    },
+    [persistSnapshot]
+  );
+
   if (!open) return null;
+
+  const currentDraft = (
+    overrides?: Partial<{
+      enabled: boolean;
+      sourceIds: string[];
+      dailyLimitRaw: string;
+      includeSourceUrl: boolean;
+      linkInFirstReply: boolean;
+      topicTag: string;
+      customInstruction: string;
+    }>
+  ) => ({
+    enabled,
+    sourceIds: selectedSourceIds,
+    dailyLimitRaw: dailyLimitInput,
+    includeSourceUrl,
+    linkInFirstReply,
+    topicTag,
+    customInstruction,
+    ...overrides,
+  });
+
+  function handleClose() {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+      void persistSnapshot(currentDraft());
+    }
+    onClose();
+  }
 
   const selectedSet = new Set(selectedSourceIds);
   const availableSources = feedSources.filter((s) => !selectedSet.has(s.id));
   const whitelistedSources = feedSources.filter((s) => selectedSet.has(s.id));
 
+  function updateSourceIds(nextIds: string[]) {
+    setSelectedSourceIds(nextIds);
+    schedulePersist(currentDraft({ sourceIds: nextIds }), true);
+  }
+
   function addSourceToWhitelist(id: string) {
-    setSelectedSourceIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    if (selectedSourceIds.includes(id)) return;
+    updateSourceIds([...selectedSourceIds, id]);
   }
 
   function removeSourceFromWhitelist(id: string) {
-    setSelectedSourceIds((prev) => prev.filter((x) => x !== id));
-  }
-
-  async function handleSave() {
-    const parsedLimit = Number.parseInt(dailyLimitInput.trim(), 10);
-    const dailyLimit = Number.isFinite(parsedLimit)
-      ? Math.max(1, Math.min(50, parsedLimit))
-      : settings.dailyLimit;
-    const validIds = feedSources.map((s) => s.id);
-    const cleanedSourceIds = selectedSourceIds.filter((id) => validIds.includes(id));
-    const cleanedTopicTag = topicTag.trim().slice(0, 80) || DEFAULT_TOPIC_TAG;
-    const cleanedInstruction = customInstruction.trim().slice(0, 1000);
-    const effectiveFirstReply = includeSourceUrl && linkInFirstReply;
-
-    setSaving(true);
-    try {
-      await api.updateSettings({
-        approvalAutoEnabled: enabled,
-        approvalSourceIds: cleanedSourceIds,
-        approvalDailyLimit: dailyLimit,
-        approvalIncludeSourceUrl: includeSourceUrl,
-        approvalLinkInFirstReply: effectiveFirstReply,
-        approvalTopicTag: cleanedTopicTag,
-        approvalCustomInstruction: cleanedInstruction,
-      });
-
-      const next: ApprovalAutomationSettings = {
-        enabled,
-        sourceIds: cleanedSourceIds,
-        dailyLimit,
-        includeSourceUrl,
-        linkInFirstReply: effectiveFirstReply,
-        topicTag: cleanedTopicTag,
-        customInstruction: cleanedInstruction,
-      };
-      onSaved(next);
-      notify("success", "已儲存審批自動生成設定");
-      onClose();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存審批設定失敗");
-    } finally {
-      setSaving(false);
-    }
+    updateSourceIds(selectedSourceIds.filter((x) => x !== id));
   }
 
   return (
@@ -134,11 +226,23 @@ export function ApprovalSettingsModal({
             <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
               審批自動生成設定
             </h3>
+            {autoSaveState !== "idle" && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                {autoSaveState === "saving" ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" /> 儲存中
+                  </>
+                ) : (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-600" /> 已自動儲存
+                  </>
+                )}
+              </span>
+            )}
           </div>
           <button
             type="button"
-            disabled={saving}
-            onClick={onClose}
+            onClick={handleClose}
             title="關閉"
             aria-label="關閉"
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
@@ -156,7 +260,11 @@ export function ApprovalSettingsModal({
                 type="checkbox"
                 checked={enabled}
                 aria-label="啟用自動生成"
-                onChange={(e) => setEnabled(e.target.checked)}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setEnabled(next);
+                  schedulePersist(currentDraft({ enabled: next }), true);
+                }}
                 className="sr-only peer"
               />
               <span className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-emerald-500 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform peer-checked:after:translate-x-4" />
@@ -183,13 +291,19 @@ export function ApprovalSettingsModal({
                 inputMode="numeric"
                 aria-label="每日自動生成上限"
                 value={dailyLimitInput}
-                onChange={(e) => setDailyLimitInput(e.target.value.replace(/\D/g, ""))}
+                onChange={(e) => {
+                  const next = e.target.value.replace(/\D/g, "");
+                  setDailyLimitInput(next);
+                  schedulePersist(currentDraft({ dailyLimitRaw: next }), false);
+                }}
                 onBlur={() => {
                   const parsed = Number.parseInt(dailyLimitInput.trim(), 10);
                   const clamped = Number.isFinite(parsed)
                     ? Math.max(1, Math.min(50, parsed))
                     : settings.dailyLimit;
-                  setDailyLimitInput(String(clamped));
+                  const normalized = String(clamped);
+                  setDailyLimitInput(normalized);
+                  schedulePersist(currentDraft({ dailyLimitRaw: normalized }), true);
                 }}
                 placeholder="50"
                 className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-center font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
@@ -211,7 +325,7 @@ export function ApprovalSettingsModal({
                   <button
                     type="button"
                     disabled={availableSources.length === 0}
-                    onClick={() => setSelectedSourceIds(feedSources.map((s) => s.id))}
+                    onClick={() => updateSourceIds(feedSources.map((s) => s.id))}
                     title="全部加入白名單"
                     aria-label="全部加入白名單"
                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 disabled:opacity-35"
@@ -260,7 +374,7 @@ export function ApprovalSettingsModal({
                   <button
                     type="button"
                     disabled={whitelistedSources.length === 0}
-                    onClick={() => setSelectedSourceIds([])}
+                    onClick={() => updateSourceIds([])}
                     title="全部移出白名單"
                     aria-label="全部移出白名單"
                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-indigo-200 bg-white text-indigo-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-35"
@@ -311,59 +425,67 @@ export function ApprovalSettingsModal({
           {/* Row 3: Default Topic Tag */}
           <div className="relative">
             <label className="mb-1 block text-xs font-medium text-slate-700">預設主題標籤</label>
-              <div className="relative flex items-center">
-                <input
-                  type="text"
-                  role="combobox"
-                  aria-expanded={topicMenuOpen}
-                  value={topicTag}
-                  onFocus={() => setTopicMenuOpen(true)}
-                  onBlur={() => setTimeout(() => setTopicMenuOpen(false), 120)}
-                  onChange={(e) => setTopicTag(e.target.value)}
-                  placeholder={DEFAULT_TOPIC_TAG}
-                  className="w-full rounded-xl border border-slate-300 bg-white pl-2.5 pr-7 py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+            <div className="relative flex items-center">
+              <input
+                type="text"
+                role="combobox"
+                aria-expanded={topicMenuOpen}
+                value={topicTag}
+                onFocus={() => setTopicMenuOpen(true)}
+                onBlur={() => {
+                  setTimeout(() => setTopicMenuOpen(false), 120);
+                  schedulePersist(currentDraft(), true);
+                }}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setTopicTag(next);
+                  schedulePersist(currentDraft({ topicTag: next }), false);
+                }}
+                placeholder={DEFAULT_TOPIC_TAG}
+                className="w-full rounded-xl border border-slate-300 bg-white pl-2.5 pr-7 py-2 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
+              />
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="展開預設主題標籤"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setTopicMenuOpen((o) => !o);
+                }}
+                className="absolute right-1 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
                 />
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="展開預設主題標籤"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    setTopicMenuOpen((o) => !o);
-                  }}
-                  className="absolute right-1 inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <ChevronDown
-                    className={`h-3.5 w-3.5 transition-transform ${topicMenuOpen ? "rotate-180" : ""}`}
-                  />
-                </button>
+              </button>
+            </div>
+            {topicMenuOpen && (
+              <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
+                {PRESET_TOPIC_TAGS.map((tag) => {
+                  const active = topicTag.trim() === tag;
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        setTopicTag(tag);
+                        setTopicMenuOpen(false);
+                        schedulePersist(currentDraft({ topicTag: tag }), true);
+                      }}
+                      className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs ${
+                        active
+                          ? "bg-slate-100 font-semibold text-slate-900"
+                          : "text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <span>{tag}</span>
+                      {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
+                    </button>
+                  );
+                })}
               </div>
-              {topicMenuOpen && (
-                <div className="absolute left-0 right-0 z-20 mt-1 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-lg">
-                  {PRESET_TOPIC_TAGS.map((tag) => {
-                    const active = topicTag.trim() === tag;
-                    return (
-                      <button
-                        key={tag}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          setTopicTag(tag);
-                          setTopicMenuOpen(false);
-                        }}
-                        className={`flex w-full items-center justify-between px-3 py-1.5 text-left text-xs ${
-                          active
-                            ? "bg-slate-100 font-semibold text-slate-900"
-                            : "text-slate-700 hover:bg-slate-50"
-                        }`}
-                      >
-                        <span>{tag}</span>
-                        {active && <Check className="h-3.5 w-3.5 text-slate-900" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
@@ -387,16 +509,17 @@ export function ApprovalSettingsModal({
                     key={opt.id}
                     type="button"
                     onClick={() => {
-                      if (opt.id === "none") {
-                        setIncludeSourceUrl(false);
-                        setLinkInFirstReply(false);
-                      } else if (opt.id === "body") {
-                        setIncludeSourceUrl(true);
-                        setLinkInFirstReply(false);
-                      } else {
-                        setIncludeSourceUrl(true);
-                        setLinkInFirstReply(true);
-                      }
+                      const nextInclude = opt.id !== "none";
+                      const nextFirstReply = opt.id === "first_reply";
+                      setIncludeSourceUrl(nextInclude);
+                      setLinkInFirstReply(nextFirstReply);
+                      schedulePersist(
+                        currentDraft({
+                          includeSourceUrl: nextInclude,
+                          linkInFirstReply: nextFirstReply,
+                        }),
+                        true
+                      );
                     }}
                     className={`rounded-md px-2.5 py-1 font-medium transition ${
                       active
@@ -419,35 +542,16 @@ export function ApprovalSettingsModal({
             <textarea
               rows={3}
               value={customInstruction}
-              onChange={(e) => setCustomInstruction(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setCustomInstruction(next);
+                schedulePersist(currentDraft({ customInstruction: next }), false);
+              }}
+              onBlur={() => schedulePersist(currentDraft(), true)}
               placeholder="輸入自動生成時的額外要求（將搭配資訊風格清單與過往帖文一起執行，例：優先整理重點條列與確切價格／日期）..."
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base sm:text-xs leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
             />
           </div>
-        </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onClose}
-            title="取消"
-            aria-label="取消"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-          >
-            <X className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={() => void handleSave()}
-            title="儲存審批自動生成設定"
-            aria-label="儲存審批自動生成設定"
-            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-          </button>
         </div>
       </div>
     </div>

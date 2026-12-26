@@ -491,6 +491,10 @@ export interface AmazonCreatorsItemSummary {
   merchantName: string | null;
   isBuyBoxWinner: boolean | null;
   features: string[];
+  salesRank?: number | null;
+  salesRankCategory?: string | null;
+  starRating?: number | null;
+  reviewCount?: number | null;
 }
 
 export interface AmazonCreatorsTestResult {
@@ -647,6 +651,7 @@ export interface SystemStatus {
   amazonStyleReference: string;
   amazonWritingRules: string[];
   amazonCamelEnabled: boolean;
+  amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
   amazonCreators: AmazonCreatorsRuntimeState;
   eventStyleReference: string;

@@ -3637,6 +3637,38 @@ describe("Thread chain & first-reply link helpers", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("extracts official BrowseNodeInfo salesRank (preferring best category rank) and optional customerReviews in normalizeCreatorsItemSummary", () => {
+    const withSubRank = normalizeCreatorsItemSummary({
+      asin: "B0RANKTEST1",
+      itemInfo: { title: { displayValue: "Ninja Air Fryer" } },
+      browseNodeInfo: {
+        websiteSalesRank: { contextFreeName: "Home & Kitchen", salesRank: 45 },
+        browseNodes: [
+          { displayName: "Small Appliances", salesRank: 12 },
+          { displayName: "Air Fryers", salesRank: 3 },
+        ],
+      },
+      customerReviews: { starRating: { value: 4.7 }, count: 2345 },
+    });
+    expect(withSubRank?.salesRank).toBe(3);
+    expect(withSubRank?.salesRankCategory).toBe("Air Fryers");
+    expect(withSubRank?.starRating).toBe(4.7);
+    expect(withSubRank?.reviewCount).toBe(2345);
+
+    const withRootOnly = normalizeCreatorsItemSummary({
+      asin: "B0RANKTEST2",
+      itemInfo: { title: { displayValue: "Coffee Grinder" } },
+      browseNodeInfo: {
+        websiteSalesRank: { contextFreeName: "Home & Kitchen", salesRank: 128 },
+        browseNodes: [{ displayName: "Kitchen" }],
+      },
+    });
+    expect(withRootOnly?.salesRank).toBe(128);
+    expect(withRootOnly?.salesRankCategory).toBe("Home & Kitchen");
+    expect(withRootOnly?.starRating).toBeNull();
+    expect(withRootOnly?.reviewCount).toBeNull();
+  });
 });
 
 

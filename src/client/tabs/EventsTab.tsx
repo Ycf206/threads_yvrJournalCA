@@ -17,7 +17,6 @@ import {
   MapPin,
   Plus,
   RefreshCw,
-  Save,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -752,6 +751,45 @@ export const EventsTab = memo(function EventsTab({
     setListScope("day");
   }
 
+  const styleDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (styleDebounceRef.current) window.clearTimeout(styleDebounceRef.current);
+    };
+  }, []);
+
+  async function persistEventStyleSettings(nextStyle: string, nextRules: string[]) {
+    const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+    setSavingStyle(true);
+    try {
+      await api.updateSettings({
+        eventStyleReference: nextStyle,
+        eventWritingRules: cleaned,
+      });
+      onStyleSettingsSaved(nextStyle, cleaned);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "自動儲存活動風格設定失敗");
+    } finally {
+      setSavingStyle(false);
+    }
+  }
+
+  function scheduleEventStyleSave(nextStyle: string, nextRules: string[], immediate = false) {
+    if (styleDebounceRef.current) {
+      window.clearTimeout(styleDebounceRef.current);
+      styleDebounceRef.current = null;
+    }
+    if (immediate) {
+      void persistEventStyleSettings(nextStyle, nextRules);
+      return;
+    }
+    styleDebounceRef.current = window.setTimeout(() => {
+      styleDebounceRef.current = null;
+      void persistEventStyleSettings(nextStyle, nextRules);
+    }, 550);
+  }
+
   function openStyleModal() {
     setStyleDraft(initialStyleReference);
     setRulesDraft(initialWritingRules);
@@ -761,12 +799,23 @@ export const EventsTab = memo(function EventsTab({
     setStyleModalOpen(true);
   }
 
+  function closeStyleModal() {
+    if (styleDebounceRef.current) {
+      window.clearTimeout(styleDebounceRef.current);
+      styleDebounceRef.current = null;
+      void persistEventStyleSettings(styleDraft, rulesDraft);
+    }
+    setStyleModalOpen(false);
+  }
+
   function handleAddEventRule(e: React.FormEvent) {
     e.preventDefault();
     const text = newRuleText.trim();
     if (!text) return;
-    setRulesDraft((prev) => [...prev, text]);
+    const nextRules = [...rulesDraft, text].slice(0, 30);
+    setRulesDraft(nextRules);
     setNewRuleText("");
+    scheduleEventStyleSave(styleDraft, nextRules, true);
     requestAnimationFrame(() => {
       const el = rulesListRef.current;
       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -775,56 +824,23 @@ export const EventsTab = memo(function EventsTab({
 
   function handleSaveEditedEventRule(index: number) {
     const text = editingRuleText.trim();
-    if (!text) {
-      setRulesDraft((prev) => prev.filter((_, i) => i !== index));
-    } else {
-      setRulesDraft((prev) => prev.map((r, i) => (i === index ? text : r)));
-    }
+    const nextRules = !text
+      ? rulesDraft.filter((_, i) => i !== index)
+      : rulesDraft.map((r, i) => (i === index ? text : r));
+    setRulesDraft(nextRules);
     setEditingRuleIdx(null);
+    scheduleEventStyleSave(styleDraft, nextRules, true);
   }
 
   function handleDeleteEventRule(index: number) {
-    setRulesDraft((prev) => prev.filter((_, i) => i !== index));
+    const nextRules = rulesDraft.filter((_, i) => i !== index);
+    setRulesDraft(nextRules);
     if (editingRuleIdx === index) {
       setEditingRuleIdx(null);
     } else if (editingRuleIdx !== null && editingRuleIdx > index) {
       setEditingRuleIdx(editingRuleIdx - 1);
     }
-  }
-
-  async function handleSaveStyleSettings() {
-    let finalRules = [...rulesDraft];
-    if (editingRuleIdx !== null && editingRuleIdx < finalRules.length) {
-      const edited = editingRuleText.trim();
-      if (edited) {
-        finalRules[editingRuleIdx] = edited;
-      } else {
-        finalRules = finalRules.filter((_, i) => i !== editingRuleIdx);
-      }
-    }
-    const pendingNew = newRuleText.trim();
-    if (pendingNew) {
-      finalRules.push(pendingNew);
-    }
-    finalRules = finalRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
-
-    setSavingStyle(true);
-    try {
-      await api.updateSettings({
-        eventStyleReference: styleDraft,
-        eventWritingRules: finalRules,
-      });
-      setRulesDraft(finalRules);
-      setNewRuleText("");
-      setEditingRuleIdx(null);
-      onStyleSettingsSaved(styleDraft, finalRules);
-      notify("success", "已儲存活動帖文風格與生成風格清單");
-      setStyleModalOpen(false);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存活動風格設定失敗");
-    } finally {
-      setSavingStyle(false);
-    }
+    scheduleEventStyleSave(styleDraft, nextRules, true);
   }
 
   async function handleToggleEventDetail(item: FeedItem, detail: ParsedEventDetailData) {
@@ -1772,11 +1788,15 @@ export const EventsTab = memo(function EventsTab({
                 <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
                   活動帖文風格設定
                 </h3>
+                {savingStyle && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                    <Loader2 className="h-3 w-3 animate-spin" /> 儲存中
+                  </span>
+                )}
               </div>
               <button
                 type="button"
-                disabled={savingStyle}
-                onClick={() => setStyleModalOpen(false)}
+                onClick={closeStyleModal}
                 title="關閉"
                 aria-label="關閉"
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
@@ -1795,7 +1815,12 @@ export const EventsTab = memo(function EventsTab({
                   <textarea
                     rows={10}
                     value={styleDraft}
-                    onChange={(e) => setStyleDraft(e.target.value)}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setStyleDraft(next);
+                      scheduleEventStyleSave(next, rulesDraft, false);
+                    }}
+                    onBlur={() => scheduleEventStyleSave(styleDraft, rulesDraft, true)}
                     placeholder="貼上希望 Gemini 統一模仿的活動帖文範例、排版格式或語氣要求..."
                     className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
                   />
@@ -1917,33 +1942,6 @@ export const EventsTab = memo(function EventsTab({
                   </div>
                 </div>
               </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
-              <button
-                type="button"
-                disabled={savingStyle}
-                onClick={() => setStyleModalOpen(false)}
-                title="取消"
-                aria-label="取消"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-              >
-                <X className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                disabled={savingStyle}
-                onClick={() => void handleSaveStyleSettings()}
-                title="儲存活動風格設定"
-                aria-label="儲存活動風格設定"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {savingStyle ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Save className="h-4 w-4" />
-                )}
-              </button>
             </div>
           </div>
         </div>
