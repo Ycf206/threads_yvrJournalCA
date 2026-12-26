@@ -604,6 +604,30 @@ export const AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS = [
   { value: 50, label: "50% 以上" },
 ] as const;
 
+export const AMAZON_HISTORY_RETENTION_OPTIONS = [
+  { value: 7, label: "7 天" },
+  { value: 30, label: "30 天" },
+  { value: 90, label: "90 天" },
+  { value: 180, label: "180 天" },
+  { value: 365, label: "365 天" },
+  { value: 0, label: "永久保留" },
+] as const;
+
+export type AmazonPublishSourceType = "camel" | "search" | "manual";
+
+export interface AmazonPublishHistoryItem {
+  id: string;
+  source_type: AmazonPublishSourceType;
+  asin: string | null;
+  product_title: string;
+  product_url: string | null;
+  threads_post_id: string | null;
+  threads_permalink: string | null;
+  post_id: string | null;
+  published_at: string;
+  created_at: string;
+}
+
 export type AmazonCreatorsSortBy =
   | ""
   | "Price:LowToHigh"
@@ -653,6 +677,7 @@ export interface SystemStatus {
   amazonCamelEnabled: boolean;
   amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
+  amazonHistoryRetentionDays: number;
   amazonCreators: AmazonCreatorsRuntimeState;
   eventStyleReference: string;
   eventWritingRules: string[];

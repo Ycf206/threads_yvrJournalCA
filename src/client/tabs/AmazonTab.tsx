@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Edit3,
   Flame,
   History,
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
+  AMAZON_HISTORY_RETENTION_OPTIONS,
   AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS,
   type AmazonCaSearchIndex,
   type AmazonCreatorsRuntimeState,
@@ -35,6 +37,7 @@ import {
 import { api } from "../api";
 import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
 import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
+import { AmazonPublishHistoryPanel } from "../components/AmazonPublishHistoryPanel";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime } from "../utils";
 
@@ -170,6 +173,7 @@ interface AmazonTabProps {
   initialCamelEnabled: boolean;
   initialSearchDefaultCategory: AmazonCaSearchIndex;
   initialSearchDefaultMinDiscount: number;
+  initialHistoryRetentionDays: number;
   initialCreatorsState: AmazonCreatorsRuntimeState;
   secrets: SystemStatus["secrets"];
   refreshSignal: number;
@@ -186,6 +190,7 @@ export const AmazonTab = memo(function AmazonTab({
   initialCamelEnabled,
   initialSearchDefaultCategory,
   initialSearchDefaultMinDiscount,
+  initialHistoryRetentionDays,
   initialCreatorsState,
   secrets,
   refreshSignal,
@@ -210,9 +215,13 @@ export const AmazonTab = memo(function AmazonTab({
     initialSearchDefaultMinDiscount
   );
   const [savingDefaultDiscount, setSavingDefaultDiscount] = useState(false);
+  const [historyRetentionDays, setHistoryRetentionDays] = useState<number>(
+    initialHistoryRetentionDays
+  );
+  const [savingHistoryRetention, setSavingHistoryRetention] = useState(false);
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
-  const [viewMode, setViewMode] = useState<"deals" | "search">(() =>
+  const [viewMode, setViewMode] = useState<"deals" | "search" | "history">(() =>
     !initialCamelEnabled && initialCreatorsState.status === "active" ? "search" : "deals"
   );
   const [hideOutOfStock, setHideOutOfStock] = useState<boolean>(() => readPersistedHideOutOfStock());
@@ -289,6 +298,10 @@ export const AmazonTab = memo(function AmazonTab({
   useEffect(() => {
     setSearchDefaultMinDiscount(initialSearchDefaultMinDiscount);
   }, [initialSearchDefaultMinDiscount]);
+
+  useEffect(() => {
+    setHistoryRetentionDays(initialHistoryRetentionDays);
+  }, [initialHistoryRetentionDays]);
 
   useEffect(() => {
     setCreatorsState(initialCreatorsState);
@@ -554,6 +567,25 @@ export const AmazonTab = memo(function AmazonTab({
       notify("error", err instanceof Error ? err.message : "更新預設折扣失敗");
     } finally {
       setSavingDefaultDiscount(false);
+    }
+  }
+
+  async function handleChangeHistoryRetentionDays(next: number) {
+    const prev = historyRetentionDays;
+    setHistoryRetentionDays(next);
+    setSavingHistoryRetention(true);
+    try {
+      await api.updateSettings({ amazonHistoryRetentionDays: next });
+      await onRefreshStatus();
+      const label =
+        AMAZON_HISTORY_RETENTION_OPTIONS.find((o) => o.value === next)?.label ??
+        (next === 0 ? "永久保留" : `${next} 天`);
+      notify("success", `已將發佈記錄保存期限設為「${label}」`);
+    } catch (err) {
+      setHistoryRetentionDays(prev);
+      notify("error", err instanceof Error ? err.message : "更新發佈記錄保存期限失敗");
+    } finally {
+      setSavingHistoryRetention(false);
     }
   }
 
@@ -953,6 +985,18 @@ export const AmazonTab = memo(function AmazonTab({
               }`}
             />
           </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("history")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              viewMode === "history"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            }`}
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            <span>發佈記錄</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -1068,6 +1112,13 @@ export const AmazonTab = memo(function AmazonTab({
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onStateChange={setCreatorsState}
           onSwitchToDeals={() => setViewMode("deals")}
+          onOpenSettings={openStyleModal}
+          notify={notify}
+        />
+      ) : viewMode === "history" ? (
+        <AmazonPublishHistoryPanel
+          retentionDays={historyRetentionDays}
+          refreshSignal={refreshSignal}
           onOpenSettings={openStyleModal}
           notify={notify}
         />
@@ -1265,16 +1316,11 @@ export const AmazonTab = memo(function AmazonTab({
                   </button>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 leading-relaxed">
-                  <p>
-                    開啟後依排程同步三個加拿大優惠 RSS（即時降價每 10 分鐘／熱門商品每 1 小時／每日降價每 6 小時）；關閉後完全暫停排程與自動請求。
-                  </p>
-                  {lastSyncedAt && (
-                    <span className="shrink-0 text-slate-400">
-                      上次同步：{formatVancouverTime(lastSyncedAt)}
-                    </span>
-                  )}
-                </div>
+                {lastSyncedAt && (
+                  <div className="flex items-center justify-end text-[11px] text-slate-400">
+                    <span>上次同步：{formatVancouverTime(lastSyncedAt)}</span>
+                  </div>
+                )}
               </section>
 
               {/* Section 2: Amazon Creators API (moved from global SettingsTab) */}
@@ -1341,6 +1387,36 @@ export const AmazonTab = memo(function AmazonTab({
                       </select>
                     </label>
                   </div>
+                </div>
+              </section>
+
+              {/* Section 2.75: Publish History Retention */}
+              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600">
+                      <ClipboardList className="h-4 w-4" />
+                    </div>
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      發佈記錄保存期限
+                    </h4>
+                  </div>
+
+                  <select
+                    aria-label="發佈記錄保存期限"
+                    disabled={savingHistoryRetention}
+                    value={historyRetentionDays}
+                    onChange={(e) =>
+                      void handleChangeHistoryRetentionDays(Number(e.target.value))
+                    }
+                    className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                  >
+                    {AMAZON_HISTORY_RETENTION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </section>
 

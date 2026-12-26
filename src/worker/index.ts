@@ -9,6 +9,7 @@ import {
   type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
+  type AmazonPublishSourceType,
   type AmazonStructuredFields,
   type AnalyticsSummary,
   type ApprovalItem,
@@ -56,7 +57,9 @@ import {
   AMAZON_DEAL_FEEDS,
   getAmazonTombstoneCutoffDate,
   isAmazonFeedDue,
+  listAmazonPublishHistory,
   listTodayAmazonDeals,
+  pruneExpiredAmazonPublishHistory,
   syncAmazonDeals,
 } from "./services/amazonDeals";
 import {
@@ -407,6 +410,7 @@ async function buildSystemStatusFromData(
     amazonCamelEnabled: settings.amazon_camel_enabled,
     amazonSearchDefaultCategory: settings.amazon_search_default_category,
     amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
+    amazonHistoryRetentionDays: settings.amazon_history_retention_days,
     amazonCreators: computeAmazonCreatorsRuntimeState(env, {
       enabled: settings.amazon_creators_enabled,
       cooldownUntil: settings.amazon_creators_cooldown_until,
@@ -762,6 +766,7 @@ app.put("/api/settings", async (c) => {
     amazonCamelEnabled: boolean;
     amazonSearchDefaultCategory: string;
     amazonSearchDefaultMinDiscount: number;
+    amazonHistoryRetentionDays: number;
     amazonCreatorsEnabled: boolean;
     eventStyleReference: string;
     eventWritingRules: string[];
@@ -783,6 +788,7 @@ app.put("/api/settings", async (c) => {
 
   const updates: Array<[string, string]> = [];
   let updatedLogRetentionDays: number | null = null;
+  let updatedAmazonHistoryRetentionDays: number | null = null;
   if (typeof body.crawlerEnabled === "boolean") {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
   }
@@ -844,6 +850,12 @@ app.put("/api/settings", async (c) => {
     const val = Math.round(body.amazonSearchDefaultMinDiscount);
     const normalized = [0, 15, 25, 40, 50].includes(val) ? val : 0;
     updates.push(["amazon_search_default_min_discount", String(normalized)]);
+  }
+  if (typeof body.amazonHistoryRetentionDays === "number") {
+    const val = Math.round(body.amazonHistoryRetentionDays);
+    const normalized = [0, 7, 30, 90, 180, 365].includes(val) ? val : 90;
+    updatedAmazonHistoryRetentionDays = normalized;
+    updates.push(["amazon_history_retention_days", String(normalized)]);
   }
   if (typeof body.amazonCreatorsEnabled === "boolean") {
     updates.push(["amazon_creators_enabled", String(body.amazonCreatorsEnabled)]);
@@ -917,6 +929,13 @@ app.put("/api/settings", async (c) => {
   let prunedLogsCount: number | undefined;
   if (updatedLogRetentionDays !== null) {
     prunedLogsCount = await pruneExpiredLogs(c.env.DB, updatedLogRetentionDays);
+  }
+  if (updatedAmazonHistoryRetentionDays !== null && updatedAmazonHistoryRetentionDays > 0) {
+    try {
+      await pruneExpiredAmazonPublishHistory(c.env.DB, updatedAmazonHistoryRetentionDays);
+    } catch {
+      // Ignore if table migration is not yet applied
+    }
   }
 
   await writeLog(c.env.DB, "info", "system", "已更新系統設定", {
@@ -3640,6 +3659,54 @@ app.post("/api/amazon/deals/:id/restore", async (c) => {
   return c.json({ ok: true, deal: restored ?? existing, restoredIds });
 });
 
+app.get("/api/amazon/history", async (c) => {
+  const search = c.req.query("search")?.trim() || "";
+  const rawSourceType = c.req.query("sourceType")?.trim() || "";
+  const sourceType: "" | AmazonPublishSourceType =
+    rawSourceType === "camel" || rawSourceType === "search" || rawSourceType === "manual"
+      ? rawSourceType
+      : "";
+  const limit = Math.max(1, Math.min(100, Number(c.req.query("limit") ?? "30") || 30));
+  const offset = Math.max(0, Number(c.req.query("offset") ?? "0") || 0);
+
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const retentionDays = settings.amazon_history_retention_days;
+  if (retentionDays > 0) {
+    try {
+      await pruneExpiredAmazonPublishHistory(c.env.DB, retentionDays);
+    } catch {
+      // Ignore if table not yet migrated
+    }
+  }
+
+  const listed = await listAmazonPublishHistory(c.env.DB, {
+    search,
+    sourceType,
+    limit,
+    offset,
+  });
+  return c.json({
+    ...listed,
+    limit,
+    offset,
+    retentionDays,
+  });
+});
+
+app.delete("/api/amazon/history/:id", async (c) => {
+  const id = c.req.param("id");
+  const existing = await c.env.DB.prepare(
+    `SELECT id, product_title FROM amazon_publish_history WHERE id = ?`
+  )
+    .bind(id)
+    .first<{ id: string; product_title: string }>();
+  if (!existing) {
+    return c.json({ error: "找不到該筆 Amazon 發佈記錄" }, 404);
+  }
+  await c.env.DB.prepare(`DELETE FROM amazon_publish_history WHERE id = ?`).bind(id).run();
+  return c.json({ ok: true, id });
+});
+
 app.post("/api/amazon/generate", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     styleReference?: string;
@@ -4159,6 +4226,12 @@ app.post("/api/posts/publish", async (c) => {
     feed_item_id?: string | null;
     flipp_flyer_id?: string | null;
     amazon_deal_id?: string | null;
+    amazon_publish?: {
+      source_type?: AmazonPublishSourceType;
+      product_title?: string | null;
+      product_url?: string | null;
+      asin?: string | null;
+    } | null;
     media_type?: "TEXT" | "IMAGE";
     image_url?: string | null;
     image_urls?: string[] | null;
@@ -4514,6 +4587,64 @@ app.post("/api/posts/publish", async (c) => {
     }
 
     await c.env.DB.batch(batch);
+
+    // Record published Amazon item (from Camel, Official Search, or Manual New) into amazon_publish_history
+    const amazonPublishMeta =
+      body.amazon_publish && typeof body.amazon_publish === "object" ? body.amazon_publish : null;
+    if (amazonPublishMeta || requestedAmazonDealId) {
+      try {
+        const rawSource = amazonPublishMeta?.source_type;
+        const sourceType: AmazonPublishSourceType =
+          rawSource === "camel" || rawSource === "search" || rawSource === "manual"
+            ? rawSource
+            : requestedAmazonDealId
+              ? "camel"
+              : "manual";
+        const firstAsin =
+          amazonPublishMeta?.asin?.trim()?.toUpperCase() ||
+          [...amazonAsinHints][0] ||
+          null;
+        const productTitle =
+          amazonPublishMeta?.product_title?.trim().slice(0, 300) ||
+          rawBody
+            .split("\n")
+            .map((line) => line.trim())
+            .find(Boolean)
+            ?.slice(0, 200) ||
+          "Amazon 商品";
+        const productUrl =
+          amazonPublishMeta?.product_url?.trim() ||
+          trimmedSourceUrl ||
+          (firstAsin ? `https://www.amazon.ca/dp/${firstAsin}` : null);
+        const historyId = `amzh_${crypto.randomUUID()}`;
+        await c.env.DB.prepare(
+          `INSERT INTO amazon_publish_history (
+            id, source_type, asin, product_title, product_url,
+            threads_post_id, threads_permalink, post_id, published_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            historyId,
+            sourceType,
+            firstAsin,
+            productTitle,
+            productUrl,
+            published.threadsPostId,
+            published.permalink,
+            postId,
+            now,
+            now
+          )
+          .run();
+      } catch (histErr) {
+        console.error(
+          JSON.stringify({
+            message: "amazon_publish_history insert failed",
+            error: histErr instanceof Error ? histErr.message : String(histErr),
+          })
+        );
+      }
+    }
 
     const publishedRepliesCount = chainResult.replyIds.length;
     const replySummaryNote =
@@ -5037,7 +5168,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
-  // 1.6 Ensure Amazon Deals RSS daily rollover purge & refresh
+  // 1.6 Ensure Amazon Deals RSS daily rollover purge & refresh + prune expired Amazon publish history
   try {
     await syncAmazonDeals(env.DB, { env, manual: false });
   } catch (err) {
@@ -5047,6 +5178,29 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
       "amazon",
       `每日排程同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
     );
+  }
+  if (settings.amazon_history_retention_days > 0) {
+    try {
+      const prunedHistory = await pruneExpiredAmazonPublishHistory(
+        env.DB,
+        settings.amazon_history_retention_days
+      );
+      if (prunedHistory > 0) {
+        await writeLog(
+          env.DB,
+          "info",
+          "amazon",
+          `每日排程自動清理 ${prunedHistory} 筆超過 ${settings.amazon_history_retention_days} 天的 Amazon 發佈記錄`
+        );
+      }
+    } catch (err) {
+      await writeLog(
+        env.DB,
+        "warn",
+        "amazon",
+        `每日排程清理過期 Amazon 發佈記錄失敗：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   // 1.7 Clean up expired approval queue drafts from previous Vancouver calendar days

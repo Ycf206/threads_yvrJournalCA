@@ -566,12 +566,41 @@ export function AmazonEditorModal({
       const finalMediaType = media.images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
       const persistedDealId = deal?.id?.trim() ? deal.id : null;
+      const amazonSourceType: "camel" | "search" | "manual" = persistedDealId
+        ? "camel"
+        : deal
+          ? "search"
+          : "manual";
+      const resolvedAsin =
+        liveVerify.item?.asin?.trim() || deal?.asin?.trim() || null;
+      const resolvedProductTitle =
+        productTitle.trim() ||
+        deal?.title?.trim() ||
+        liveVerify.item?.title?.trim() ||
+        content
+          .split("\n")
+          .map((l) => l.trim())
+          .find(Boolean)
+          ?.slice(0, 120) ||
+        "Amazon 商品";
+      const resolvedProductUrl =
+        cleanPaidLink ||
+        deal?.affiliate_url ||
+        liveVerify.item?.detailPageUrl ||
+        deal?.amazon_url ||
+        (resolvedAsin ? `https://www.amazon.ca/dp/${resolvedAsin}` : null);
 
       const res = await api.publishDirectPost({
         content,
         channel_id: selectedChannel?.id ?? null,
         feed_item_id: null,
         amazon_deal_id: persistedDealId,
+        amazon_publish: {
+          source_type: amazonSourceType,
+          product_title: resolvedProductTitle,
+          product_url: resolvedProductUrl,
+          asin: resolvedAsin,
+        },
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
         image_urls: finalUrls,
@@ -619,6 +648,8 @@ export function AmazonEditorModal({
     charCount,
     selectedChannel?.id,
     deal,
+    liveVerify.item,
+    productTitle,
     linkPreview.activeLinkAttachment,
     cleanPaidLink,
     appendPaidLinkToBody,

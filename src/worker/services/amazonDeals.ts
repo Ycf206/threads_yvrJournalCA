@@ -1,4 +1,9 @@
-import type { AmazonDeal, AmazonDealFeedKey } from "../../shared/types";
+import type {
+  AmazonDeal,
+  AmazonDealFeedKey,
+  AmazonPublishHistoryItem,
+  AmazonPublishSourceType,
+} from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { upsertSettingsBatch } from "../lib/settings";
 import { getVancouverDateString } from "../lib/time";
@@ -869,3 +874,71 @@ export async function listTodayAmazonDeals(
   const { recent, daily } = deduplicateRecentAgainstDaily(rawRecent, rawDaily);
   return { popular, recent, daily, todayDate };
 }
+
+export async function pruneExpiredAmazonPublishHistory(
+  db: D1Database,
+  retentionDays: number,
+  now: Date = new Date()
+): Promise<number> {
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+    return 0;
+  }
+  const cutoffIso = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
+  const res = await db
+    .prepare(`DELETE FROM amazon_publish_history WHERE published_at < ?`)
+    .bind(cutoffIso)
+    .run();
+  return Number(res.meta?.changes ?? 0);
+}
+
+export async function listAmazonPublishHistory(
+  db: D1Database,
+  options?: {
+    search?: string;
+    sourceType?: "" | AmazonPublishSourceType;
+    limit?: number;
+    offset?: number;
+  }
+): Promise<{ items: AmazonPublishHistoryItem[]; total: number }> {
+  const search = options?.search?.trim() ?? "";
+  const sourceType = options?.sourceType ?? "";
+  const limit = Math.max(1, Math.min(100, Math.round(options?.limit ?? 50)));
+  const offset = Math.max(0, Math.round(options?.offset ?? 0));
+
+  const where: string[] = [];
+  const params: unknown[] = [];
+
+  if (sourceType === "camel" || sourceType === "search" || sourceType === "manual") {
+    where.push("source_type = ?");
+    params.push(sourceType);
+  }
+  if (search) {
+    where.push("(product_title LIKE ? OR COALESCE(asin, '') LIKE ? OR COALESCE(product_url, '') LIKE ?)");
+    const pattern = `%${search}%`;
+    params.push(pattern, pattern, pattern);
+  }
+
+  const whereSql = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+  const [rowsRes, countRes] = await Promise.all([
+    db
+      .prepare(
+        `SELECT *
+         FROM amazon_publish_history
+         ${whereSql}
+         ORDER BY published_at DESC, created_at DESC
+         LIMIT ? OFFSET ?`
+      )
+      .bind(...params, limit, offset)
+      .all<AmazonPublishHistoryItem>(),
+    db
+      .prepare(`SELECT COUNT(*) AS cnt FROM amazon_publish_history ${whereSql}`)
+      .bind(...params)
+      .first<{ cnt: number }>(),
+  ]);
+
+  return {
+    items: rowsRes.results ?? [],
+    total: Number(countRes?.cnt ?? 0),
+  };
+}
+

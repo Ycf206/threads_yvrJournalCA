@@ -33,6 +33,7 @@ export interface SettingsMap {
   amazon_camel_enabled: boolean;
   amazon_search_default_category: AmazonCaSearchIndex;
   amazon_search_default_min_discount: number;
+  amazon_history_retention_days: number;
   amazon_creators_enabled: boolean;
   amazon_creators_cooldown_until: string | null;
   amazon_creators_cooldown_reason: "ineligible" | "rate_limit" | "error" | null;
@@ -202,6 +203,10 @@ export function parseSettingsRows(
     amazon_search_default_min_discount: (() => {
       const n = Number(raw.get("amazon_search_default_min_discount") ?? "0");
       return [0, 15, 25, 40, 50].includes(n) ? n : 0;
+    })(),
+    amazon_history_retention_days: (() => {
+      const n = Number(raw.get("amazon_history_retention_days") ?? "90");
+      return [0, 7, 30, 90, 180, 365].includes(n) ? n : 90;
     })(),
     amazon_creators_enabled: (raw.get("amazon_creators_enabled") ?? "true") !== "false",
     amazon_creators_cooldown_until: raw.get("amazon_creators_cooldown_until")?.trim() || null,

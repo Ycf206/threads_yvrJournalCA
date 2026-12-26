@@ -7,6 +7,8 @@ import type {
   AmazonCreatorsTestResult,
   AmazonDeal,
   AmazonDealOptions,
+  AmazonPublishHistoryItem,
+  AmazonPublishSourceType,
   AmazonStructuredFields,
   AnalyticsSummary,
   ApprovalItem,
@@ -508,6 +510,12 @@ export const api = {
     feed_item_id: string | null;
     flipp_flyer_id?: string | null;
     amazon_deal_id?: string | null;
+    amazon_publish?: {
+      source_type: AmazonPublishSourceType;
+      product_title: string;
+      product_url?: string | null;
+      asin?: string | null;
+    } | null;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
     image_urls?: string[] | null;
@@ -704,6 +712,30 @@ export const api = {
       `/api/amazon/deals/${encodeURIComponent(id)}/restore`,
       { method: "POST" }
     ),
+  getAmazonPublishHistory: (params?: {
+    search?: string;
+    sourceType?: "" | AmazonPublishSourceType;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.search) qs.set("search", params.search);
+    if (params?.sourceType) qs.set("sourceType", params.sourceType);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return request<{
+      items: AmazonPublishHistoryItem[];
+      total: number;
+      limit: number;
+      offset: number;
+      retentionDays: number;
+    }>(`/api/amazon/history${suffix}`);
+  },
+  deleteAmazonPublishHistoryItem: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/amazon/history/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   generateAmazonPost: (payload: {
     styleReference: string;
     productTitle?: string;

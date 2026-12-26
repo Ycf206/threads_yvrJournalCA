@@ -734,6 +734,7 @@ export function App() {
                     initialCamelEnabled={status.amazonCamelEnabled}
                     initialSearchDefaultCategory={status.amazonSearchDefaultCategory}
                     initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
+                    initialHistoryRetentionDays={status.amazonHistoryRetentionDays}
                     initialCreatorsState={status.amazonCreators}
                     secrets={status.secrets}
                     refreshSignal={refreshSignal}

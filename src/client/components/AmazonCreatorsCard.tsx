@@ -188,15 +188,11 @@ export function AmazonCreatorsCard({
         </div>
       </div>
 
-      {/* Integration description & last success */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-        <p>開啟後啟用官方 Amazon.ca 搜尋與 ASIN 即時補價（異常或無資格時自動進入冷卻降級）。</p>
-        {creatorsState.lastSuccessAt && (
-          <span className="shrink-0 text-slate-400">
-            上次成功：{formatVancouverTime(creatorsState.lastSuccessAt)}
-          </span>
-        )}
-      </div>
+      {creatorsState.lastSuccessAt && (
+        <div className="flex items-center justify-end text-[11px] text-slate-400">
+          <span>上次成功：{formatVancouverTime(creatorsState.lastSuccessAt)}</span>
+        </div>
+      )}
 
       {creatorsState.status === "cooldown" && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">

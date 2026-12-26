@@ -31,6 +31,7 @@ import {
   isAmazonFeedDue,
   parseCamelPubDate,
   parseCamelRssXml,
+  pruneExpiredAmazonPublishHistory,
   syncAmazonDeals,
 } from "../services/amazonDeals";
 import {
@@ -3668,6 +3669,34 @@ describe("Thread chain & first-reply link helpers", () => {
     expect(withRootOnly?.salesRankCategory).toBe("Home & Kitchen");
     expect(withRootOnly?.starRating).toBeNull();
     expect(withRootOnly?.reviewCount).toBeNull();
+  });
+
+  it("prunes expired Amazon publish history rows only when retentionDays > 0", async () => {
+    const calls: Array<{ sql: string; args: unknown[] }> = [];
+    const fakeDb = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          run: async () => {
+            calls.push({ sql, args });
+            return { meta: { changes: 3 } };
+          },
+        }),
+      }),
+    } as unknown as D1Database;
+
+    const now = new Date("2026-12-26T00:00:00.000Z");
+
+    // retentionDays = 0 means permanent retention (no DELETE executed)
+    const permanentDeleted = await pruneExpiredAmazonPublishHistory(fakeDb, 0, now);
+    expect(permanentDeleted).toBe(0);
+    expect(calls).toHaveLength(0);
+
+    // retentionDays = 30 deletes rows older than 30 days before now
+    const prunedCount = await pruneExpiredAmazonPublishHistory(fakeDb, 30, now);
+    expect(prunedCount).toBe(3);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].sql).toContain("DELETE FROM amazon_publish_history");
+    expect(calls[0].args).toEqual(["2026-11-26T00:00:00.000Z"]);
   });
 });
 

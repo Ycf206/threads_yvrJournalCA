@@ -594,9 +594,9 @@ export function AmazonOfficialSearchPanel({
           })}
         </div>
 
-        {/* Row 3: Discount, Sort & Hide-OOS Filters + Cache Freshness + Force Refresh */}
-        <div className="flex flex-col gap-2 border-t border-slate-100 pt-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        {/* Row 3: Discount, Sort & Hide-OOS Filters + Force Refresh */}
+        <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
             <select
               aria-label="最低折扣篩選"
               value={minDiscount}
@@ -644,28 +644,24 @@ export function AmazonOfficialSearchPanel({
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-2 sm:justify-end text-[11px] text-slate-500">
-            <span className="truncate">
-              <strong className="font-semibold text-slate-700">{activeCategoryLabel}</strong>
-              {cacheAgeLabel && (
-                <>
-                  {" · "}
-                  {cacheAgeLabel}
-                  {fromCache ? "（快取）" : ""}
-                </>
-              )}
-            </span>
-            <button
-              type="button"
-              disabled={searching}
-              onClick={handleForceRefresh}
-              title="重新呼叫 Amazon.ca API 刷新此分類最新資料"
-              aria-label="重新整理此分類商品"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${searching ? "animate-spin" : ""}`} />
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={searching}
+            onClick={handleForceRefresh}
+            title={
+              cacheAgeLabel
+                ? `手動更新（${cacheAgeLabel}${fromCache ? " · 快取" : ""}）`
+                : "手動更新此分類商品"
+            }
+            aria-label={
+              cacheAgeLabel
+                ? `手動更新（${cacheAgeLabel}${fromCache ? " · 快取" : ""}）`
+                : "手動更新此分類商品"
+            }
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${searching ? "animate-spin" : ""}`} />
+          </button>
         </div>
       </div>
 
