@@ -24,6 +24,8 @@
     "crons": [
       // Every 10 minutes: crawl due sources within Workers Free Tier subrequest/CPU budgets
       "*/10 * * * *",
+      // Every 30 minutes (offset at :05/:35): pre-warm 5 favorite Amazon categories into D1 search cache at 1 TPS
+      "5,35 * * * *",
       // Daily at 09:00 UTC (01:00/02:00 Vancouver): auto-refresh Threads token, prune expired logs, sync insights
       "0 9 * * *"
     ]

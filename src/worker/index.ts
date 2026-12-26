@@ -68,6 +68,8 @@ import {
   getAmazonCreatorsRuntimeState,
   isCreatorsItemOutOfStock,
   lookupAmazonCreatorsItem,
+  prewarmAmazonCreatorsFavoriteCategories,
+  pruneExpiredAmazonSearchCache,
   recordAmazonCreatorsSuccess,
   resetAmazonCreatorsCooldown,
   searchAmazonCreatorsItems,
@@ -5218,6 +5220,13 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     }
   }
 
+  // 1.65 Prune expired Amazon search cache rows
+  try {
+    await pruneExpiredAmazonSearchCache(env.DB);
+  } catch {
+    // Non-critical cache cleanup
+  }
+
   // 1.7 Clean up expired approval queue drafts from previous Vancouver calendar days
   try {
     await pruneExpiredApprovals(env.DB);
@@ -5317,6 +5326,38 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   }
 }
 
+async function handleAmazonSearchPrewarm(env: WorkerEnv): Promise<void> {
+  try {
+    const settings = await getAllSettings(env.DB, env);
+    const res = await prewarmAmazonCreatorsFavoriteCategories(env, env.DB, {
+      defaultMinDiscount: settings.amazon_search_default_min_discount,
+    });
+    console.log(
+      JSON.stringify({
+        message: "amazon search category prewarm finished",
+        ...res,
+        defaultMinDiscount: settings.amazon_search_default_min_discount,
+      })
+    );
+    if (!res.skipped && res.failedCount > 0) {
+      await writeLog(
+        env.DB,
+        "warn",
+        "amazon",
+        `Amazon 常用分類背景預熱部分失敗（成功 ${res.warmedCount}、失敗 ${res.failedCount}）`,
+        res
+      );
+    }
+  } catch (err) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "amazon",
+      `Amazon 常用分類背景預熱例外：${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
 export { app };
 
 export default {
@@ -5340,6 +5381,11 @@ export default {
 
     if (cron === "0 9 * * *") {
       ctx.waitUntil(handleDailyMaintenance(env));
+      return;
+    }
+
+    if (cron === "5,35 * * * *") {
+      ctx.waitUntil(handleAmazonSearchPrewarm(env));
       return;
     }
 

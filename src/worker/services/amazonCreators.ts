@@ -1,5 +1,6 @@
 import {
   AMAZON_CA_VALID_SEARCH_INDICES,
+  AMAZON_PREWARM_CATEGORIES,
   type AmazonCaSearchIndex,
   type AmazonCreatorsAuthVersion,
   type AmazonCreatorsCooldownReason,
@@ -106,11 +107,14 @@ interface CachedSearchResponse {
   totalResultCount: number | null;
   itemPage: number;
   usedFallbackKeyword: string | null;
+  fetchedAtIso: string;
   expiresAtMs: number;
 }
 
-const SEARCH_EDGE_CACHE_TTL_MS = 5 * 60 * 1000;
-const SEARCH_EDGE_CACHE_MAX_ENTRIES = 60;
+const SEARCH_L1_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_D1_CACHE_TTL_MS = 30 * 60 * 1000;
+const SEARCH_PREWARM_CACHE_TTL_MS = 35 * 60 * 1000;
+const SEARCH_L1_CACHE_MAX_ENTRIES = 60;
 const SUCCESS_PERSIST_INTERVAL_MS = 5 * 60 * 1000;
 
 const tokenCache = new Map<string, CachedToken>();
@@ -1278,6 +1282,119 @@ export async function lookupAmazonCreatorsItem(
  * and if Creators API requires a search term (HTTP 400 MissingParameter / InvalidParameterCombination),
  * transparently retries once with a category-matched broad keyword so dropdown filters work directly.
  */
+function storeInL1SearchCache(key: string, entry: CachedSearchResponse): void {
+  if (searchResponseCache.size >= SEARCH_L1_CACHE_MAX_ENTRIES) {
+    const oldestKey = searchResponseCache.keys().next().value;
+    if (oldestKey !== undefined) searchResponseCache.delete(oldestKey);
+  }
+  searchResponseCache.set(key, entry);
+}
+
+async function readAmazonSearchCacheD1(
+  db: D1Database,
+  cacheKey: string,
+  nowMs: number
+): Promise<CachedSearchResponse | null> {
+  try {
+    const stmt = db.prepare(
+      `SELECT payload_json, fetched_at, expires_at
+       FROM amazon_search_cache
+       WHERE cache_key = ?`
+    );
+    const bound = stmt.bind(cacheKey);
+    if (typeof bound.first !== "function") return null;
+    const row = await bound.first<{
+      payload_json: string;
+      fetched_at: string;
+      expires_at: string;
+    }>();
+    if (!row || !row.payload_json) return null;
+    const expiresAtMs = Date.parse(row.expires_at);
+    if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) return null;
+
+    const parsed = JSON.parse(row.payload_json) as {
+      items?: AmazonCreatorsItemSummary[];
+      totalResultCount?: number | null;
+      itemPage?: number;
+      usedFallbackKeyword?: string | null;
+    };
+    if (!Array.isArray(parsed.items)) return null;
+
+    return {
+      items: parsed.items,
+      totalResultCount: typeof parsed.totalResultCount === "number" ? parsed.totalResultCount : null,
+      itemPage: typeof parsed.itemPage === "number" ? parsed.itemPage : 1,
+      usedFallbackKeyword:
+        typeof parsed.usedFallbackKeyword === "string" ? parsed.usedFallbackKeyword : null,
+      fetchedAtIso: row.fetched_at,
+      expiresAtMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeAmazonSearchCacheD1(
+  db: D1Database,
+  params: {
+    cacheKey: string;
+    searchIndex: string;
+    items: AmazonCreatorsItemSummary[];
+    totalResultCount: number | null;
+    itemPage: number;
+    usedFallbackKeyword: string | null;
+    fetchedAtIso: string;
+    expiresAtIso: string;
+  }
+): Promise<void> {
+  try {
+    const payloadJson = JSON.stringify({
+      items: params.items,
+      totalResultCount: params.totalResultCount,
+      itemPage: params.itemPage,
+      usedFallbackKeyword: params.usedFallbackKeyword,
+    });
+    const bound = db
+      .prepare(
+        `INSERT INTO amazon_search_cache (cache_key, search_index, payload_json, fetched_at, expires_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET
+           search_index = excluded.search_index,
+           payload_json = excluded.payload_json,
+           fetched_at = excluded.fetched_at,
+           expires_at = excluded.expires_at`
+      )
+      .bind(
+        params.cacheKey,
+        params.searchIndex,
+        payloadJson,
+        params.fetchedAtIso,
+        params.expiresAtIso
+      );
+    if (typeof bound.run === "function") {
+      await bound.run();
+    }
+  } catch {
+    // Non-critical cache write failure must never break search responses
+  }
+}
+
+export async function pruneExpiredAmazonSearchCache(
+  db: D1Database,
+  now: Date = new Date()
+): Promise<number> {
+  try {
+    const bound = db
+      .prepare(`DELETE FROM amazon_search_cache WHERE expires_at < ?`)
+      .bind(now.toISOString());
+    if (typeof bound.run !== "function") return 0;
+    const res = await bound.run();
+    return Number(res.meta?.changes ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
 export async function searchAmazonCreatorsItems(
   env: WorkerEnv,
   db: D1Database,
@@ -1290,6 +1407,7 @@ export async function searchAmazonCreatorsItems(
     itemCount?: number;
     itemPage?: number;
     forceRefresh?: boolean;
+    cacheTtlMs?: number;
     now?: Date;
   }
 ): Promise<AmazonCreatorsSearchResponse> {
@@ -1343,6 +1461,8 @@ export async function searchAmazonCreatorsItems(
         totalResultCount: lookupRes.item ? 1 : 0,
         itemPage: 1,
         usedFallbackKeyword: null,
+        cached: false,
+        cachedAt: now.toISOString(),
         degraded: false,
         creatorsState: lookupRes.creatorsState,
       };
@@ -1364,7 +1484,7 @@ export async function searchAmazonCreatorsItems(
     usedFallbackKeyword = fallbackKw;
   }
 
-  // Short in-isolate cache (5 min TTL) cuts latency & protects 1 TPS across reloads/devices
+  // Two-tier cache key: L1 in-isolate memory (5m) + L2 global D1 amazon_search_cache (30m / 35m pre-warmed)
   const edgeCacheKey = [
     searchIndex,
     effectiveKeywords.toLowerCase(),
@@ -1376,14 +1496,35 @@ export async function searchAmazonCreatorsItems(
   ].join("::");
 
   if (!params.forceRefresh) {
-    const cached = searchResponseCache.get(edgeCacheKey);
-    if (cached && cached.expiresAtMs > nowMs) {
+    const l1Cached = searchResponseCache.get(edgeCacheKey);
+    if (l1Cached && l1Cached.expiresAtMs > nowMs) {
       return {
         ok: true,
-        items: cached.items,
-        totalResultCount: cached.totalResultCount,
-        itemPage: cached.itemPage,
-        usedFallbackKeyword: cached.usedFallbackKeyword,
+        items: l1Cached.items,
+        totalResultCount: l1Cached.totalResultCount,
+        itemPage: l1Cached.itemPage,
+        usedFallbackKeyword: l1Cached.usedFallbackKeyword,
+        cached: true,
+        cachedAt: l1Cached.fetchedAtIso,
+        degraded: false,
+        creatorsState: state,
+      };
+    }
+
+    const d1Cached = await readAmazonSearchCacheD1(db, edgeCacheKey, nowMs);
+    if (d1Cached) {
+      storeInL1SearchCache(edgeCacheKey, {
+        ...d1Cached,
+        expiresAtMs: Math.min(d1Cached.expiresAtMs, nowMs + SEARCH_L1_CACHE_TTL_MS),
+      });
+      return {
+        ok: true,
+        items: d1Cached.items,
+        totalResultCount: d1Cached.totalResultCount,
+        itemPage: d1Cached.itemPage,
+        usedFallbackKeyword: d1Cached.usedFallbackKeyword,
+        cached: true,
+        cachedAt: d1Cached.fetchedAtIso,
         degraded: false,
         creatorsState: state,
       };
@@ -1463,17 +1604,28 @@ export async function searchAmazonCreatorsItems(
     .filter((entry): entry is AmazonCreatorsItemSummary => Boolean(entry));
   const totalResultCount = asNumber(searchResult?.totalResultCount);
 
-  // Store in bounded in-isolate cache
-  if (searchResponseCache.size >= SEARCH_EDGE_CACHE_MAX_ENTRIES) {
-    const oldestKey = searchResponseCache.keys().next().value;
-    if (oldestKey !== undefined) searchResponseCache.delete(oldestKey);
-  }
-  searchResponseCache.set(edgeCacheKey, {
+  const fetchedAtIso = now.toISOString();
+  const d1TtlMs = Math.max(SEARCH_L1_CACHE_TTL_MS, params.cacheTtlMs ?? SEARCH_D1_CACHE_TTL_MS);
+  const expiresAtIso = new Date(nowMs + d1TtlMs).toISOString();
+
+  // Populate L1 memory cache & L2 cross-node D1 cache
+  storeInL1SearchCache(edgeCacheKey, {
     items,
     totalResultCount,
     itemPage,
     usedFallbackKeyword,
-    expiresAtMs: nowMs + SEARCH_EDGE_CACHE_TTL_MS,
+    fetchedAtIso,
+    expiresAtMs: nowMs + SEARCH_L1_CACHE_TTL_MS,
+  });
+  await writeAmazonSearchCacheD1(db, {
+    cacheKey: edgeCacheKey,
+    searchIndex,
+    items,
+    totalResultCount,
+    itemPage,
+    usedFallbackKeyword,
+    fetchedAtIso,
+    expiresAtIso,
   });
 
   return {
@@ -1482,8 +1634,82 @@ export async function searchAmazonCreatorsItems(
     totalResultCount,
     itemPage,
     usedFallbackKeyword,
+    cached: false,
+    cachedAt: fetchedAtIso,
     degraded: false,
     creatorsState: nextState,
   };
+}
+
+/**
+ * Background Cron pre-warmer (runs every 30 minutes at 1 TPS pacing) for the 5 favorite categories:
+ * Electronics, HomeAndKitchen, HealthPersonalCare, ToolsAndHomeImprovement, Beauty.
+ * Warms Page 1 (10 items, Featured sort, user's configured default discount) into D1 `amazon_search_cache`
+ * with a 35-minute TTL so every device gets instant <50ms category loads with zero wait.
+ */
+export async function prewarmAmazonCreatorsFavoriteCategories(
+  env: WorkerEnv,
+  db: D1Database,
+  options?: {
+    defaultMinDiscount?: number;
+    categories?: readonly AmazonCaSearchIndex[];
+    interRequestDelayMs?: number;
+    now?: Date;
+  }
+): Promise<{
+  skipped: boolean;
+  warmedCount: number;
+  failedCount: number;
+  prunedCount: number;
+  degraded: boolean;
+}> {
+  const now = options?.now ?? new Date();
+  const state = await getAmazonCreatorsRuntimeState(db, env, now.getTime());
+  if (state.status !== "active") {
+    const prunedCount = await pruneExpiredAmazonSearchCache(db, now);
+    return { skipped: true, warmedCount: 0, failedCount: 0, prunedCount, degraded: false };
+  }
+
+  const categories = options?.categories ?? AMAZON_PREWARM_CATEGORIES;
+  const delayMs = options?.interRequestDelayMs ?? 1200;
+  const minSavingPercent =
+    typeof options?.defaultMinDiscount === "number" && options.defaultMinDiscount >= 1
+      ? Math.min(99, Math.round(options.defaultMinDiscount))
+      : undefined;
+
+  let warmedCount = 0;
+  let failedCount = 0;
+  let degraded = false;
+
+  for (let i = 0; i < categories.length; i++) {
+    if (i > 0 && delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+
+    const searchIndex = categories[i];
+    const res = await searchAmazonCreatorsItems(env, db, {
+      searchIndex,
+      minSavingPercent,
+      sortBy: "Featured",
+      itemCount: 10,
+      itemPage: 1,
+      forceRefresh: true,
+      cacheTtlMs: SEARCH_PREWARM_CACHE_TTL_MS,
+      now: options?.now ? new Date(options.now.getTime() + i * Math.max(1000, delayMs)) : new Date(),
+    });
+
+    if (res.ok) {
+      warmedCount++;
+    } else {
+      failedCount++;
+      if (res.degraded) {
+        degraded = true;
+        break;
+      }
+    }
+  }
+
+  const prunedCount = await pruneExpiredAmazonSearchCache(db, now);
+  return { skipped: false, warmedCount, failedCount, prunedCount, degraded };
 }
 

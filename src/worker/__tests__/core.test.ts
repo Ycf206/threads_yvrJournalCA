@@ -3,6 +3,7 @@ import { estimateFreeTierQuota } from "../../shared/quota";
 import {
   AMAZON_CA_VALID_SEARCH_INDICES,
   AMAZON_CREATORS_SEARCH_CATEGORIES,
+  AMAZON_PREWARM_CATEGORIES,
   DEFAULT_AMAZON_WRITING_RULES,
   DEFAULT_EVENT_WRITING_RULES,
   DEFAULT_FLYER_WRITING_RULES,
@@ -51,6 +52,7 @@ import {
   lookupAmazonCreatorsItem,
   normalizeAmazonCaSearchIndex,
   normalizeCreatorsItemSummary,
+  prewarmAmazonCreatorsFavoriteCategories,
   searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
 } from "../services/amazonCreators";
@@ -3830,6 +3832,139 @@ describe("Thread chain & first-reply link helpers", () => {
       expect(asinRes.items).toHaveLength(1);
       expect(asinRes.items[0].asin).toBe("B0GOOGLE01");
       expect(sentUrls[1]).toContain("/getItems");
+    } finally {
+      fetchSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
+    }
+  });
+
+  it("pre-warms the 5 favorite categories into D1 amazon_search_cache and serves cross-node L2 cache hits with 0 Amazon API calls", async () => {
+    clearAmazonCreatorsTokenCache();
+    expect(AMAZON_PREWARM_CATEGORIES).toEqual([
+      "Electronics",
+      "HomeAndKitchen",
+      "HealthPersonalCare",
+      "ToolsAndHomeImprovement",
+      "Beauty",
+    ]);
+
+    const d1CacheStore = new Map<
+      string,
+      { payload_json: string; fetched_at: string; expires_at: string }
+    >();
+    const searchedIndices: string[] = [];
+
+    const env = {
+      AMAZON_CREDENTIAL_ID: "cred_id_prewarm",
+      AMAZON_CREDENTIAL_SECRET: "cred_secret_prewarm",
+      AMAZON_PARTNER_TAG: "yvrjournal-20",
+    } as unknown as Parameters<typeof prewarmAmazonCreatorsFavoriteCategories>[0];
+
+    const fakeDb = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          first: async () => {
+            if (sql.includes("FROM amazon_search_cache")) {
+              return d1CacheStore.get(String(args[0])) ?? null;
+            }
+            return null;
+          },
+          run: async () => {
+            if (sql.includes("INSERT INTO amazon_search_cache")) {
+              d1CacheStore.set(String(args[0]), {
+                payload_json: String(args[2]),
+                fetched_at: String(args[3]),
+                expires_at: String(args[4]),
+              });
+              return { meta: { changes: 1 } };
+            }
+            if (sql.includes("DELETE FROM amazon_search_cache")) {
+              return { meta: { changes: 0 } };
+            }
+            return { meta: { changes: 1 } };
+          },
+          all: async () => ({
+            results: [
+              { key: "amazon_creators_enabled", value: "true" },
+              { key: "amazon_creators_last_success_at", value: "2026-12-25T20:00:00.000Z" },
+            ],
+          }),
+        }),
+        all: async () => ({
+          results: [
+            { key: "amazon_creators_enabled", value: "true" },
+            { key: "amazon_creators_last_success_at", value: "2026-12-25T20:00:00.000Z" },
+          ],
+        }),
+      }),
+      batch: async () => [],
+    } as unknown as D1Database;
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("oauth") || url.includes("token")) {
+        return new Response(JSON.stringify({ access_token: "tok_prewarm", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      searchedIndices.push(String(body.searchIndex));
+      return new Response(
+        JSON.stringify({
+          searchResult: {
+            totalResultCount: 100,
+            items: [
+              {
+                asin: `B0WARM${searchedIndices.length}000`,
+                itemInfo: { title: { displayValue: `Warmed ${String(body.searchIndex)} Deal` } },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    try {
+      const startTime = new Date("2026-12-25T20:05:00.000Z");
+      const warmRes = await prewarmAmazonCreatorsFavoriteCategories(env, fakeDb, {
+        defaultMinDiscount: 15,
+        interRequestDelayMs: 0,
+        now: startTime,
+      });
+
+      expect(warmRes.skipped).toBe(false);
+      expect(warmRes.warmedCount).toBe(5);
+      expect(warmRes.failedCount).toBe(0);
+      expect(searchedIndices).toEqual([
+        "Electronics",
+        "HomeAndKitchen",
+        "HealthPersonalCare",
+        "ToolsAndHomeImprovement",
+        "Beauty",
+      ]);
+      expect(d1CacheStore.size).toBe(5);
+
+      // Simulate cold isolate / different Cloudflare edge node by wiping L1 memory cache
+      clearAmazonCreatorsTokenCache();
+
+      // User opens Electronics with default discount 15% 10 minutes later -> hits L2 D1 cache (0 Amazon API calls!)
+      const l2Hit = await searchAmazonCreatorsItems(env, fakeDb, {
+        searchIndex: "Electronics",
+        minSavingPercent: 15,
+        sortBy: "Featured",
+        itemCount: 10,
+        itemPage: 1,
+        now: new Date("2026-12-25T20:15:00.000Z"),
+      });
+
+      expect(l2Hit.ok).toBe(true);
+      expect(l2Hit.cached).toBe(true);
+      expect(l2Hit.items).toHaveLength(1);
+      expect(l2Hit.items[0].title).toBe("Warmed Electronics Deal");
+      // Still only 5 searchItems calls total (zero new calls on cross-node hit)
+      expect(searchedIndices).toHaveLength(5);
     } finally {
       fetchSpy.mockRestore();
       clearAmazonCreatorsTokenCache();

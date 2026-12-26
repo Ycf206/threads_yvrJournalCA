@@ -644,12 +644,22 @@ export interface AmazonCreatorsLookupResponse {
   error?: string;
 }
 
+export const AMAZON_PREWARM_CATEGORIES: readonly AmazonCaSearchIndex[] = [
+  "Electronics",
+  "HomeAndKitchen",
+  "HealthPersonalCare",
+  "ToolsAndHomeImprovement",
+  "Beauty",
+] as const;
+
 export interface AmazonCreatorsSearchResponse {
   ok: boolean;
   items: AmazonCreatorsItemSummary[];
   totalResultCount: number | null;
   itemPage: number;
   usedFallbackKeyword?: string | null;
+  cached?: boolean;
+  cachedAt?: string | null;
   degraded: boolean;
   fallbackReason?: string | null;
   creatorsState: AmazonCreatorsRuntimeState;

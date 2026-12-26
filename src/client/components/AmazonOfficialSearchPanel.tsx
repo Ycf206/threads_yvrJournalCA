@@ -559,7 +559,7 @@ export function AmazonOfficialSearchPanel({
             continue;
           }
 
-          // Respect Amazon Creators API 1 TPS rate limit when fetching 2 pages for 20 items/page
+          // Respect Amazon Creators API 1 TPS rate limit when fetching 2 uncached pages for 20 items/page
           if (lastNetworkStartMs > 0) {
             const elapsed = Date.now() - lastNetworkStartMs;
             if (elapsed < MIN_CREATORS_REQUEST_GAP_MS) {
@@ -570,7 +570,7 @@ export function AmazonOfficialSearchPanel({
             if (seq !== fetchSeqRef.current) return;
           }
 
-          lastNetworkStartMs = Date.now();
+          const requestStartMs = Date.now();
           const res = await api.searchAmazonCreators({
             keywords: params.keywords.trim() || undefined,
             searchIndex: params.searchIndex,
@@ -581,6 +581,10 @@ export function AmazonOfficialSearchPanel({
             forceRefresh: Boolean(options?.forceRefresh),
           });
           if (seq !== fetchSeqRef.current) return;
+
+          if (!res.cached) {
+            lastNetworkStartMs = requestStartMs;
+          }
 
           onStateChange(res.creatorsState);
           if (!res.ok) {
@@ -598,13 +602,16 @@ export function AmazonOfficialSearchPanel({
             return;
           }
 
-          fetchedAnyFromNetwork = true;
+          if (!res.cached) {
+            fetchedAnyFromNetwork = true;
+          }
+          const serverCachedAtMs = res.cachedAt ? Date.parse(res.cachedAt) : Number.NaN;
           const entry: SearchCacheEntry = {
             items: res.items,
             totalResultCount: res.totalResultCount,
             itemPage: res.itemPage,
             usedFallbackKeyword: res.usedFallbackKeyword ?? null,
-            fetchedAt: Date.now(),
+            fetchedAt: Number.isFinite(serverCachedAtMs) ? serverCachedAtMs : Date.now(),
           };
           searchResultCache.set(cacheKey, entry);
           resolvedEntries.push(entry);
