@@ -578,12 +578,15 @@ export function AmazonOfficialSearchPanel({
             }
 
             if (pSeq !== prefetchSeqRef.current) return;
-            onStateChange(res.creatorsState);
 
             if (!res.ok) {
+              if (res.creatorsState.cooldownReason === "ineligible") {
+                onStateChange(res.creatorsState);
+              }
               // Stop silently so already-visible items remain intact
               break;
             }
+            onStateChange(res.creatorsState);
 
             const serverCachedAtMs = res.cachedAt ? Date.parse(res.cachedAt) : Number.NaN;
             entry = {

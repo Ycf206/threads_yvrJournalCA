@@ -1408,6 +1408,7 @@ export async function searchAmazonCreatorsItems(
     itemPage?: number;
     forceRefresh?: boolean;
     cacheTtlMs?: number;
+    retryDelayMs?: number;
     now?: Date;
   }
 ): Promise<AmazonCreatorsSearchResponse> {
@@ -1557,27 +1558,49 @@ export async function searchAmazonCreatorsItems(
   if (!resp.ok && resp.httpStatus === 429) {
     // Transient 1-TPS throttle (e.g. rapid filter switch or overlap with background pre-warmer):
     // back off briefly and retry once before entering cooldown.
-    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const delayMs = params.retryDelayMs ?? 1200;
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
+  } else if (
+    !resp.ok &&
+    resp.httpStatus !== null &&
+    resp.httpStatus >= 500 &&
+    resp.httpStatus < 600
+  ) {
+    // Amazon Creators API intermittently returns HTTP 500 on individual search pages/categories;
+    // retry once after a short backoff before returning a query-scoped error.
+    const delayMs = params.retryDelayMs ?? 800;
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
   }
 
   if (!resp.ok) {
     const errMsg = resp.error || `HTTP ${resp.httpStatus ?? "error"}`;
-    // HTTP 400 validation errors are query-level issues, not account/outage failures
-    if (resp.httpStatus !== 400) {
+    // HTTP 400 (query validation) and HTTP 5xx (intermittent Amazon search backend 500 on specific
+    // categories or deeper pages) should NOT lock the entire account into a global cooldown.
+    const isQueryOrTransient5xx =
+      resp.httpStatus === 400 ||
+      (resp.httpStatus !== null && resp.httpStatus >= 500 && resp.httpStatus < 600);
+    if (!isQueryOrTransient5xx) {
       await recordAmazonCreatorsFailure(db, resp.httpStatus, errMsg, now);
     }
-    const nextState = await getAmazonCreatorsRuntimeState(db, env, nowMs);
+    const nextState = isQueryOrTransient5xx
+      ? state
+      : await getAmazonCreatorsRuntimeState(db, env, nowMs);
     return {
       ok: false,
       items: [],
       totalResultCount: null,
       itemPage,
       usedFallbackKeyword,
-      degraded: resp.httpStatus !== 400,
-      fallbackReason: resp.httpStatus !== 400 ? describeCreatorsFallbackReason(nextState) ?? errMsg : null,
+      degraded: !isQueryOrTransient5xx,
+      fallbackReason: !isQueryOrTransient5xx
+        ? describeCreatorsFallbackReason(nextState) ?? errMsg
+        : null,
       creatorsState: nextState,
-      error: errMsg,
+      error: isQueryOrTransient5xx && resp.httpStatus && resp.httpStatus >= 500
+        ? `Amazon 搜尋伺服器暫時異常（${errMsg}），請點擊手動更新重試或切換其他分類。`
+        : errMsg,
     };
   }
 

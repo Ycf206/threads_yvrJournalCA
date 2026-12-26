@@ -3970,6 +3970,112 @@ describe("Thread chain & first-reply link helpers", () => {
       clearAmazonCreatorsTokenCache();
     }
   });
+
+  it("retries transient Amazon Creators HTTP 500 once and does not enter global cooldown on persistent 500", async () => {
+    clearAmazonCreatorsTokenCache();
+    const settingsStore = new Map<string, string>([["amazon_creators_enabled", "true"]]);
+    const fakeDb = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          first: async () => null,
+          all: async () => ({
+            results: Array.from(settingsStore.entries()).map(([key, value]) => ({ key, value })),
+          }),
+          run: async () => {
+            if (sql.includes("INSERT INTO system_settings")) {
+              settingsStore.set(String(args[0]), String(args[1]));
+            }
+            return { meta: { changes: 1 } };
+          },
+        }),
+        all: async () => ({
+          results: Array.from(settingsStore.entries()).map(([key, value]) => ({ key, value })),
+        }),
+      }),
+      batch: async (stmts: Array<{ run: () => Promise<unknown> }>) => {
+        for (const stmt of stmts) {
+          if (typeof stmt.run === "function") await stmt.run();
+        }
+        return [];
+      },
+    } as unknown as Parameters<typeof searchAmazonCreatorsItems>[1];
+
+    const env = {
+      AMAZON_CREDENTIAL_ID: "cid",
+      AMAZON_CREDENTIAL_SECRET: "csec",
+      AMAZON_PARTNER_TAG: "yvr-20",
+      DB: fakeDb,
+    } as unknown as Parameters<typeof searchAmazonCreatorsItems>[0];
+
+    let searchAttempts = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/auth/o2/token")) {
+        return new Response(JSON.stringify({ access_token: "tok_500_test", expires_in: 3600 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      searchAttempts++;
+      // 1st attempt: transient 500 -> 2nd attempt succeeds!
+      if (searchAttempts === 1) {
+        return new Response(
+          JSON.stringify({ message: "An unexpected error occurred while processing your request." }),
+          { status: 500, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (searchAttempts === 2) {
+        return new Response(
+          JSON.stringify({
+            searchResult: {
+              totalResultCount: 1,
+              items: [
+                {
+                  asin: "B0RETRY5001",
+                  detailPageURL: "https://www.amazon.ca/dp/B0RETRY5001",
+                  itemInfo: { title: { displayValue: "Recovered Item After 500" } },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      // 3rd & 4th attempts: persistent 500 on a different category
+      return new Response(
+        JSON.stringify({ message: "An unexpected error occurred while processing your request." }),
+        { status: 500, headers: { "Content-Type": "application/json" } }
+      );
+    });
+
+    try {
+      const recovered = await searchAmazonCreatorsItems(env, fakeDb, {
+        searchIndex: "Electronics",
+        itemPage: 1,
+        retryDelayMs: 0,
+        now: new Date("2026-12-26T05:55:00.000Z"),
+      });
+      expect(recovered.ok).toBe(true);
+      expect(recovered.items).toHaveLength(1);
+      expect(recovered.items[0].asin).toBe("B0RETRY5001");
+      expect(searchAttempts).toBe(2);
+
+      const persistent500 = await searchAmazonCreatorsItems(env, fakeDb, {
+        searchIndex: "Beauty",
+        itemPage: 1,
+        retryDelayMs: 0,
+        now: new Date("2026-12-26T05:56:00.000Z"),
+      });
+      expect(persistent500.ok).toBe(false);
+      expect(persistent500.degraded).toBe(false);
+      expect(persistent500.creatorsState.status).toBe("active");
+      expect(settingsStore.get("amazon_creators_cooldown_until") ?? "").toBe("");
+      expect(searchAttempts).toBe(4);
+    } finally {
+      fetchSpy.mockRestore();
+      clearAmazonCreatorsTokenCache();
+    }
+  });
 });
 
 
