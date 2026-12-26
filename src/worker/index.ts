@@ -851,9 +851,11 @@ app.put("/api/settings", async (c) => {
     const normalized = [0, 15, 25, 40, 50].includes(val) ? val : 0;
     updates.push(["amazon_search_default_min_discount", String(normalized)]);
   }
-  if (typeof body.amazonHistoryRetentionDays === "number") {
-    const val = Math.round(body.amazonHistoryRetentionDays);
-    const normalized = [0, 7, 30, 90, 180, 365].includes(val) ? val : 90;
+  if (
+    typeof body.amazonHistoryRetentionDays === "number" &&
+    Number.isFinite(body.amazonHistoryRetentionDays)
+  ) {
+    const normalized = Math.max(0, Math.min(3650, Math.round(body.amazonHistoryRetentionDays)));
     updatedAmazonHistoryRetentionDays = normalized;
     updates.push(["amazon_history_retention_days", String(normalized)]);
   }

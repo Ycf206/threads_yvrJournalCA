@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
-  AMAZON_HISTORY_RETENTION_OPTIONS,
+  AMAZON_HISTORY_RETENTION_MAX_DAYS,
   AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS,
   type AmazonCaSearchIndex,
   type AmazonCreatorsRuntimeState,
@@ -218,6 +218,9 @@ export const AmazonTab = memo(function AmazonTab({
   const [historyRetentionDays, setHistoryRetentionDays] = useState<number>(
     initialHistoryRetentionDays
   );
+  const [historyRetentionInput, setHistoryRetentionInput] = useState<string>(
+    String(initialHistoryRetentionDays)
+  );
   const [savingHistoryRetention, setSavingHistoryRetention] = useState(false);
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
@@ -272,10 +275,14 @@ export const AmazonTab = memo(function AmazonTab({
   const prevRemovedSeqRef = useRef<number>(removedDealNotice?.seq ?? 0);
   const rulesListRef = useRef<HTMLDivElement | null>(null);
   const styleDebounceRef = useRef<number | null>(null);
+  const historyRetentionDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (styleDebounceRef.current) window.clearTimeout(styleDebounceRef.current);
+      if (historyRetentionDebounceRef.current) {
+        window.clearTimeout(historyRetentionDebounceRef.current);
+      }
     };
   }, []);
 
@@ -301,6 +308,7 @@ export const AmazonTab = memo(function AmazonTab({
 
   useEffect(() => {
     setHistoryRetentionDays(initialHistoryRetentionDays);
+    setHistoryRetentionInput(String(initialHistoryRetentionDays));
   }, [initialHistoryRetentionDays]);
 
   useEffect(() => {
@@ -570,23 +578,62 @@ export const AmazonTab = memo(function AmazonTab({
     }
   }
 
-  async function handleChangeHistoryRetentionDays(next: number) {
+  async function handleChangeHistoryRetentionDays(nextRaw: number) {
+    const next = Math.max(0, Math.min(AMAZON_HISTORY_RETENTION_MAX_DAYS, Math.round(nextRaw)));
+    if (next === historyRetentionDays) {
+      setHistoryRetentionInput(String(next));
+      return;
+    }
     const prev = historyRetentionDays;
     setHistoryRetentionDays(next);
+    setHistoryRetentionInput(String(next));
     setSavingHistoryRetention(true);
     try {
       await api.updateSettings({ amazonHistoryRetentionDays: next });
       await onRefreshStatus();
-      const label =
-        AMAZON_HISTORY_RETENTION_OPTIONS.find((o) => o.value === next)?.label ??
-        (next === 0 ? "永久保留" : `${next} 天`);
+      const label = next === 0 ? "永久保留" : `${next} 天`;
       notify("success", `已將發佈記錄保存期限設為「${label}」`);
     } catch (err) {
       setHistoryRetentionDays(prev);
+      setHistoryRetentionInput(String(prev));
       notify("error", err instanceof Error ? err.message : "更新發佈記錄保存期限失敗");
     } finally {
       setSavingHistoryRetention(false);
     }
+  }
+
+  function handleHistoryRetentionInputChange(rawValue: string) {
+    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 4);
+    setHistoryRetentionInput(cleaned);
+    if (historyRetentionDebounceRef.current) {
+      window.clearTimeout(historyRetentionDebounceRef.current);
+      historyRetentionDebounceRef.current = null;
+    }
+    if (cleaned === "") return;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed)) return;
+    historyRetentionDebounceRef.current = window.setTimeout(() => {
+      historyRetentionDebounceRef.current = null;
+      void handleChangeHistoryRetentionDays(parsed);
+    }, 550);
+  }
+
+  function commitHistoryRetentionInput(rawValue: string) {
+    if (historyRetentionDebounceRef.current) {
+      window.clearTimeout(historyRetentionDebounceRef.current);
+      historyRetentionDebounceRef.current = null;
+    }
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      setHistoryRetentionInput(String(historyRetentionDays));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setHistoryRetentionInput(String(historyRetentionDays));
+      return;
+    }
+    void handleChangeHistoryRetentionDays(parsed);
   }
 
   async function persistAmazonStyleSettings(nextStyle: string, nextRules: string[]) {
@@ -625,6 +672,9 @@ export const AmazonTab = memo(function AmazonTab({
       window.clearTimeout(styleDebounceRef.current);
       styleDebounceRef.current = null;
       void persistAmazonStyleSettings(styleDraft, rulesDraft);
+    }
+    if (historyRetentionDebounceRef.current) {
+      commitHistoryRetentionInput(historyRetentionInput);
     }
     setStyleModalOpen(false);
   }
@@ -1402,21 +1452,28 @@ export const AmazonTab = memo(function AmazonTab({
                     </h4>
                   </div>
 
-                  <select
-                    aria-label="發佈記錄保存期限"
-                    disabled={savingHistoryRetention}
-                    value={historyRetentionDays}
-                    onChange={(e) =>
-                      void handleChangeHistoryRetentionDays(Number(e.target.value))
-                    }
-                    className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-                  >
-                    {AMAZON_HISTORY_RETENTION_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      aria-label="發佈記錄保存天數"
+                      disabled={savingHistoryRetention}
+                      value={historyRetentionInput}
+                      onChange={(e) => handleHistoryRetentionInputChange(e.target.value)}
+                      onBlur={() => commitHistoryRetentionInput(historyRetentionInput)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitHistoryRetentionInput(historyRetentionInput);
+                        }
+                      }}
+                      placeholder="90"
+                      className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                    />
+                    <span className="text-xs font-medium text-slate-600">天</span>
+                    <span className="text-[11px] text-slate-400">（0 = 永久）</span>
+                  </div>
                 </div>
               </section>
 

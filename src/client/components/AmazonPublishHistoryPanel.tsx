@@ -11,7 +11,6 @@ import {
   X,
 } from "lucide-react";
 import {
-  AMAZON_HISTORY_RETENTION_OPTIONS,
   type AmazonPublishHistoryItem,
   type AmazonPublishSourceType,
 } from "../../shared/types";
@@ -138,9 +137,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
   }
 
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const retentionLabel =
-    AMAZON_HISTORY_RETENTION_OPTIONS.find((o) => o.value === retentionDays)?.label ??
-    (retentionDays === 0 ? "永久保留" : `${retentionDays} 天`);
+  const retentionLabel = retentionDays === 0 ? "永久保留" : `${retentionDays} 天`;
 
   return (
     <section className="space-y-3">

@@ -205,8 +205,11 @@ export function parseSettingsRows(
       return [0, 15, 25, 40, 50].includes(n) ? n : 0;
     })(),
     amazon_history_retention_days: (() => {
-      const n = Number(raw.get("amazon_history_retention_days") ?? "90");
-      return [0, 7, 30, 90, 180, 365].includes(n) ? n : 90;
+      const rawVal = raw.get("amazon_history_retention_days");
+      if (rawVal === undefined || rawVal.trim() === "") return 90;
+      const n = Math.round(Number(rawVal));
+      if (!Number.isFinite(n)) return 90;
+      return Math.max(0, Math.min(3650, n));
     })(),
     amazon_creators_enabled: (raw.get("amazon_creators_enabled") ?? "true") !== "false",
     amazon_creators_cooldown_until: raw.get("amazon_creators_cooldown_until")?.trim() || null,

@@ -3697,6 +3697,21 @@ describe("Thread chain & first-reply link helpers", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].sql).toContain("DELETE FROM amazon_publish_history");
     expect(calls[0].args).toEqual(["2026-11-26T00:00:00.000Z"]);
+
+    // parseSettingsRows supports arbitrary custom integer days (0..3650, default 90)
+    expect(parseSettingsRows([], {}).amazon_history_retention_days).toBe(90);
+    expect(
+      parseSettingsRows([{ key: "amazon_history_retention_days", value: "14" }], {})
+        .amazon_history_retention_days
+    ).toBe(14);
+    expect(
+      parseSettingsRows([{ key: "amazon_history_retention_days", value: "0" }], {})
+        .amazon_history_retention_days
+    ).toBe(0);
+    expect(
+      parseSettingsRows([{ key: "amazon_history_retention_days", value: "9999" }], {})
+        .amazon_history_retention_days
+    ).toBe(3650);
   });
 });
 

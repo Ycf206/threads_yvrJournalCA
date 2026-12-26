@@ -604,14 +604,7 @@ export const AMAZON_SEARCH_MIN_DISCOUNT_OPTIONS = [
   { value: 50, label: "50% 以上" },
 ] as const;
 
-export const AMAZON_HISTORY_RETENTION_OPTIONS = [
-  { value: 7, label: "7 天" },
-  { value: 30, label: "30 天" },
-  { value: 90, label: "90 天" },
-  { value: 180, label: "180 天" },
-  { value: 365, label: "365 天" },
-  { value: 0, label: "永久保留" },
-] as const;
+export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
 
 export type AmazonPublishSourceType = "camel" | "search" | "manual";
 
