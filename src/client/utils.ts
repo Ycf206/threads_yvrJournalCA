@@ -220,3 +220,32 @@ export function scrollToListTop(target?: HTMLElement | null): void {
     doScroll();
   });
 }
+
+/**
+ * Shared compact page-number sequence generator (e.g. [1, "...", 4, 5, 6, "...", 12])
+ * reused across all paginated tabs via PaginationBar.
+ */
+export function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
+  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
+  const pages: Array<number | "..."> = [1];
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  if (start > 2) pages.push("...");
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (end < total - 1) pages.push("...");
+  pages.push(total);
+  return pages;
+}
+
+/**
+ * Formats a Date (default: now + offsetMinutes rounded up to the next 10-minute mark)
+ * as a local `YYYY-MM-DDTHH:mm` string for `<input type="datetime-local">`.
+ */
+export function toDateTimeLocalValue(date?: Date, offsetMinutes = 0): string {
+  const baseMs = (date ? date.getTime() : Date.now()) + offsetMinutes * 60_000;
+  const roundedMs = date ? baseMs : Math.ceil(baseMs / (10 * 60_000)) * (10 * 60_000);
+  const d = new Date(roundedMs);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+

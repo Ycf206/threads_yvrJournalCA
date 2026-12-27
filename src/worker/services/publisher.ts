@@ -1,0 +1,647 @@
+import {
+  DEFAULT_TOPIC_TAG,
+  EVENT_SOURCE_IDS,
+  type AmazonPublishSourceType,
+  type Channel,
+  type Post,
+} from "../../shared/types";
+import { writeLog } from "../lib/logger";
+import { getVancouverDateString } from "../lib/time";
+import type { WorkerEnv } from "../types";
+import { computeDedupeKeys } from "./dedupe";
+import { findCrossSourceDuplicateEvents, type EventDedupeLike } from "./eventDedupe";
+import { buildFinalThreadsContent } from "./gemini";
+import { deleteManagedR2Image, extractManagedR2KeyFromUrl } from "./media";
+import {
+  buildThreadReplyPayloads,
+  detectChannelIdFromText,
+  publishThreadChainToThreads,
+} from "./threads";
+
+export interface DirectPublishPayload {
+  content?: string;
+  channel_id?: string | null;
+  approval_id?: string | null;
+  feed_item_id?: string | null;
+  flipp_flyer_id?: string | null;
+  amazon_deal_id?: string | null;
+  amazon_publish?: {
+    source_type?: AmazonPublishSourceType;
+    product_title?: string | null;
+    product_url?: string | null;
+    asin?: string | null;
+    extra_items?: Array<{
+      asin?: string | null;
+      product_title?: string | null;
+      product_url?: string | null;
+    }>;
+  } | null;
+  media_type?: "TEXT" | "IMAGE";
+  image_url?: string | null;
+  image_urls?: string[] | null;
+  link_attachment?: string | null;
+  topic_tag?: string | null;
+  source_url?: string | null;
+  include_source_url?: boolean;
+  link_in_first_reply?: boolean;
+  source_url_prefix?: string | null;
+  thread_replies?: string[] | null;
+}
+
+export interface DirectPublishResult {
+  ok: true;
+  post: Post | null;
+  postId: string;
+  threadsPostId: string;
+  permalink: string | null;
+  publishedFeedItemIds: string[];
+  publishedFlyerIds: string[];
+  publishedAmazonDealIds: string[];
+  publishedApprovalIds: string[];
+  publishedRepliesCount: number;
+  replyIds: string[];
+  replyErrors: string[];
+  linkReplyPublished: boolean;
+  cleanedTempCount: number;
+}
+
+export interface DirectPublishErrorResult {
+  ok: false;
+  status: 400 | 500;
+  error: string;
+}
+
+export async function findCrossSourceEventSiblingsInDb(
+  db: D1Database,
+  target: EventDedupeLike & { id: string }
+): Promise<
+  Array<{
+    id: string;
+    source_id: string;
+    title: string;
+    summary: string;
+    metadata_json: string;
+    event_start_date: string | null;
+    event_end_date: string | null;
+    published_at: string | null;
+    fetched_at: string | null;
+  }>
+> {
+  const fallback = (target.published_at || target.fetched_at || "").slice(0, 10);
+  const start = (target.event_start_date || fallback || "").slice(0, 10);
+  const end = (target.event_end_date || start).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return [];
+
+  const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
+  const effStartExpr = `COALESCE(NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10))`;
+  const effEndExpr = `COALESCE(NULLIF(event_end_date, ''), NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10))`;
+
+  const { results } = await db
+    .prepare(
+      `SELECT id, source_id, title, summary, metadata_json,
+              event_start_date, event_end_date, published_at, fetched_at
+       FROM feed_items
+       WHERE (is_event = 1 OR source_id IN (${eventSourcePlaceholders}))
+         AND ${effStartExpr} <= ?
+         AND ${effEndExpr} >= ?
+       LIMIT 250`
+    )
+    .bind(...EVENT_SOURCE_IDS, end, start)
+    .all<{
+      id: string;
+      source_id: string;
+      title: string;
+      summary: string;
+      metadata_json: string;
+      event_start_date: string | null;
+      event_end_date: string | null;
+      published_at: string | null;
+      fetched_at: string | null;
+    }>();
+
+  return findCrossSourceDuplicateEvents(target, results);
+}
+
+/**
+ * Shared Threads publishing execution used by both direct publishing (`POST /api/posts/publish`)
+ * and scheduled queue execution (`processDueScheduledPosts` / `publish-now`).
+ */
+export async function executeDirectPublish(
+  db: D1Database,
+  env: WorkerEnv,
+  body: DirectPublishPayload,
+  options?: { logPrefix?: string }
+): Promise<DirectPublishResult | DirectPublishErrorResult> {
+  const rawBody = body.content?.trim() ?? "";
+  if (!rawBody) {
+    return { ok: false, status: 400, error: "帖文內容不能為空" };
+  }
+
+  const rawReplies = Array.isArray(body.thread_replies) ? body.thread_replies : [];
+  const trimmedCustomReplies = rawReplies
+    .map((r) => String(r ?? "").trim())
+    .filter(Boolean)
+    .slice(0, 5);
+  for (let i = 0; i < trimmedCustomReplies.length; i++) {
+    if (trimmedCustomReplies[i].length > 500) {
+      return {
+        ok: false,
+        status: 400,
+        error: `第 ${i + 2} 則串文長度為 ${trimmedCustomReplies[i].length} 字元，不可超過 500 字元`,
+      };
+    }
+  }
+
+  const { results: allChannels } = await db
+    .prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`)
+    .all<Channel>();
+  const channel = body.channel_id
+    ? allChannels.find((ch) => ch.id === body.channel_id) ?? null
+    : null;
+
+  const trimmedSourceUrl = body.source_url?.trim() || null;
+  const useFirstReplyLink = Boolean(body.link_in_first_reply && trimmedSourceUrl);
+  const appendLinkToMainBody = Boolean(
+    body.include_source_url && trimmedSourceUrl && !useFirstReplyLink
+  );
+
+  const finalText = buildFinalThreadsContent({
+    body: rawBody,
+    channelName: channel?.name ?? null,
+    includeSourceUrl: appendLinkToMainBody,
+    sourceUrl: trimmedSourceUrl,
+    sourceUrlPrefix: body.source_url_prefix ?? null,
+  });
+
+  // Always align stored channel_id with the actual leading 【XX台】 prefix in finalText
+  const effectiveChannelId =
+    detectChannelIdFromText(finalText, allChannels) ?? channel?.id ?? null;
+  const effectiveChannel =
+    (effectiveChannelId ? allChannels.find((ch) => ch.id === effectiveChannelId) : null) ??
+    channel;
+
+  if (finalText.length > 500) {
+    return {
+      ok: false,
+      status: 400,
+      error: `最終帖文長度為 ${finalText.length} 字元，不可超過 500 字元`,
+    };
+  }
+
+  const replyPayloads = buildThreadReplyPayloads({
+    threadReplies: trimmedCustomReplies,
+    linkInFirstReply: useFirstReplyLink,
+    sourceUrl: trimmedSourceUrl,
+    sourceUrlPrefix: body.source_url_prefix ?? null,
+  });
+
+  const rawImageList =
+    Array.isArray(body.image_urls) && body.image_urls.length > 0
+      ? body.image_urls
+      : body.image_url?.trim()
+        ? [body.image_url.trim()]
+        : [];
+  const cleanImageUrls =
+    body.media_type === "IMAGE"
+      ? [
+          ...new Set(
+            rawImageList.map((u) => String(u ?? "").trim()).filter((u) => /^https?:\/\//i.test(u))
+          ),
+        ].slice(0, 20)
+      : [];
+
+  const mediaType: "TEXT" | "IMAGE" = cleanImageUrls.length > 0 ? "IMAGE" : "TEXT";
+  const linkAttachment =
+    mediaType === "TEXT" && !useFirstReplyLink && body.link_attachment?.trim()
+      ? body.link_attachment.trim()
+      : null;
+  const topicTag = body.topic_tag?.trim() || DEFAULT_TOPIC_TAG;
+  const managedR2Keys =
+    mediaType === "IMAGE"
+      ? cleanImageUrls
+          .map((u) => extractManagedR2KeyFromUrl(u, env.R2_PUBLIC_BASE_URL))
+          .filter((k): k is string => Boolean(k))
+      : [];
+
+  try {
+    const chainResult = await publishThreadChainToThreads(db, env, {
+      text: finalText,
+      mediaType,
+      imageUrls: cleanImageUrls,
+      linkAttachment,
+      topicTag,
+      replies: replyPayloads,
+    });
+    const published = chainResult.root;
+
+    // Clean up ALL temporary R2 uploads immediately after Meta finishes publishing
+    let cleanedTempCount = 0;
+    if (managedR2Keys.length > 0) {
+      const results = await Promise.allSettled(
+        managedR2Keys.map((key) => deleteManagedR2Image(env, key))
+      );
+      for (const r of results) {
+        if (r.status === "fulfilled" && r.value) cleanedTempCount++;
+      }
+    }
+
+    const firstExternalImage =
+      cleanImageUrls.find((u) => !extractManagedR2KeyFromUrl(u, env.R2_PUBLIC_BASE_URL)) ?? null;
+    const persistedImageUrl =
+      mediaType === "IMAGE" ? published.mediaUrl || firstExternalImage : null;
+
+    const postId = `th_${published.threadsPostId}`;
+    const now = new Date().toISOString();
+    const requestedApprovalId = body.approval_id?.trim() || null;
+    const requestedFeedItemId = body.feed_item_id?.trim() || null;
+    const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
+    const requestedAmazonDealId = body.amazon_deal_id?.trim() || null;
+
+    let validFeedItemId: string | null = null;
+    const matchedFeedIds = new Set<string>();
+
+    if (requestedFeedItemId) {
+      const targetItem = await db
+        .prepare(
+          `SELECT id, source_id, external_id, dedupe_hash, title_fingerprint,
+                  is_event, title, summary, metadata_json, event_start_date, event_end_date,
+                  published_at, fetched_at
+           FROM feed_items
+           WHERE id = ?`
+        )
+        .bind(requestedFeedItemId)
+        .first<{
+          id: string;
+          source_id: string;
+          external_id: string | null;
+          dedupe_hash: string;
+          title_fingerprint: string;
+          is_event: number;
+          title: string;
+          summary: string;
+          metadata_json: string;
+          event_start_date: string | null;
+          event_end_date: string | null;
+          published_at: string | null;
+          fetched_at: string | null;
+        }>();
+
+      if (targetItem) {
+        validFeedItemId = targetItem.id;
+        matchedFeedIds.add(targetItem.id);
+        const extId = targetItem.external_id?.trim() || "";
+        const siblingSql = extId
+          ? `SELECT id FROM feed_items
+             WHERE id = ? OR dedupe_hash = ? OR title_fingerprint = ? OR (source_id = ? AND external_id = ?)`
+          : `SELECT id FROM feed_items
+             WHERE id = ? OR dedupe_hash = ? OR title_fingerprint = ?`;
+        const siblingParams: unknown[] = extId
+          ? [
+              targetItem.id,
+              targetItem.dedupe_hash,
+              targetItem.title_fingerprint,
+              targetItem.source_id,
+              extId,
+            ]
+          : [targetItem.id, targetItem.dedupe_hash, targetItem.title_fingerprint];
+        const isTargetEvent = Boolean(
+          targetItem.is_event === 1 ||
+            (EVENT_SOURCE_IDS as readonly string[]).includes(targetItem.source_id)
+        );
+        const [{ results: siblings }, crossEventSiblings] = await Promise.all([
+          db.prepare(siblingSql).bind(...siblingParams).all<{ id: string }>(),
+          isTargetEvent ? findCrossSourceEventSiblingsInDb(db, targetItem) : Promise.resolve([]),
+        ]);
+        for (const row of siblings) {
+          if (row.id) matchedFeedIds.add(row.id);
+        }
+        for (const row of crossEventSiblings) {
+          if (row.id) matchedFeedIds.add(row.id);
+        }
+      }
+    }
+
+    if (trimmedSourceUrl && /^https?:\/\//i.test(trimmedSourceUrl)) {
+      const urlKeys = await computeDedupeKeys(trimmedSourceUrl, "");
+      const { results: urlMatches } = await db
+        .prepare(
+          `SELECT id FROM feed_items
+           WHERE dedupe_hash = ? OR url = ? OR affiliate_url = ?`
+        )
+        .bind(urlKeys.dedupeHash, urlKeys.canonicalUrl, trimmedSourceUrl)
+        .all<{ id: string }>();
+      for (const row of urlMatches) {
+        if (row.id) matchedFeedIds.add(row.id);
+      }
+    }
+
+    const publishedFeedItemIds = [...matchedFeedIds];
+    const matchedFlyerIds = new Set<string>();
+    if (requestedFlyerId) {
+      matchedFlyerIds.add(requestedFlyerId);
+    }
+    if (trimmedSourceUrl && /flipp\.com\/.*\/flyer\//i.test(trimmedSourceUrl)) {
+      const { results: flyerMatches } = await db
+        .prepare(`SELECT id FROM flipp_flyers WHERE flyer_url = ?`)
+        .bind(trimmedSourceUrl)
+        .all<{ id: string }>();
+      for (const row of flyerMatches) {
+        if (row.id) matchedFlyerIds.add(row.id);
+      }
+    }
+    const publishedFlyerIds = [...matchedFlyerIds];
+
+    const matchedAmazonDealIds = new Set<string>();
+    const amazonAsinHints = new Set<string>();
+    if (requestedAmazonDealId) {
+      const targetDeal = await db
+        .prepare(`SELECT id, asin, fetched_date FROM amazon_deals WHERE id = ?`)
+        .bind(requestedAmazonDealId)
+        .first<{ id: string; asin: string | null; fetched_date: string }>();
+      if (targetDeal) {
+        matchedAmazonDealIds.add(targetDeal.id);
+        if (targetDeal.asin) amazonAsinHints.add(targetDeal.asin.toUpperCase());
+      } else {
+        matchedAmazonDealIds.add(requestedAmazonDealId);
+      }
+    }
+    if (trimmedSourceUrl) {
+      const asinMatch = trimmedSourceUrl.match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
+      if (asinMatch?.[1]) {
+        amazonAsinHints.add(asinMatch[1].toUpperCase());
+      }
+    }
+    if (amazonAsinHints.size > 0) {
+      const asinList = [...amazonAsinHints];
+      const asinPlaceholders = asinList.map(() => "?").join(",");
+      const { results: dealMatches } = await db
+        .prepare(
+          `SELECT id FROM amazon_deals WHERE fetched_date = ? AND UPPER(asin) IN (${asinPlaceholders})`
+        )
+        .bind(getVancouverDateString(), ...asinList)
+        .all<{ id: string }>();
+      for (const row of dealMatches) {
+        if (row.id) matchedAmazonDealIds.add(row.id);
+      }
+    }
+    const publishedAmazonDealIds = [...matchedAmazonDealIds];
+
+    // Resolve any pending approval_queue entries linked to this published post
+    const matchedApprovalIds = new Set<string>();
+    if (requestedApprovalId) {
+      matchedApprovalIds.add(requestedApprovalId);
+    }
+    if (publishedFeedItemIds.length > 0) {
+      const aprPlaceholders = publishedFeedItemIds.map(() => "?").join(",");
+      const { results: aprRows } = await db
+        .prepare(
+          `SELECT id FROM approval_queue WHERE status = 'pending' AND feed_item_id IN (${aprPlaceholders})`
+        )
+        .bind(...publishedFeedItemIds)
+        .all<{ id: string }>();
+      for (const row of aprRows) {
+        if (row.id) matchedApprovalIds.add(row.id);
+      }
+    }
+    const publishedApprovalIds = [...matchedApprovalIds];
+
+    const batch: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT INTO posts (
+            id, feed_item_id, channel_id, style_id, content, media_type, image_url,
+            topic_tag, source_url, status, threads_container_id, threads_post_id,
+            threads_permalink, published_at, created_at, updated_at
+          ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 'published', ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
+            content = excluded.content,
+            channel_id = COALESCE(excluded.channel_id, posts.channel_id),
+            media_type = excluded.media_type,
+            image_url = excluded.image_url,
+            topic_tag = excluded.topic_tag,
+            threads_permalink = excluded.threads_permalink,
+            updated_at = excluded.updated_at`
+        )
+        .bind(
+          postId,
+          validFeedItemId,
+          effectiveChannelId,
+          finalText,
+          mediaType,
+          persistedImageUrl,
+          topicTag,
+          trimmedSourceUrl,
+          published.containerId,
+          published.threadsPostId,
+          published.permalink,
+          now,
+          now,
+          now
+        ),
+    ];
+
+    if (publishedFeedItemIds.length > 0) {
+      const placeholders = publishedFeedItemIds.map(() => "?").join(",");
+      batch.push(
+        db
+          .prepare(
+            `UPDATE feed_items
+             SET status = 'published', deleted_at = COALESCE(deleted_at, ?)
+             WHERE id IN (${placeholders})`
+          )
+          .bind(now, ...publishedFeedItemIds)
+      );
+    }
+
+    if (publishedFlyerIds.length > 0) {
+      const flyerPlaceholders = publishedFlyerIds.map(() => "?").join(",");
+      batch.push(
+        db
+          .prepare(
+            `UPDATE flipp_flyers
+             SET status = 'published', deleted_at = COALESCE(deleted_at, ?), updated_at = ?
+             WHERE id IN (${flyerPlaceholders})`
+          )
+          .bind(now, now, ...publishedFlyerIds)
+      );
+    }
+
+    if (publishedAmazonDealIds.length > 0) {
+      const dealPlaceholders = publishedAmazonDealIds.map(() => "?").join(",");
+      batch.push(
+        db
+          .prepare(
+            `UPDATE amazon_deals
+             SET status = 'published', deleted_at = COALESCE(deleted_at, ?)
+             WHERE id IN (${dealPlaceholders})`
+          )
+          .bind(now, ...publishedAmazonDealIds)
+      );
+    }
+
+    if (publishedApprovalIds.length > 0) {
+      const aprPlaceholders = publishedApprovalIds.map(() => "?").join(",");
+      batch.push(
+        db
+          .prepare(
+            `UPDATE approval_queue
+             SET status = 'published', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+             WHERE id IN (${aprPlaceholders})`
+          )
+          .bind(now, now, ...publishedApprovalIds)
+      );
+    }
+
+    await db.batch(batch);
+
+    // Record published Amazon item(s) into amazon_publish_history (supports single item or multi-item roundup)
+    const amazonPublishMeta =
+      body.amazon_publish && typeof body.amazon_publish === "object" ? body.amazon_publish : null;
+    if (amazonPublishMeta || requestedAmazonDealId) {
+      try {
+        const rawSource = amazonPublishMeta?.source_type;
+        const sourceType: AmazonPublishSourceType =
+          rawSource === "camel" || rawSource === "search" || rawSource === "manual"
+            ? rawSource
+            : requestedAmazonDealId
+              ? "camel"
+              : "manual";
+
+        const extraItems = Array.isArray(amazonPublishMeta?.extra_items)
+          ? amazonPublishMeta!.extra_items.filter(
+              (item) => item && (item.asin?.trim() || item.product_title?.trim())
+            )
+          : [];
+
+        const historyRowsToInsert: Array<{
+          asin: string | null;
+          title: string;
+          url: string | null;
+        }> = [];
+
+        if (extraItems.length > 0) {
+          for (const item of extraItems.slice(0, 10)) {
+            const asin = item.asin?.trim().toUpperCase() || null;
+            const title = item.product_title?.trim().slice(0, 300) || (asin ? `Amazon ${asin}` : "Amazon 商品");
+            const url =
+              item.product_url?.trim() || (asin ? `https://www.amazon.ca/dp/${asin}` : null);
+            historyRowsToInsert.push({ asin, title, url });
+          }
+        } else {
+          const firstAsin =
+            amazonPublishMeta?.asin?.trim()?.toUpperCase() || [...amazonAsinHints][0] || null;
+          const productTitle =
+            amazonPublishMeta?.product_title?.trim().slice(0, 300) ||
+            rawBody
+              .split("\n")
+              .map((line) => line.trim())
+              .find(Boolean)
+              ?.slice(0, 200) ||
+            "Amazon 商品";
+          const productUrl =
+            amazonPublishMeta?.product_url?.trim() ||
+            trimmedSourceUrl ||
+            (firstAsin ? `https://www.amazon.ca/dp/${firstAsin}` : null);
+          historyRowsToInsert.push({ asin: firstAsin, title: productTitle, url: productUrl });
+        }
+
+        const histStmt = db.prepare(
+          `INSERT INTO amazon_publish_history (
+            id, source_type, asin, product_title, product_url,
+            threads_post_id, threads_permalink, post_id, published_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        await db.batch(
+          historyRowsToInsert.map((entry) =>
+            histStmt.bind(
+              `amzh_${crypto.randomUUID()}`,
+              sourceType,
+              entry.asin,
+              entry.title,
+              entry.url,
+              published.threadsPostId,
+              published.permalink,
+              postId,
+              now,
+              now
+            )
+          )
+        );
+      } catch (histErr) {
+        console.error(
+          JSON.stringify({
+            message: "amazon_publish_history insert failed",
+            error: histErr instanceof Error ? histErr.message : String(histErr),
+          })
+        );
+      }
+    }
+
+    const publishedRepliesCount = chainResult.replyIds.length;
+    const replySummaryNote =
+      publishedRepliesCount > 0
+        ? chainResult.linkReplyPublished && trimmedCustomReplies.length === 0
+          ? "（首則留言已附連結）"
+          : `（連發串文 +${publishedRepliesCount} 則${chainResult.linkReplyPublished ? "，含首則連結" : ""}）`
+        : "";
+    const replyErrNote =
+      chainResult.replyErrors.length > 0
+        ? `；部分續篇發佈失敗（${chainResult.replyErrors.length} 則）`
+        : "";
+    const prefixLabel = options?.logPrefix ?? "帖文已直接發佈至 Threads";
+
+    await writeLog(
+      db,
+      chainResult.replyErrors.length > 0 ? "warn" : "success",
+      "threads",
+      `${prefixLabel} (${published.threadsPostId})${
+        published.imageCount >= 2 ? `（多圖輪播 ${published.imageCount} 張）` : ""
+      }${replySummaryNote}${replyErrNote}${cleanedTempCount > 0 ? `，並已自動清理 ${cleanedTempCount} 張暫存圖` : ""}`,
+      {
+        postId,
+        threadsPostId: published.threadsPostId,
+        permalink: published.permalink,
+        channel: effectiveChannel?.name ?? null,
+        imageCount: published.imageCount,
+        publishedRepliesCount,
+        replyIds: chainResult.replyIds,
+        replyErrors: chainResult.replyErrors,
+        linkReplyPublished: chainResult.linkReplyPublished,
+        cleanedTempCount,
+        publishedFeedItemIds,
+        publishedAmazonDealIds,
+      }
+    );
+
+    const saved = await db
+      .prepare(
+        `SELECT p.*, ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color
+         FROM posts p
+         LEFT JOIN channels ch ON ch.id = p.channel_id
+         WHERE p.threads_post_id = ?`
+      )
+      .bind(published.threadsPostId)
+      .first<Post>();
+
+    return {
+      ok: true,
+      post: saved ?? null,
+      postId,
+      threadsPostId: published.threadsPostId,
+      permalink: published.permalink,
+      publishedFeedItemIds,
+      publishedFlyerIds,
+      publishedAmazonDealIds,
+      publishedApprovalIds,
+      publishedRepliesCount,
+      replyIds: chainResult.replyIds,
+      replyErrors: chainResult.replyErrors,
+      linkReplyPublished: chainResult.linkReplyPublished,
+      cleanedTempCount,
+    };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    await writeLog(db, "error", "threads", `Threads 發佈失敗：${errMsg}`);
+    return { ok: false, status: 400, error: errMsg };
+  }
+}

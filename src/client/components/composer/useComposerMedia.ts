@@ -119,6 +119,7 @@ export function useContentHistory(initialContent: string, maxVersions = 5) {
 
 interface UseComposerMediaOptions {
   initialImageUrl?: string | null;
+  initialImageUrls?: string[] | null;
   r2UploadsConfigured: boolean;
   onImagesAdded?: (addedCount: number) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -126,15 +127,29 @@ interface UseComposerMediaOptions {
 
 export function useComposerMedia({
   initialImageUrl,
+  initialImageUrls,
   r2UploadsConfigured,
   onImagesAdded,
   notify,
 }: UseComposerMediaOptions) {
-  const [images, setImages] = useState<ComposerImageItem[]>(() =>
-    initialImageUrl?.trim()
-      ? [{ id: crypto.randomUUID(), url: initialImageUrl.trim(), r2Key: null, sizeKb: null }]
-      : []
-  );
+  const [images, setImages] = useState<ComposerImageItem[]>(() => {
+    const rawList =
+      Array.isArray(initialImageUrls) && initialImageUrls.length > 0
+        ? initialImageUrls
+        : initialImageUrl?.trim()
+          ? [initialImageUrl.trim()]
+          : [];
+    const unique = [...new Set(rawList.map((u) => u.trim()).filter(Boolean))].slice(
+      0,
+      MAX_THREADS_CAROUSEL_IMAGES
+    );
+    return unique.map((url) => ({
+      id: crypto.randomUUID(),
+      url,
+      r2Key: null,
+      sizeKb: null,
+    }));
+  });
   const [uploadingCount, setUploadingCount] = useState(0);
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
   const [imgDimensions, setImgDimensions] = useState<{ w: number; h: number } | null>(null);

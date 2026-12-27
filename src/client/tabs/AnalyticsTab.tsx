@@ -343,7 +343,130 @@ export function AnalyticsTab({ notify }: AnalyticsTabProps) {
             )}
           </div>
         </div>
+
+        {/* Best Posting Hours (America/Vancouver timezone) */}
+        <BestPostingHoursCard byHour={analytics?.byHour ?? []} />
       </div>
+    </div>
+  );
+}
+
+function BestPostingHoursCard({
+  byHour,
+}: {
+  byHour: NonNullable<AnalyticsSummary["byHour"]>;
+}) {
+  const [selectedHour, setSelectedHour] = useState<number | null>(null);
+  const activeHours = byHour.filter((h) => h.post_count > 0);
+  if (activeHours.length === 0) return null;
+
+  const maxAvgViews = Math.max(1, ...byHour.map((h) => h.avg_views));
+  const topHours = [...activeHours]
+    .sort((a, b) => b.avg_views - a.avg_views || b.engagement_rate - a.engagement_rate)
+    .slice(0, 3);
+  const topHourSet = new Set(topHours.map((h) => h.hour));
+  const inspected =
+    (selectedHour !== null ? byHour.find((h) => h.hour === selectedHour) : null) ?? topHours[0];
+
+  return (
+    <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-xs font-semibold text-slate-700">
+            溫哥華最佳發文時段（24 小時平均瀏覽與互動率）
+          </h3>
+          <p className="text-[11px] text-slate-500">
+            點擊或懸停任一時段長條可查看該小時表現，協助安排排程發佈黃金時段
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
+          {topHours.map((h, idx) => (
+            <button
+              key={h.hour}
+              type="button"
+              onClick={() => setSelectedHour(h.hour)}
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                inspected?.hour === h.hour
+                  ? "border-indigo-500 bg-indigo-600 text-white"
+                  : "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+              }`}
+            >
+              <span>#{idx + 1}</span>
+              <span>{String(h.hour).padStart(2, "0")}:00</span>
+              <span
+                className={`font-mono text-[10px] ${
+                  inspected?.hour === h.hour ? "text-indigo-100" : "text-indigo-600"
+                }`}
+              >
+                均 {h.avg_views.toLocaleString()} · {h.engagement_rate}%
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-12 sm:grid-cols-[repeat(24,minmax(0,1fr))] gap-1 items-end pt-1">
+        {byHour.map((h) => {
+          const heightPct =
+            h.post_count > 0 ? Math.max(10, Math.round((h.avg_views / maxAvgViews) * 100)) : 4;
+          const isTop = topHourSet.has(h.hour);
+          const isSelected = inspected?.hour === h.hour;
+          return (
+            <button
+              key={h.hour}
+              type="button"
+              onClick={() => setSelectedHour(h.hour)}
+              onMouseEnter={() => setSelectedHour(h.hour)}
+              title={`${String(h.hour).padStart(2, "0")}:00–${String(h.hour).padStart(2, "0")}:59（溫哥華）\n帖文數：${h.post_count} 則\n平均瀏覽：${h.avg_views.toLocaleString()}\n互動率：${h.engagement_rate}%`}
+              aria-label={`${String(h.hour).padStart(2, "0")} 時平均瀏覽 ${h.avg_views}`}
+              className="group flex flex-col items-center gap-1 rounded-md py-0.5 focus:outline-none"
+            >
+              <div className="flex h-24 w-full items-end justify-center">
+                <div
+                  className={`w-full max-w-[16px] rounded-t-md transition-all ${
+                    isSelected
+                      ? "bg-slate-900 ring-2 ring-slate-900/20"
+                      : h.post_count === 0
+                        ? "bg-slate-200/70"
+                        : isTop
+                          ? "bg-indigo-600 group-hover:bg-indigo-700"
+                          : "bg-slate-400/80 group-hover:bg-slate-600"
+                  }`}
+                  style={{ height: `${heightPct}%` }}
+                />
+              </div>
+              <span
+                className={`font-mono text-[9px] leading-none tabular-nums ${
+                  isSelected
+                    ? "font-bold text-slate-950"
+                    : isTop
+                      ? "font-bold text-indigo-700"
+                      : "text-slate-400"
+                }`}
+              >
+                {String(h.hour).padStart(2, "0")}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {inspected && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white px-3 py-2 text-[11px] text-slate-700 tabular-nums">
+          <span className="font-semibold text-slate-900">
+            溫哥華 {String(inspected.hour).padStart(2, "0")}:00 –{" "}
+            {String(inspected.hour).padStart(2, "0")}:59
+          </span>
+          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
+            <span>帖文 {inspected.post_count} 則</span>
+            <span>平均瀏覽 {inspected.avg_views.toLocaleString()}</span>
+            <span>平均互動 {inspected.avg_engagements}</span>
+            <span className="font-semibold text-indigo-700">
+              互動率 {inspected.engagement_rate}%
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -296,6 +296,11 @@ export function SourcesTab({
                     />
                   </div>
                   <p className="mt-0.5 truncate text-[11px] text-slate-400">{src.url}</p>
+                  {(src.consecutive_failures ?? 0) >= 5 && (
+                    <span className="mt-1 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
+                      連續失敗 {src.consecutive_failures} 次 · 已自動降頻 6 小時
+                    </span>
+                  )}
                   {src.last_error && (
                     <p className="mt-1 text-[11px] text-rose-600 break-words">{src.last_error}</p>
                   )}
@@ -389,7 +394,17 @@ export function SourcesTab({
                     >
                       <td className="px-4 py-3">
                         <div className="min-w-0">
-                          <div className="font-semibold text-slate-900">{src.name}</div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-slate-900">{src.name}</span>
+                            {(src.consecutive_failures ?? 0) >= 5 && (
+                              <span
+                                title="連續抓取失敗達 5 次以上，排程已自動降頻至至少每 6 小時重試，重新啟用或抓取成功後恢復正常"
+                                className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
+                              >
+                                連敗 {src.consecutive_failures} 次 · 已降頻 6h
+                              </span>
+                            )}
+                          </div>
                           <p className="mt-0.5 max-w-md truncate text-[11px] text-slate-400">
                             {src.url}
                           </p>

@@ -21,6 +21,21 @@ export function getVancouverDateString(date: Date = new Date()): string {
   return VANCOUVER_DATE_FMT.format(date);
 }
 
+/**
+ * Returns the hour of day (0-23) in America/Vancouver for a Date or ISO timestamp,
+ * or null if the timestamp is invalid.
+ */
+export function getVancouverHour(input: Date | string): number | null {
+  const d = typeof input === "string" ? new Date(input) : input;
+  if (!Number.isFinite(d.getTime())) return null;
+  const parts = VANCOUVER_PARTS_FMT.formatToParts(d);
+  const hourPart = parts.find((p) => p.type === "hour")?.value;
+  if (hourPart === undefined) return null;
+  const hr = Number(hourPart);
+  if (!Number.isFinite(hr)) return null;
+  return hr === 24 ? 0 : Math.max(0, Math.min(23, hr));
+}
+
 export function getVancouverDayStartUtcIso(dateStr: string): string {
   const [y, m, d] = dateStr.split("-").map(Number);
   const targetLocalUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0);

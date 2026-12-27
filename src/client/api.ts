@@ -21,6 +21,7 @@ import type {
   Post,
   PostComposeDraft,
   QuotaEstimate,
+  ScheduledPostItem,
   SystemLog,
   SystemStatus,
 } from "../shared/types";
@@ -359,6 +360,16 @@ export const api = {
     }>("/api/approvals/reject-all", {
       method: "POST",
     }),
+  rejectApprovalBatch: (ids: string[]) =>
+    request<{
+      ok: boolean;
+      rejectedCount: number;
+      pendingCount?: number;
+      todayGeneratedCount?: number;
+    }>("/api/approvals/reject-batch", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    }),
 
   // Events Calendar (Tab 1.5)
   getEvents: (params?: { month?: string; sourceId?: string; search?: string }) => {
@@ -515,6 +526,11 @@ export const api = {
       product_title: string;
       product_url?: string | null;
       asin?: string | null;
+      extra_items?: Array<{
+        asin?: string | null;
+        product_title?: string | null;
+        product_url?: string | null;
+      }>;
     } | null;
     media_type: "TEXT" | "IMAGE";
     image_url: string | null;
@@ -542,6 +558,82 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // Scheduled Publishing Queue (/api/scheduled-posts)
+  getScheduledPosts: (status?: string) =>
+    request<{ items: ScheduledPostItem[]; pendingCount: number }>(
+      `/api/scheduled-posts${status ? `?status=${encodeURIComponent(status)}` : ""}`
+    ),
+  createScheduledPost: (payload: {
+    scheduled_for: string;
+    content: string;
+    channel_id?: string | null;
+    approval_id?: string | null;
+    feed_item_id?: string | null;
+    flipp_flyer_id?: string | null;
+    amazon_deal_id?: string | null;
+    amazon_publish?: {
+      source_type: AmazonPublishSourceType;
+      product_title: string;
+      product_url?: string | null;
+      asin?: string | null;
+      extra_items?: Array<{
+        asin?: string | null;
+        product_title?: string | null;
+        product_url?: string | null;
+      }>;
+    } | null;
+    media_type: "TEXT" | "IMAGE";
+    image_url?: string | null;
+    image_urls?: string[] | null;
+    link_attachment?: string | null;
+    topic_tag?: string | null;
+    source_url?: string | null;
+    include_source_url?: boolean;
+    link_in_first_reply?: boolean;
+    source_url_prefix?: string | null;
+    thread_replies?: string[];
+  }) =>
+    request<{ ok: boolean; item: ScheduledPostItem | null }>("/api/scheduled-posts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  batchScheduleApprovals: (payload: {
+    approvalIds: string[];
+    startAt: string;
+    intervalMinutes: number;
+  }) =>
+    request<{
+      ok: boolean;
+      scheduledCount: number;
+      scheduledIds: string[];
+      pendingApprovalsCount: number;
+      todayApprovalGeneratedCount: number;
+    }>("/api/scheduled-posts/batch-from-approvals", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateScheduledPost: (
+    id: string,
+    payload: { scheduled_for?: string; content?: string }
+  ) =>
+    request<{ ok: boolean; item: ScheduledPostItem | null }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+  publishScheduledPostNow: (id: string) =>
+    request<{ ok: boolean; post: Post | null; threadsPostId?: string; permalink?: string | null }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}/publish-now`,
+      { method: "POST" }
+    ),
+  deleteScheduledPost: (id: string) =>
+    request<{ ok: boolean; deletedId: string; restoredApprovalId?: string | null }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    ),
   updatePost: (
     id: string,
     payload: {
@@ -755,6 +847,29 @@ export const api = {
     structuredFields?: AmazonStructuredFields;
   }) =>
     request<{ ok: boolean; content: string; model: string }>("/api/amazon/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  generateAmazonRoundup: (payload: {
+    items: Array<{
+      asin: string;
+      title: string;
+      priceDisplay?: string | null;
+      savingBasisDisplay?: string | null;
+      savingsPercentage?: number | null;
+      detailPageUrl?: string | null;
+      imageUrl?: string | null;
+    }>;
+    channelId?: string | null;
+    customInstruction?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      content: string;
+      threadReplies: string[];
+      imageUrls: string[];
+      model: string;
+    }>("/api/amazon/generate-roundup", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

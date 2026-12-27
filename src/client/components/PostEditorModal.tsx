@@ -2,6 +2,7 @@ import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } f
 import {
   ArrowDown,
   ArrowUp,
+  CalendarClock,
   CornerDownRight,
   Eraser,
   ExternalLink,
@@ -29,7 +30,12 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { prepareImageForThreads, type ComposerImageItem } from "../imageUpload";
-import { buildPreviewContent, extractFirstHttpUrl } from "../utils";
+import {
+  buildPreviewContent,
+  extractFirstHttpUrl,
+  formatVancouverTime,
+  toDateTimeLocalValue,
+} from "../utils";
 import { CharCapacityBar } from "./composer/CharCapacityBar";
 import { ComposerLinkBar } from "./composer/ComposerLinkBar";
 import { ComposerMediaManager } from "./composer/ComposerMediaManager";
@@ -137,18 +143,24 @@ export function PostEditorModal({
   const [linkInFirstReply, setLinkInFirstReply] = useState<boolean>(
     Boolean(draft?.link_in_first_reply)
   );
-  const [threadReplies, setThreadReplies] = useState<Array<{ id: string; text: string }>>([]);
+  const [threadReplies, setThreadReplies] = useState<Array<{ id: string; text: string }>>(() =>
+    Array.isArray(draft?.thread_replies) && draft.thread_replies.length > 0
+      ? draft.thread_replies
+          .slice(0, MAX_THREAD_CHAIN_REPLIES)
+          .map((text) => ({ id: crypto.randomUUID(), text }))
+      : []
+  );
   const [customInstruction, setCustomInstruction] = useState("");
   const [manualSourceText, setManualSourceText] = useState("");
 
-  // Collapsible toolbar panel state: Manual mode starts with AI panel open; Feed/Approval/Event start content-first
+  // Collapsible toolbar panel state: Manual mode starts with AI panel open; Feed/Approval/Event/Roundup start content-first
   const [activePanel, setActivePanel] = useState<ActiveToolPanel>(() =>
-    isManualMode ? "ai" : null
+    isManualMode && !draft?.content?.trim() ? "ai" : null
   );
 
   // Recoverable session draft for manual mode
   const [recoverableDraft, setRecoverableDraft] = useState<SavedManualDraft | null>(() =>
-    isManualMode ? readSavedManualDraft() : null
+    isManualMode && !draft?.content?.trim() ? readSavedManualDraft() : null
   );
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
@@ -156,6 +168,9 @@ export function PostEditorModal({
   const [uploadingRefCount, setUploadingRefCount] = useState(0);
   const [regenerating, setRegenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
+  const [scheduling, setScheduling] = useState(false);
+  const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
+  const [scheduleDateTime, setScheduleDateTime] = useState(() => toDateTimeLocalValue(undefined, 30));
   const [savingApproval, setSavingApproval] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
@@ -175,6 +190,7 @@ export function PostEditorModal({
 
   const media = useComposerMedia({
     initialImageUrl: draft?.image_url,
+    initialImageUrls: draft?.image_urls,
     r2UploadsConfigured,
     onImagesAdded: handleImagesAdded,
     notify,
@@ -610,6 +626,7 @@ export function PostEditorModal({
         channel_id: channelId || null,
         approval_id: draft?.approval_id ?? null,
         feed_item_id: draft?.feed_item_id ?? null,
+        amazon_publish: draft?.amazon_publish ?? undefined,
         media_type: finalMediaType,
         image_url: finalUrls[0] ?? null,
         image_urls: finalUrls,
@@ -688,6 +705,93 @@ export function PostEditorModal({
     channelId,
     draft?.approval_id,
     draft?.feed_item_id,
+    draft?.amazon_publish,
+    linkPreview.activeLinkAttachment,
+    topicTag,
+    trimmedSourceUrl,
+    appendLinkToMainBody,
+    effectiveLinkInFirstReply,
+    nonEmptyThreadReplies,
+    isManualMode,
+    notify,
+    onPublished,
+    onClose,
+  ]);
+
+  const handleSchedulePublish = useCallback(async () => {
+    if (scheduling || publishing || savingApproval || media.uploadingImage) return;
+    if (!content.trim()) {
+      notify("error", "請輸入帖文內容");
+      return;
+    }
+    if (isOverLimit || hasOverLimitReply) {
+      notify("error", "帖文或串文超出 500 字元上限，請先精簡內容");
+      return;
+    }
+    const parsedMs = Date.parse(scheduleDateTime);
+    if (!Number.isFinite(parsedMs)) {
+      notify("error", "請選擇有效的排程發佈時間");
+      return;
+    }
+    setScheduling(true);
+    try {
+      const scheduledForIso = new Date(parsedMs).toISOString();
+      const finalMediaType = mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
+      const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
+      await api.createScheduledPost({
+        scheduled_for: scheduledForIso,
+        content,
+        channel_id: channelId || null,
+        approval_id: draft?.approval_id ?? null,
+        feed_item_id: draft?.feed_item_id ?? null,
+        amazon_publish: draft?.amazon_publish ?? undefined,
+        media_type: finalMediaType,
+        image_url: finalUrls[0] ?? null,
+        image_urls: finalUrls,
+        link_attachment: finalMediaType === "TEXT" ? linkPreview.activeLinkAttachment : null,
+        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
+        source_url: trimmedSourceUrl || null,
+        include_source_url: appendLinkToMainBody,
+        link_in_first_reply: effectiveLinkInFirstReply,
+        thread_replies: nonEmptyThreadReplies.length > 0 ? nonEmptyThreadReplies : undefined,
+      });
+
+      // Keep R2 images alive until the scheduled post publishes!
+      media.markCommitted();
+      if (geminiRefImagesRef.current.length > 0) {
+        cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
+        setGeminiRefImages([]);
+        geminiRefImagesRef.current = [];
+      }
+      if (isManualMode) {
+        clearSavedManualDraft();
+      }
+      notify("success", `已加入排程發佈佇列（預計 ${formatVancouverTime(scheduledForIso)} 溫哥華時間）`);
+      onPublished({
+        feedItemId: null,
+        publishedFeedItemIds: [],
+        publishedApprovalIds: draft?.approval_id ? [draft.approval_id] : [],
+      });
+      onClose();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "加入排程發佈失敗");
+    } finally {
+      setScheduling(false);
+    }
+  }, [
+    scheduling,
+    publishing,
+    savingApproval,
+    media,
+    content,
+    isOverLimit,
+    hasOverLimitReply,
+    scheduleDateTime,
+    mediaType,
+    channelId,
+    draft?.approval_id,
+    draft?.feed_item_id,
+    draft?.amazon_publish,
     linkPreview.activeLinkAttachment,
     topicTag,
     trimmedSourceUrl,
@@ -760,7 +864,7 @@ export function PostEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-6"
+      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6"
       onPaste={(e) => {
         media.handlePasteImages(e);
       }}
@@ -768,7 +872,7 @@ export function PostEditorModal({
         if (e.target === e.currentTarget) requestCloseModal();
       }}
     >
-      <div className="flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="animate-yvr-modal flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 sm:px-5 py-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -1474,7 +1578,7 @@ export function PostEditorModal({
         </div>
 
         {/* Footer Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 sm:px-5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:py-3">
           {confirmDiscard ? (
             <div className="flex w-full items-center justify-between gap-2 text-xs">
               <span className="font-medium text-amber-800">
@@ -1504,12 +1608,43 @@ export function PostEditorModal({
                   ? "Cmd/Ctrl+S 儲存草稿 · Cmd/Ctrl+Enter 發佈"
                   : "Cmd/Ctrl+Enter 快速發佈"}
               </span>
-              <div className="ml-auto flex items-center gap-2">
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+                {schedulePickerOpen && (
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5">
+                    <CalendarClock className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
+                    <input
+                      type="datetime-local"
+                      value={scheduleDateTime}
+                      onChange={(e) => setScheduleDateTime(e.target.value)}
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        scheduling ||
+                        publishing ||
+                        media.uploadingImage ||
+                        isOverLimit ||
+                        hasOverLimitReply ||
+                        !content.trim()
+                      }
+                      onClick={() => void handleSchedulePublish()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      {scheduling ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CalendarClock className="h-3.5 w-3.5" />
+                      )}
+                      {scheduling ? "排程中..." : "確認排程"}
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
-                  disabled={publishing || savingApproval}
+                  disabled={publishing || savingApproval || scheduling}
                   onClick={requestCloseModal}
-                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                  className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                 >
                   取消
                 </button>
@@ -1517,7 +1652,7 @@ export function PostEditorModal({
                   <button
                     type="button"
                     disabled={
-                      publishing || savingApproval || media.uploadingImage || !content.trim()
+                      publishing || savingApproval || scheduling || media.uploadingImage || !content.trim()
                     }
                     onClick={() => void handleSaveApprovalDraft()}
                     title="儲存修改回審批清單（Cmd/Ctrl+S）"
@@ -1536,6 +1671,34 @@ export function PostEditorModal({
                   disabled={
                     publishing ||
                     savingApproval ||
+                    scheduling ||
+                    media.uploadingImage ||
+                    isOverLimit ||
+                    hasOverLimitReply ||
+                    !content.trim()
+                  }
+                  onClick={() => {
+                    if (!schedulePickerOpen) {
+                      setScheduleDateTime(toDateTimeLocalValue(undefined, 30));
+                    }
+                    setSchedulePickerOpen((v) => !v);
+                  }}
+                  title="設定未來自動發佈時間"
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+                    schedulePickerOpen
+                      ? "border-indigo-500 bg-indigo-600 text-white"
+                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <CalendarClock className="h-4 w-4" />
+                  排程
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    publishing ||
+                    savingApproval ||
+                    scheduling ||
                     media.uploadingImage ||
                     isOverLimit ||
                     hasOverLimitReply ||

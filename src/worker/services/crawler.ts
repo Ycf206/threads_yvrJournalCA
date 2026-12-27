@@ -2101,6 +2101,297 @@ export function parseHtmlListings(
   return candidates;
 }
 
+const EPIC_VANCOUVER_DT_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Vancouver",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+function formatVancouverShortDateTime(iso: string): string | null {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const parts = EPIC_VANCOUVER_DT_FMT.formatToParts(new Date(ms));
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  if (!map.month || !map.day || !map.hour || !map.minute) return null;
+  return `${map.month}/${map.day} ${map.hour}:${map.minute}`;
+}
+
+function cleanText(input: string): string {
+  return input.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function parseEpicFreeGamesJson(
+  rawJson: string,
+  maxItems = 20,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawJson);
+  } catch {
+    return [];
+  }
+
+  const root = payload as {
+    data?: {
+      Catalog?: {
+        searchStore?: {
+          elements?: Array<Record<string, unknown>>;
+        };
+      };
+    };
+  };
+  const elements = root?.data?.Catalog?.searchStore?.elements;
+  if (!Array.isArray(elements) || elements.length === 0) return [];
+
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const candidates: CrawledItemCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const el of elements) {
+    if (candidates.length >= maxItems) break;
+    if (!el || typeof el !== "object") continue;
+
+    const title = cleanText(String(el.title ?? ""));
+    if (!title || /^mystery game/i.test(title)) continue;
+
+    const promotions = el.promotions as
+      | {
+          promotionalOffers?: Array<{
+            promotionalOffers?: Array<{
+              startDate?: string;
+              endDate?: string;
+              discountSetting?: { discountType?: string; discountPercentage?: number };
+            }>;
+          }>;
+        }
+      | null
+      | undefined;
+
+    const groups = Array.isArray(promotions?.promotionalOffers)
+      ? promotions.promotionalOffers
+      : [];
+    let activeFreeOffer: { startDate: string; endDate: string } | null = null;
+    for (const group of groups) {
+      const offers = Array.isArray(group?.promotionalOffers) ? group.promotionalOffers : [];
+      for (const offer of offers) {
+        const discountPct = offer?.discountSetting?.discountPercentage;
+        if (discountPct !== 0) continue;
+        const startMs = offer.startDate ? Date.parse(offer.startDate) : NaN;
+        const endMs = offer.endDate ? Date.parse(offer.endDate) : NaN;
+        if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
+        if (startMs <= nowMs && nowMs < endMs) {
+          activeFreeOffer = { startDate: offer.startDate!, endDate: offer.endDate! };
+          break;
+        }
+      }
+      if (activeFreeOffer) break;
+    }
+
+    if (!activeFreeOffer) continue;
+
+    const id = String(el.id ?? "").trim() || title.toLowerCase();
+    const externalId = `epic_free:${id}:${activeFreeOffer.startDate.slice(0, 10)}`;
+    if (seen.has(externalId)) continue;
+    seen.add(externalId);
+
+    const catalogNs = el.catalogNs as { mappings?: Array<{ pageSlug?: string }> } | undefined;
+    const offerMappings = el.offerMappings as Array<{ pageSlug?: string }> | undefined;
+    const rawSlug =
+      (typeof el.productSlug === "string" && el.productSlug.trim()) ||
+      catalogNs?.mappings?.find((m) => m?.pageSlug)?.pageSlug?.trim() ||
+      offerMappings?.find((m) => m?.pageSlug)?.pageSlug?.trim() ||
+      (typeof el.urlSlug === "string" && !/^[0-9a-f]{24,}$/i.test(el.urlSlug.trim())
+        ? el.urlSlug.trim()
+        : "");
+    const cleanSlug = rawSlug.replace(/\/home$/i, "").replace(/^\/+/, "");
+    const url = cleanSlug
+      ? `https://store.epicgames.com/en-US/p/${cleanSlug}`
+      : "https://store.epicgames.com/en-US/free-games";
+
+    const keyImages = Array.isArray(el.keyImages)
+      ? (el.keyImages as Array<{ type?: string; url?: string }>)
+      : [];
+    const preferredTypes = ["OfferImageWide", "DieselStoreFrontWide", "Thumbnail", "OfferImageTall"];
+    let imageUrl: string | null = null;
+    for (const t of preferredTypes) {
+      const found = keyImages.find((img) => img?.type === t && typeof img.url === "string");
+      if (found?.url) {
+        imageUrl = found.url;
+        break;
+      }
+    }
+    if (!imageUrl) {
+      imageUrl = keyImages.find((img) => typeof img?.url === "string" && /^https?:\/\//i.test(img.url))?.url ?? null;
+    }
+
+    const priceObj = el.price as
+      | {
+          totalPrice?: {
+            originalPrice?: number;
+            fmtPrice?: { originalPrice?: string; discountPrice?: string };
+          };
+        }
+      | undefined;
+    const rawOrigPrice = priceObj?.totalPrice?.fmtPrice?.originalPrice?.trim() || "";
+    const hasNonZeroOrig =
+      (typeof priceObj?.totalPrice?.originalPrice === "number" &&
+        priceObj.totalPrice.originalPrice > 0) ||
+      (Boolean(rawOrigPrice) && !/^(?:CA\$|US\$|\$)?0(?:\.00)?$/i.test(rawOrigPrice));
+    const priceText = hasNonZeroOrig && rawOrigPrice ? `原價 ${rawOrigPrice} → 限時免費` : "限時免費 ($0)";
+
+    const endLabel = formatVancouverShortDateTime(activeFreeOffer.endDate);
+    const description = cleanText(String(el.description ?? "")).slice(0, 260);
+    const summaryParts = [
+      `Epic Games Store 限時免費遊戲`,
+      priceText,
+      endLabel ? `領取截止：${endLabel}（溫哥華時間）` : null,
+      description || null,
+    ].filter(Boolean);
+
+    // Use promo startDate as publishedAt (clamped to now if slightly ahead) instead of bogus 2060 effectiveDate
+    const startMs = Date.parse(activeFreeOffer.startDate);
+    const publishedAt =
+      Number.isFinite(startMs) && startMs <= nowMs ? activeFreeOffer.startDate : nowIso;
+
+    candidates.push({
+      externalId,
+      title: `【Epic 限免】${title}`,
+      summary: summaryParts.join(" · "),
+      url,
+      affiliateUrl: null,
+      imageUrl,
+      author: typeof (el.seller as { name?: string } | undefined)?.name === "string"
+        ? (el.seller as { name: string }).name
+        : "Epic Games Store",
+      priceText,
+      publishedAt,
+      metadata: {
+        parser: "epic_free_games",
+        epicId: id,
+        gameTitle: title,
+        originalPrice: hasNonZeroOrig ? rawOrigPrice : null,
+        promoStartDate: activeFreeOffer.startDate,
+        promoEndDate: activeFreeOffer.endDate,
+      },
+    });
+  }
+
+  return candidates;
+}
+
+export function parseBcFerriesServiceNoticesHtml(
+  html: string,
+  baseUrl: string,
+  maxItems = 25,
+  now: Date = new Date()
+): CrawledItemCandidate[] {
+  if (!html) return [];
+  const nowIso = now.toISOString();
+
+  // Track <h3 class="service-region" ...> headings and <a href="?serviceNoticeCode=..."> links in document order
+  const tokenRegex =
+    /<h3\b[^>]*class=["'][^"']*service-region[^"']*["'][^>]*>([\s\S]*?)<\/h3>|<a\b[^>]*href=["']([^"']*serviceNoticeCode=[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+  let currentRegion = "";
+  const groupedByCode = new Map<
+    string,
+    {
+      code: string;
+      firstTitle: string;
+      url: string;
+      regions: Set<string>;
+      routes: Set<string>;
+      titles: Set<string>;
+    }
+  >();
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRegex.exec(html)) !== null) {
+    if (match[1] !== undefined) {
+      currentRegion = cleanText(decodeHtmlEntities(stripHtmlTags(match[1])));
+      continue;
+    }
+
+    const rawHref = decodeHtmlEntities(match[2] ?? "").trim();
+    const linkText = cleanText(decodeHtmlEntities(stripHtmlTags(match[3] ?? "")));
+    if (!rawHref || !linkText) continue;
+
+    const absUrl = resolveUrl(rawHref, baseUrl);
+    if (!absUrl) continue;
+
+    let code = "";
+    let routeCode = "";
+    try {
+      const parsed = new URL(absUrl);
+      code = parsed.searchParams.get("serviceNoticeCode")?.trim() || "";
+      routeCode = parsed.searchParams.get("subscriptionRoute")?.trim() || "";
+    } catch {
+      continue;
+    }
+    if (!code) continue;
+
+    const existing = groupedByCode.get(code);
+    if (existing) {
+      if (currentRegion) existing.regions.add(currentRegion);
+      if (routeCode) existing.routes.add(routeCode);
+      existing.titles.add(linkText);
+    } else {
+      const regions = new Set<string>();
+      const routes = new Set<string>();
+      const titles = new Set<string>([linkText]);
+      if (currentRegion) regions.add(currentRegion);
+      if (routeCode) routes.add(routeCode);
+      groupedByCode.set(code, {
+        code,
+        firstTitle: linkText,
+        url: absUrl,
+        regions,
+        routes,
+        titles,
+      });
+    }
+  }
+
+  const candidates: CrawledItemCandidate[] = [];
+  for (const entry of groupedByCode.values()) {
+    if (candidates.length >= maxItems) break;
+    const regionList = [...entry.regions];
+    const routeList = [...entry.routes];
+    const extraTitles = [...entry.titles].filter((t) => t !== entry.firstTitle);
+
+    const summaryParts = [
+      regionList.length > 0 ? `影響區域：${regionList.join("、")}` : null,
+      routeList.length > 0 ? `航線代碼：${routeList.join(", ")}` : null,
+      extraTitles.length > 0 ? `相關航線通告：${extraTitles.slice(0, 3).join(" / ")}` : null,
+    ].filter(Boolean);
+
+    candidates.push({
+      externalId: `bcferries:${entry.code}`,
+      title: `BC Ferries：${entry.firstTitle}`,
+      summary: summaryParts.join(" · ") || "BC Ferries 即時航線服務通告",
+      url: entry.url,
+      affiliateUrl: null,
+      imageUrl: null,
+      author: "BC Ferries",
+      priceText: null,
+      publishedAt: nowIso,
+      metadata: {
+        parser: "bcferries_notices",
+        serviceNoticeCode: entry.code,
+        regions: regionList,
+        routes: routeList,
+      },
+    });
+  }
+
+  return candidates;
+}
+
 async function fetchUrlCandidates(
   url: string,
   type: "rss" | "html",
@@ -2126,13 +2417,15 @@ async function fetchUrlCandidates(
     parser === "eccc_weather_alerts" ||
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
-    parser === "vancity_events";
+    parser === "vancity_events" ||
+    parser === "epic_free_games";
   const isLargeResponseParser =
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
     parser === "vancity_events" ||
     parser === "active_vancouver_events" ||
-    parser === "whats_on_netflix";
+    parser === "whats_on_netflix" ||
+    parser === "bcferries_notices";
 
   const requestHeaders: Record<string, string> = {
     "User-Agent": USER_AGENT,
@@ -2212,6 +2505,12 @@ async function fetchUrlCandidates(
   }
   if (parser === "whats_on_netflix") {
     return parseWhatsOnNetflixHtml(bodyText, url, maxItems);
+  }
+  if (parser === "epic_free_games") {
+    return parseEpicFreeGamesJson(bodyText, maxItems);
+  }
+  if (parser === "bcferries_notices") {
+    return parseBcFerriesServiceNoticesHtml(bodyText, url, maxItems);
   }
 
   const looksLikeFeed =
@@ -2659,6 +2958,7 @@ export async function crawlSingleSource(
                last_error = NULL,
                last_new_count = ?,
                total_fetched_count = total_fetched_count + ?,
+               consecutive_failures = 0,
                updated_at = ?
            WHERE id = ?`
         )
@@ -2701,8 +3001,23 @@ export async function crawlSingleSource(
     };
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
-    const errLogMessage = `抓取「${source.name}」失敗：${errMessage}`;
-    const errLogMeta = { sourceId: source.id, url: source.url };
+    const nextFailures = Math.max(0, Number(source.consecutive_failures ?? 0)) + 1;
+    const { nextFetchIso: effectiveNextFetchIso, backedOff } = computeFailureBackoffNextFetchIso(
+      source.frequency_minutes,
+      nextFailures,
+      now,
+      options?.staggerSlots ?? 0
+    );
+    const backoffNote = backedOff
+      ? `（連續失敗 ${nextFailures} 次，已自動降頻至每 ${Math.round(Math.max(source.frequency_minutes, SOURCE_FAILURE_BACKOFF_MIN_MINUTES) / 60)} 小時重試）`
+      : "";
+    const errLogMessage = `抓取「${source.name}」失敗：${errMessage}${backoffNote}`;
+    const errLogMeta = {
+      sourceId: source.id,
+      url: source.url,
+      consecutiveFailures: nextFailures,
+      backedOff,
+    };
 
     console.error(
       JSON.stringify({
@@ -2724,10 +3039,18 @@ export async function crawlSingleSource(
                  last_status = 'error',
                  last_error = ?,
                  last_new_count = 0,
+                 consecutive_failures = ?,
                  updated_at = ?
              WHERE id = ?`
           )
-          .bind(nowIso, nextFetchIso, errMessage.slice(0, 500), nowIso, source.id),
+          .bind(
+            nowIso,
+            effectiveNextFetchIso,
+            errMessage.slice(0, 500),
+            nextFailures,
+            nowIso,
+            source.id
+          ),
         db
           .prepare(
             `INSERT INTO system_logs (id, level, category, message, metadata_json, created_at)
@@ -2750,6 +3073,27 @@ export async function crawlSingleSource(
       error: errMessage,
     };
   }
+}
+
+export const SOURCE_FAILURE_BACKOFF_THRESHOLD = 5;
+export const SOURCE_FAILURE_BACKOFF_MIN_MINUTES = 360;
+
+export function computeFailureBackoffNextFetchIso(
+  frequencyMinutes: number,
+  consecutiveFailures: number,
+  now: Date = new Date(),
+  staggerSlots = 0
+): { nextFetchIso: string; backedOff: boolean } {
+  const backedOff =
+    consecutiveFailures >= SOURCE_FAILURE_BACKOFF_THRESHOLD &&
+    frequencyMinutes < SOURCE_FAILURE_BACKOFF_MIN_MINUTES;
+  const effectiveFreq = backedOff
+    ? Math.max(frequencyMinutes, SOURCE_FAILURE_BACKOFF_MIN_MINUTES)
+    : frequencyMinutes;
+  return {
+    nextFetchIso: computeAlignedNextFetchIso(effectiveFreq, now, staggerSlots),
+    backedOff,
+  };
 }
 
 /**

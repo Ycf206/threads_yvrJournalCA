@@ -16,19 +16,23 @@ export function ToastContainer({
   if (toasts.length === 0) return null;
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-md w-[calc(100vw-2rem)]">
+    <div
+      role="status"
+      aria-live="polite"
+      className="pointer-events-none fixed inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-50 mx-auto flex max-w-md flex-col gap-2 md:inset-x-auto md:bottom-5 md:right-5 md:mx-0 md:w-[24rem]"
+    >
       {toasts.map((toast) => {
         const style =
           toast.type === "success"
-            ? "bg-emerald-950 text-emerald-50 border-emerald-800"
+            ? "bg-slate-950/95 text-emerald-50 border-emerald-500/30 ring-1 ring-white/10"
             : toast.type === "error"
-              ? "bg-rose-950 text-rose-50 border-rose-800"
-              : "bg-slate-900 text-slate-50 border-slate-700";
+              ? "bg-rose-950/95 text-rose-50 border-rose-500/35 ring-1 ring-white/10"
+              : "bg-slate-900/95 text-slate-50 border-slate-700/80 ring-1 ring-white/10";
 
         return (
           <div
             key={toast.id}
-            className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-lg ${style}`}
+            className={`pointer-events-auto animate-yvr-toast flex items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-xs sm:text-sm shadow-xl backdrop-blur-md ${style}`}
           >
             {toast.type === "success" && (
               <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0 text-emerald-400" />
@@ -39,13 +43,14 @@ export function ToastContainer({
             {toast.type === "info" && (
               <Info className="h-4 w-4 mt-0.5 shrink-0 text-sky-400" />
             )}
-            <span className="flex-1 leading-relaxed">{toast.text}</span>
+            <span className="flex-1 leading-relaxed break-words">{toast.text}</span>
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="text-white/60 hover:text-white transition"
+              aria-label="關閉通知"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-white/60 hover:bg-white/10 hover:text-white transition"
             >
-              <X className="h-4 w-4" />
+              <X className="h-3.5 w-3.5" />
             </button>
           </div>
         );

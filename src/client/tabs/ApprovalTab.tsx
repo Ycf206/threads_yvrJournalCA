@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
+  CalendarClock,
   Check,
   Copy,
   CornerDownRight,
@@ -8,6 +9,7 @@ import {
   ExternalLink,
   Filter,
   Keyboard,
+  Layers,
   Link2,
   Loader2,
   RefreshCw,
@@ -18,6 +20,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { clusterCrossSourceStories } from "../../shared/storyCluster";
 import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
@@ -29,7 +32,12 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
-import { buildPreviewContent, extractFirstHttpUrl, formatVancouverTime } from "../utils";
+import {
+  buildPreviewContent,
+  extractFirstHttpUrl,
+  formatVancouverTime,
+  toDateTimeLocalValue,
+} from "../utils";
 
 type LinkPlacementMode = "none" | "body" | "first_reply";
 
@@ -96,6 +104,14 @@ export const ApprovalTab = memo(function ApprovalTab({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
 
+  // Multi-select & staggered batch scheduling state
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchScheduleOpen, setBatchScheduleOpen] = useState(false);
+  const [batchStartTime, setBatchStartTime] = useState(() => toDateTimeLocalValue(undefined, 30));
+  const [batchIntervalMinutes, setBatchIntervalMinutes] = useState(60);
+  const [batchScheduling, setBatchScheduling] = useState(false);
+  const [batchRejecting, setBatchRejecting] = useState(false);
+
   // Keyboard shortcut triage state
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
   const [keyboardNavActive, setKeyboardNavActive] = useState<boolean>(false);
@@ -118,18 +134,131 @@ export const ApprovalTab = memo(function ApprovalTab({
     return map;
   }, [channels]);
 
+  const duplicatePeersById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (items.length < 2) return map;
+    const clusters = clusterCrossSourceStories(
+      items.map((it) => ({
+        id: it.id,
+        source_id: it.source_id,
+        title: it.feed_title || it.content.slice(0, 80),
+        source_name: it.source_name || "其他來源",
+      }))
+    );
+    for (const c of clusters) {
+      if (c.related.length === 0) continue;
+      const members = [c.primary, ...c.related];
+      for (const m of members) {
+        const peers = members
+          .filter((other) => other.id !== m.id)
+          .map((other) => other.source_name);
+        map.set(m.id, [...new Set(peers)]);
+      }
+    }
+    return map;
+  }, [items]);
+
   useEffect(() => {
     setTodayGenerated(todayApprovalGeneratedCount);
   }, [todayApprovalGeneratedCount]);
 
-  // Keep focusedIndex clamped whenever the list shrinks/changes
+  // Keep focusedIndex clamped and prune stale selected IDs whenever the list shrinks/changes
   useEffect(() => {
+    const validIds = new Set(items.map((it) => it.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
     if (items.length === 0) {
       setFocusedIndex(0);
       return;
     }
     setFocusedIndex((prev) => Math.min(prev, items.length - 1));
-  }, [items.length]);
+  }, [items]);
+
+  function toggleSelectOne(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    setSelectedIds((prev) =>
+      prev.size === items.length ? new Set() : new Set(items.map((it) => it.id))
+    );
+  }
+
+  async function handleBatchSchedule() {
+    if (selectedIds.size === 0 || batchScheduling) return;
+    const parsedMs = Date.parse(batchStartTime);
+    if (!Number.isFinite(parsedMs)) {
+      notify("error", "請選擇有效的開始排程時間");
+      return;
+    }
+    const orderedIds = items.filter((it) => selectedIds.has(it.id)).map((it) => it.id);
+    if (orderedIds.length === 0) return;
+
+    setBatchScheduling(true);
+    try {
+      const startIso = new Date(parsedMs).toISOString();
+      const res = await api.batchScheduleApprovals({
+        approvalIds: orderedIds,
+        startAt: startIso,
+        intervalMinutes: batchIntervalMinutes,
+      });
+      for (const id of orderedIds) hiddenIdsRef.current.add(id);
+      setItems((prev) => prev.filter((it) => !selectedIds.has(it.id)));
+      setSelectedIds(new Set());
+      setBatchScheduleOpen(false);
+      onCountsChanged({
+        pendingCount: res.pendingApprovalsCount,
+        todayGeneratedCount: res.todayApprovalGeneratedCount,
+      });
+      onPublishedFromApproval({
+        publishedFeedItemIds: [],
+        publishedApprovalIds: orderedIds,
+      });
+      notify(
+        "success",
+        `已將 ${res.scheduledCount} 則帖文依每 ${batchIntervalMinutes} 分鐘間隔加入排程發佈佇列！`
+      );
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "批次排程失敗");
+    } finally {
+      setBatchScheduling(false);
+    }
+  }
+
+  async function handleBatchReject() {
+    if (selectedIds.size === 0 || batchRejecting) return;
+    const ids = [...selectedIds];
+    setBatchRejecting(true);
+    try {
+      const res = await api.rejectApprovalBatch(ids);
+      for (const id of ids) hiddenIdsRef.current.add(id);
+      setItems((prev) => prev.filter((it) => !selectedIds.has(it.id)));
+      setSelectedIds(new Set());
+      setBatchScheduleOpen(false);
+      onCountsChanged({
+        pendingCount: res.pendingCount ?? Math.max(0, items.length - ids.length),
+        todayGeneratedCount: res.todayGeneratedCount ?? todayGenerated,
+      });
+      notify("info", `已批次拒絕 ${res.rejectedCount} 則待審批帖文`);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "批次拒絕失敗");
+    } finally {
+      setBatchRejecting(false);
+    }
+  }
 
   const loadApprovals = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -806,6 +935,114 @@ export const ApprovalTab = memo(function ApprovalTab({
         </div>
       )}
 
+      {/* Batch Selection & Staggered Scheduling Bar */}
+      {!loading && items.length > 0 && (
+        <div className="rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={items.length > 0 && selectedIds.size === items.length}
+                onChange={toggleSelectAll}
+                className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span>
+                {selectedIds.size > 0
+                  ? `已勾選 ${selectedIds.size} / ${items.length} 則`
+                  : `全選（共 ${items.length} 則待審批）`}
+              </span>
+            </label>
+
+            {selectedIds.size > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!batchScheduleOpen) {
+                      setBatchStartTime(toDateTimeLocalValue(undefined, 30));
+                    }
+                    setBatchScheduleOpen((v) => !v);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                    batchScheduleOpen
+                      ? "border-indigo-500 bg-indigo-600 text-white"
+                      : "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
+                  }`}
+                >
+                  <CalendarClock className="h-3.5 w-3.5" />
+                  批次排程發佈 ({selectedIds.size})
+                </button>
+                <button
+                  type="button"
+                  disabled={batchRejecting || batchScheduling}
+                  onClick={() => void handleBatchReject()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                >
+                  {batchRejecting ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  批次拒絕
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                    setBatchScheduleOpen(false);
+                  }}
+                  className="rounded-lg px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-100"
+                >
+                  清除
+                </button>
+              </div>
+            )}
+          </div>
+
+          {batchScheduleOpen && selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-2.5 text-xs">
+              <span className="font-semibold text-indigo-900">依間隔錯峰排程：</span>
+              <label className="inline-flex items-center gap-1 text-slate-700">
+                <span>起點</span>
+                <input
+                  type="datetime-local"
+                  value={batchStartTime}
+                  onChange={(e) => setBatchStartTime(e.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1 text-slate-700">
+                <span>每篇間隔</span>
+                <select
+                  value={batchIntervalMinutes}
+                  onChange={(e) => setBatchIntervalMinutes(Number(e.target.value))}
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                >
+                  <option value={30}>30 分鐘</option>
+                  <option value={45}>45 分鐘</option>
+                  <option value={60}>60 分鐘</option>
+                  <option value={90}>90 分鐘</option>
+                  <option value={120}>120 分鐘</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                disabled={batchScheduling}
+                onClick={() => void handleBatchSchedule()}
+                className="ml-auto inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {batchScheduling ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CalendarClock className="h-3.5 w-3.5" />
+                )}
+                {batchScheduling ? "排程中..." : `確認排程 ${selectedIds.size} 則`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* List */}
       {loading ? (
         <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-14 text-xs text-slate-500">
@@ -856,6 +1093,8 @@ export const ApprovalTab = memo(function ApprovalTab({
             const isRegenerating = Boolean(busyRegenerateIds[item.id]);
             const isBusy = isPublishing || isRejecting || isRegenerating;
             const isFocused = keyboardNavActive && idx === focusedIndex;
+            const isSelected = selectedIds.has(item.id);
+            const crossSourcePeers = duplicatePeersById.get(item.id) ?? [];
 
             const channelName =
               item.channel_name ??
@@ -884,17 +1123,36 @@ export const ApprovalTab = memo(function ApprovalTab({
                 }}
                 onClick={() => setFocusedIndex(idx)}
                 className={`rounded-2xl border bg-white p-3.5 sm:p-4 shadow-xs space-y-2.5 transition ${
-                  isFocused
-                    ? "border-indigo-400 ring-2 ring-indigo-500/30"
-                    : "border-slate-200"
+                  isSelected
+                    ? "border-indigo-400 bg-indigo-50/20 ring-1 ring-indigo-300"
+                    : isFocused
+                      ? "border-indigo-400 ring-2 ring-indigo-500/30"
+                      : "border-slate-200"
                 }`}
               >
                 {/* Header Badges & Actions */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={isSelected}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={() => toggleSelectOne(item.id)}
+                      aria-label={`勾選審批帖文 ${item.feed_title}`}
+                      className="h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
                     <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
                       {item.source_name || "資訊來源"}
                     </span>
+                    {crossSourcePeers.length > 0 && (
+                      <span
+                        title={`另有相同議題待審批來源：${crossSourcePeers.join("、")}`}
+                        className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800"
+                      >
+                        <Layers className="h-2.5 w-2.5" />
+                        同議題跨來源 (+{crossSourcePeers.length})
+                      </span>
+                    )}
                     {channelName && (
                       <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-semibold text-indigo-700">
                         【{channelName}】

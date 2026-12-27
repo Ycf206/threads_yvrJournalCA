@@ -202,7 +202,8 @@ export async function readManagedR2ImageAsBase64(
  */
 export async function pruneOrphanedR2Uploads(
   bucket: R2Bucket | undefined,
-  maxAgeHours = 24
+  maxAgeHours = 24,
+  protectedKeys?: ReadonlySet<string>
 ): Promise<number> {
   if (!bucket) return 0;
   const cutoffMs = Date.now() - Math.max(1, maxAgeHours) * 60 * 60 * 1000;
@@ -212,7 +213,12 @@ export async function pruneOrphanedR2Uploads(
   for (let page = 0; page < 3; page++) {
     const listed = await bucket.list({ prefix: R2_UPLOAD_PREFIX, limit: 200, cursor });
     const staleKeys = listed.objects
-      .filter((obj) => isSafeManagedUploadKey(obj.key) && obj.uploaded.getTime() < cutoffMs)
+      .filter(
+        (obj) =>
+          isSafeManagedUploadKey(obj.key) &&
+          obj.uploaded.getTime() < cutoffMs &&
+          !(protectedKeys && protectedKeys.has(obj.key))
+      )
       .map((obj) => obj.key);
 
     if (staleKeys.length > 0) {

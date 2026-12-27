@@ -32,6 +32,7 @@ import {
   type AmazonCreatorsRuntimeState,
   type AmazonDeal,
   type AmazonDealFeedKey,
+  type PostComposeDraft,
   type SystemStatus,
 } from "../../shared/types";
 import { api } from "../api";
@@ -39,7 +40,7 @@ import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
 import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
 import { AmazonPublishHistoryPanel } from "../components/AmazonPublishHistoryPanel";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
-import { formatVancouverTime, scrollToListTop } from "../utils";
+import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../utils";
 
 type AmazonSortKey =
   | "newest"
@@ -155,18 +156,6 @@ function formatDealTime(iso: string, todayDate: string, pubDateVancouver: string
   return formatVancouverTime(iso);
 }
 
-function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
-  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
-  const pages: Array<number | "..."> = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(total - 1, current + 1);
-  if (start > 2) pages.push("...");
-  for (let i = start; i <= end; i++) pages.push(i);
-  if (end < total - 1) pages.push("...");
-  pages.push(total);
-  return pages;
-}
-
 interface AmazonTabProps {
   initialStyleReference: string;
   initialWritingRules: string[];
@@ -179,6 +168,7 @@ interface AmazonTabProps {
   refreshSignal: number;
   removedDealNotice?: { seq: number; ids: string[] };
   onOpenAmazonEditor: (deal: AmazonDeal | null) => void;
+  onOpenPostComposer?: (draft: PostComposeDraft | null) => void;
   onStyleSettingsSaved: (nextStyle: string, nextRules: string[]) => void;
   onRefreshStatus: () => Promise<void>;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -196,6 +186,7 @@ export const AmazonTab = memo(function AmazonTab({
   refreshSignal,
   removedDealNotice,
   onOpenAmazonEditor,
+  onOpenPostComposer,
   onStyleSettingsSaved,
   onRefreshStatus,
   notify,
@@ -1218,6 +1209,7 @@ export const AmazonTab = memo(function AmazonTab({
           defaultMinDiscount={searchDefaultMinDiscount}
           historyRefreshKey={refreshSignal + historyVersion}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
+          onOpenRoundupComposer={onOpenPostComposer}
           onStateChange={setCreatorsState}
           onSwitchToDeals={() => setViewMode("deals")}
           onOpenSettings={openStyleModal}

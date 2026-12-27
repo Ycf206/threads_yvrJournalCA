@@ -246,12 +246,55 @@ export function parseSettingsRows(
   };
 }
 
-export async function getAllSettings(db: D1Database, env: WorkerEnv): Promise<SettingsMap> {
+const SETTINGS_L1_CACHE_TTL_MS = 30_000;
+
+interface SettingsL1CacheEntry {
+  expiresAtMs: number;
+  envKey: string;
+  value: SettingsMap;
+}
+
+const settingsL1Cache = new WeakMap<object, SettingsL1CacheEntry>();
+
+function buildSettingsEnvKey(
+  env: Partial<Pick<WorkerEnv, "GEMINI_DEFAULT_MODEL" | "GEMINI_DEFAULT_THINKING_LEVEL">>
+): string {
+  return `${env.GEMINI_DEFAULT_MODEL ?? ""}|${env.GEMINI_DEFAULT_THINKING_LEVEL ?? ""}`;
+}
+
+export function clearSettingsCache(db?: D1Database): void {
+  if (db && typeof db === "object") {
+    settingsL1Cache.delete(db);
+  }
+}
+
+export async function getAllSettings(
+  db: D1Database,
+  env: WorkerEnv,
+  options?: { bypassCache?: boolean }
+): Promise<SettingsMap> {
+  const envKey = buildSettingsEnvKey(env);
+  const nowMs = Date.now();
+  if (!options?.bypassCache && db && typeof db === "object") {
+    const cached = settingsL1Cache.get(db);
+    if (cached && cached.envKey === envKey && cached.expiresAtMs > nowMs) {
+      return cached.value;
+    }
+  }
+
   const { results } = await db
     .prepare(`SELECT key, value FROM system_settings`)
     .all<{ key: string; value: string }>();
 
-  return parseSettingsRows(results, env);
+  const parsed = parseSettingsRows(results, env);
+  if (db && typeof db === "object") {
+    settingsL1Cache.set(db, {
+      expiresAtMs: nowMs + SETTINGS_L1_CACHE_TTL_MS,
+      envKey,
+      value: parsed,
+    });
+  }
+  return parsed;
 }
 
 export async function upsertSetting(db: D1Database, key: string, value: string): Promise<void> {
@@ -264,6 +307,7 @@ export async function upsertSetting(db: D1Database, key: string, value: string):
     )
     .bind(key, value, now)
     .run();
+  clearSettingsCache(db);
 }
 
 export async function upsertSettingsBatch(
@@ -278,6 +322,7 @@ export async function upsertSettingsBatch(
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
   );
   await db.batch(entries.map(([k, v]) => stmt.bind(k, v, now)));
+  clearSettingsCache(db);
 }
 
 export function getMasterEncryptionSecret(env: WorkerEnv): string {

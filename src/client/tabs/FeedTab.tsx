@@ -2,11 +2,10 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Edit3,
   Filter,
   History,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -16,6 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { clusterCrossSourceStories } from "../../shared/storyCluster";
 import {
   EVENT_SOURCE_IDS,
   type ApprovalAutomationSettings,
@@ -26,6 +26,7 @@ import {
 } from "../../shared/types";
 import { api, ApiError, type FeedResponse } from "../api";
 import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
+import { PaginationBar } from "../components/PaginationBar";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
@@ -125,6 +126,8 @@ export const FeedTab = memo(function FeedTab({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [clusterEnabled, setClusterEnabled] = useState(true);
+  const [expandedClusterIds, setExpandedClusterIds] = useState<Record<string, boolean>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollPrevItemsRef = useRef<FeedItem[] | null>(null);
 
@@ -663,7 +666,17 @@ export const FeedTab = memo(function FeedTab({
   }
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const pageNumbers = getVisiblePageNumbers(page, totalPages);
+  const clusteredItems = useMemo(
+    () =>
+      clusterEnabled
+        ? clusterCrossSourceStories(items)
+        : items.map((primary) => ({ primary, related: [] as FeedItem[], sharedTokens: [] as string[] })),
+    [clusterEnabled, items]
+  );
+  const foldedRelatedCount = useMemo(
+    () => clusteredItems.reduce((sum, c) => sum + c.related.length, 0),
+    [clusteredItems]
+  );
 
   return (
     <div className="space-y-4">
@@ -775,6 +788,25 @@ export const FeedTab = memo(function FeedTab({
             ))}
           </select>
 
+          <button
+            type="button"
+            onClick={() => setClusterEnabled((v) => !v)}
+            title={clusterEnabled ? "關閉跨來源同事件合併" : "開啟跨來源同事件合併"}
+            className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition ${
+              clusterEnabled
+                ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>同事件合併</span>
+            {clusterEnabled && foldedRelatedCount > 0 && (
+              <span className="rounded-full bg-indigo-600 px-1.5 text-[10px] font-semibold text-white">
+                -{foldedRelatedCount}
+              </span>
+            )}
+          </button>
+
           <span className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] font-medium text-slate-600">
             共 {total} 則
           </span>
@@ -868,59 +900,62 @@ export const FeedTab = memo(function FeedTab({
           className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
         >
           <div className="divide-y divide-slate-100">
-            {items.map((item) => renderFeedItemRow(item))}
+            {clusteredItems.map((cluster) => {
+              const isExpanded = Boolean(expandedClusterIds[cluster.primary.id]);
+              return (
+                <div key={cluster.primary.id}>
+                  {renderFeedItemRow(cluster.primary)}
+                  {cluster.related.length > 0 && (
+                    <div className="bg-indigo-50/40 px-3.5 py-1.5 border-t border-indigo-100/70">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedClusterIds((prev) => ({
+                            ...prev,
+                            [cluster.primary.id]: !prev[cluster.primary.id],
+                          }))
+                        }
+                        className="flex w-full items-center justify-between gap-2 text-left text-[11px] font-medium text-indigo-800 hover:text-indigo-950"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                          <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                          <span className="truncate">
+                            同事件跨來源（+{cluster.related.length} 篇相關報導：
+                            {[
+                              ...new Set(
+                                cluster.related.map((r) => r.source_name || "其他來源")
+                              ),
+                            ].join("、")}
+                            ）
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[10px] font-semibold text-indigo-600">
+                          {isExpanded ? "收起 ▲" : "展開 ▼"}
+                        </span>
+                      </button>
+
+                      {isExpanded && (
+                        <div className="mt-1.5 divide-y divide-indigo-100/80 rounded-xl border border-indigo-100 bg-white overflow-hidden">
+                          {cluster.related.map((rel) => renderFeedItemRow(rel))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
-          {/* Pagination Footer (total count & page size selector moved to top search bar) */}
+          {/* Pagination Footer */}
           {totalPages > 1 && (
-            <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-              <span className="font-mono text-[11px] text-slate-500">
-                第 {page} / {totalPages} 頁
-              </span>
-
-              <div className="flex items-center justify-end gap-1 overflow-x-auto">
-                <button
-                  type="button"
-                  disabled={page <= 1}
-                  onClick={() => handlePageChange(Math.max(1, page - 1))}
-                  title="上一頁"
-                  aria-label="上一頁"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                {pageNumbers.map((num, idx) =>
-                  num === "..." ? (
-                    <span key={`e-${idx}`} className="px-1 text-slate-400">
-                      …
-                    </span>
-                  ) : (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => handlePageChange(num)}
-                      className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium transition ${
-                        num === page
-                          ? "bg-slate-900 text-white"
-                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                      }`}
-                    >
-                      {num}
-                    </button>
-                  )
-                )}
-                <button
-                  type="button"
-                  disabled={page >= totalPages}
-                  onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
-                  title="下一頁"
-                  aria-label="下一頁"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
+            <PaginationBar
+              page={page}
+              totalPages={totalPages}
+              loading={loading}
+              summaryText={`第 ${page} / ${totalPages} 頁`}
+              onPageChange={handlePageChange}
+              className="rounded-none rounded-b-2xl border-0 border-t border-slate-200 bg-slate-50 shadow-none"
+            />
           )}
         </div>
       )}
@@ -1108,14 +1143,3 @@ export const FeedTab = memo(function FeedTab({
   );
 });
 
-function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
-  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
-  const pages: Array<number | "..."> = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(total - 1, current + 1);
-  if (start > 2) pages.push("...");
-  for (let i = start; i <= end; i++) pages.push(i);
-  if (end < total - 1) pages.push("...");
-  pages.push(total);
-  return pages;
-}

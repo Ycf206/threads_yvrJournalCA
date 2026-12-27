@@ -3,8 +3,6 @@ import {
   ArrowUpDown,
   Calendar,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Clock,
   Copy,
   ExternalLink,
@@ -29,7 +27,9 @@ import {
   type Post,
 } from "../../shared/types";
 import { api } from "../api";
+import { PaginationBar } from "../components/PaginationBar";
 import { PostsPdfExportModal } from "../components/PostsPdfExportModal";
+import { ScheduledPostsPanel } from "../components/ScheduledPostsPanel";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
@@ -291,7 +291,6 @@ export function PostsTab({
   }
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const pageNumbers = getVisiblePageNumbers(page, totalPages);
 
   const editWindowInfo = (() => {
     if (!editingPost) return { canEditOnThreads: false, minutesRemaining: 0 };
@@ -307,6 +306,16 @@ export function PostsTab({
 
   return (
     <div className="space-y-4">
+      {/* Scheduled Publishing Queue */}
+      <ScheduledPostsPanel
+        refreshSignal={refreshSignal}
+        onPostPublished={() => {
+          void loadPosts();
+          onPostUpdated?.();
+        }}
+        notify={notify}
+      />
+
       {/* Search, Filter, Sort & Sync Toolbar */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
         <div className="flex items-center gap-2 lg:flex-1">
@@ -653,71 +662,20 @@ export function PostsTab({
           </div>
 
           {/* Pagination & Page Size Footer */}
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between border-t border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-            <div className="flex items-center justify-between sm:justify-start gap-2">
-              <span>共 {total} 篇</span>
-              <select
-                aria-label="每頁顯示篇數"
-                value={pageSize}
-                onChange={(e) => {
-                  setPageSize(Number(e.target.value));
-                  setPage(1);
-                }}
-                className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-700 focus:outline-none"
-              >
-                {PAGE_SIZE_OPTIONS.map((sz) => (
-                  <option key={sz} value={sz}>
-                    {sz} 篇 / 頁
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {totalPages > 1 && (
-              <div className="flex items-center justify-center sm:justify-end gap-1 overflow-x-auto">
-                <button
-                  type="button"
-                  disabled={page <= 1}
-                  onClick={() => handlePageChange(Math.max(1, page - 1))}
-                  title="上一頁"
-                  aria-label="上一頁"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                {pageNumbers.map((num, idx) =>
-                  num === "..." ? (
-                    <span key={`e-${idx}`} className="px-1 text-slate-400">
-                      …
-                    </span>
-                  ) : (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => handlePageChange(num)}
-                      className={`h-7 min-w-7 rounded-lg px-2 text-xs font-medium transition ${
-                        num === page
-                          ? "bg-slate-900 text-white"
-                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                      }`}
-                    >
-                      {num}
-                    </button>
-                  )
-                )}
-                <button
-                  type="button"
-                  disabled={page >= totalPages}
-                  onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
-                  title="下一頁"
-                  aria-label="下一頁"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-            )}
-          </div>
+          <PaginationBar
+            page={page}
+            totalPages={totalPages}
+            loading={loading}
+            summaryText={`共 ${total} 篇`}
+            pageSize={pageSize}
+            pageSizeOptions={PAGE_SIZE_OPTIONS}
+            onPageChange={handlePageChange}
+            onPageSizeChange={(sz) => {
+              setPageSize(sz);
+              setPage(1);
+            }}
+            className="rounded-none rounded-b-2xl border-0 border-t border-slate-200 bg-slate-50 shadow-none"
+          />
         </div>
       )}
 
@@ -904,14 +862,3 @@ export function PostsTab({
   );
 }
 
-function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
-  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
-  const pages: Array<number | "..."> = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(total - 1, current + 1);
-  if (start > 2) pages.push("...");
-  for (let i = start; i <= end; i++) pages.push(i);
-  if (end < total - 1) pages.push("...");
-  pages.push(total);
-  return pages;
-}

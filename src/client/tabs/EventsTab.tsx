@@ -32,25 +32,13 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
-import { formatVancouverTime, scrollToListTop } from "../utils";
+import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../utils";
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const MAX_VISIBLE_BAR_LANES = 4;
 const EVENT_PAGE_SIZE_OPTIONS = [10, 20] as const;
 
 type EventSortKey = "date_asc" | "date_desc" | "end_asc" | "name_asc" | "name_desc" | "source";
-
-function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
-  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
-  const pages: Array<number | "..."> = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(total - 1, current + 1);
-  if (start > 2) pages.push("...");
-  for (let i = start; i <= end; i++) pages.push(i);
-  if (end < total - 1) pages.push("...");
-  pages.push(total);
-  return pages;
-}
 
 interface SourceBadgeStyle {
   bar: string;

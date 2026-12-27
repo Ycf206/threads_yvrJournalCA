@@ -415,6 +415,7 @@ export async function fetchAmazonCreatorsAccessToken(
       client_secret: credentialSecret,
       scope: "creatorsapi::default",
     }),
+    signal: AbortSignal.timeout(12_000),
   });
 
   if (v3Res.ok) {
@@ -456,6 +457,7 @@ export async function fetchAmazonCreatorsAccessToken(
         Accept: "application/json",
       },
       body: formBody,
+      signal: AbortSignal.timeout(12_000),
     });
 
     if (v2Res.ok) {
@@ -589,6 +591,7 @@ export async function testAmazonCreatorsConnection(
         "x-marketplace": AMAZON_CA_MARKETPLACE,
       },
       body: JSON.stringify(plan.body),
+      signal: AbortSignal.timeout(12_000),
     });
 
   let apiRes = await executeCatalogCall(token);

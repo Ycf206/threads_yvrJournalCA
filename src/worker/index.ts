@@ -33,6 +33,7 @@ import {
 import { verifyCloudflareAccessRequest } from "./lib/access";
 import { getLogRetentionCutoffIso, pruneExpiredLogs, writeLog } from "./lib/logger";
 import {
+  clearSettingsCache,
   getAllSettings,
   getEffectiveThreadsToken,
   parseSettingsRows,
@@ -86,11 +87,7 @@ import {
   checkGeminiFileSearchStatus,
   syncPastPostsToGeminiFileSearch,
 } from "./services/geminiFileSearch";
-import {
-  dedupeAndMergeEvents,
-  findCrossSourceDuplicateEvents,
-  type EventDedupeLike,
-} from "./services/eventDedupe";
+import { dedupeAndMergeEvents, type EventDedupeLike } from "./services/eventDedupe";
 import {
   fetchFlippFlyerItems,
   FLIPP_ONGOING_SEEDED_KEY,
@@ -122,12 +119,21 @@ import {
   isSafePublicPreviewUrl,
 } from "./services/linkPreview";
 import {
-  buildThreadReplyPayloads,
+  executeDirectPublish,
+  findCrossSourceEventSiblingsInDb,
+  type DirectPublishPayload,
+} from "./services/publisher";
+import {
+  computeHourlyAnalytics,
+  getProtectedScheduledR2Keys,
+  processDueScheduledPosts,
+} from "./services/scheduler";
+import { scheduledRoutes } from "./routes/scheduled";
+import {
   detectChannelIdFromText,
   exchangeShortLivedThreadsToken,
   fetchThreadsAccountInsightsRange,
   getThreadsProfile,
-  publishThreadChainToThreads,
   refreshThreadsAccessToken,
   syncThreadsAnalytics,
   syncThreadsHistoryPage,
@@ -372,6 +378,19 @@ function attachParsedSourceConfigs(rows: DataSource[]): DataSource[] {
   });
 }
 
+async function getPendingScheduledPostsCount(db: D1Database): Promise<number> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM scheduled_posts WHERE status IN ('pending', 'publishing')`
+      )
+      .first<{ cnt?: number }>();
+    return Number(row?.cnt ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
 async function buildSystemStatusFromData(
   db: D1Database,
   env: WorkerEnv,
@@ -379,7 +398,8 @@ async function buildSystemStatusFromData(
   sources: QuotaSourceRow[],
   publishedPostsCount: number,
   pendingApprovalsCount = 0,
-  todayApprovalGeneratedCount = 0
+  todayApprovalGeneratedCount = 0,
+  pendingScheduledPostsCount = 0
 ): Promise<SystemStatus> {
   const tokenInfo = await getEffectiveThreadsToken(db, env, settings);
   const quota = computeQuotaFromData(settings, sources);
@@ -436,6 +456,7 @@ async function buildSystemStatusFromData(
     },
     pendingApprovalsCount,
     todayApprovalGeneratedCount,
+    pendingScheduledPostsCount,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -687,6 +708,7 @@ app.get("/api/bootstrap", async (c) => {
   const pendingApprovalsCount = Number(approvalCounts?.pending_cnt ?? 0);
   const todayApprovalGeneratedCount = Number(approvalCounts?.today_cnt ?? 0);
 
+  const pendingScheduledPostsCount = await getPendingScheduledPostsCount(c.env.DB);
   const status = await buildSystemStatusFromData(
     c.env.DB,
     c.env,
@@ -694,7 +716,8 @@ app.get("/api/bootstrap", async (c) => {
     rawSources,
     publishedCount,
     pendingApprovalsCount,
-    todayApprovalGeneratedCount
+    todayApprovalGeneratedCount,
+    pendingScheduledPostsCount
   );
 
   let initialFeed: ReturnType<typeof formatFeedBatchPayload> | undefined;
@@ -742,6 +765,7 @@ app.get("/api/status", async (c) => {
     | { pending_cnt?: number; today_cnt?: number }
     | undefined;
 
+  const pendingScheduledPostsCount = await getPendingScheduledPostsCount(c.env.DB);
   const status = await buildSystemStatusFromData(
     c.env.DB,
     c.env,
@@ -749,7 +773,8 @@ app.get("/api/status", async (c) => {
     sources,
     publishedCount,
     Number(approvalCounts?.pending_cnt ?? 0),
-    Number(approvalCounts?.today_cnt ?? 0)
+    Number(approvalCounts?.today_cnt ?? 0),
+    pendingScheduledPostsCount
   );
   return c.json(status);
 });
@@ -1140,57 +1165,6 @@ app.patch("/api/feed/:id", async (c) => {
 
   return c.json({ ok: true });
 });
-
-async function findCrossSourceEventSiblingsInDb(
-  db: D1Database,
-  target: EventDedupeLike & { id: string }
-): Promise<
-  Array<{
-    id: string;
-    source_id: string;
-    title: string;
-    summary: string;
-    metadata_json: string;
-    event_start_date: string | null;
-    event_end_date: string | null;
-    published_at: string | null;
-    fetched_at: string | null;
-  }>
-> {
-  const fallback = (target.published_at || target.fetched_at || "").slice(0, 10);
-  const start = (target.event_start_date || fallback || "").slice(0, 10);
-  const end = (target.event_end_date || start).slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return [];
-
-  const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
-  const effStartExpr = `COALESCE(NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10))`;
-  const effEndExpr = `COALESCE(NULLIF(event_end_date, ''), NULLIF(event_start_date, ''), substr(COALESCE(published_at, fetched_at), 1, 10))`;
-
-  const { results } = await db
-    .prepare(
-      `SELECT id, source_id, title, summary, metadata_json,
-              event_start_date, event_end_date, published_at, fetched_at
-       FROM feed_items
-       WHERE (is_event = 1 OR source_id IN (${eventSourcePlaceholders}))
-         AND ${effStartExpr} <= ?
-         AND ${effEndExpr} >= ?
-       LIMIT 250`
-    )
-    .bind(...EVENT_SOURCE_IDS, end, start)
-    .all<{
-      id: string;
-      source_id: string;
-      title: string;
-      summary: string;
-      metadata_json: string;
-      event_start_date: string | null;
-      event_end_date: string | null;
-      published_at: string | null;
-      fetched_at: string | null;
-    }>();
-
-  return findCrossSourceDuplicateEvents(target, results);
-}
 
 // Soft-delete feed item AND any sibling duplicates sharing the same dedupe_hash, title_fingerprint,
 // (source_id, external_id), or cross-source event match so deleted items never reappear.
@@ -2181,6 +2155,45 @@ app.post("/api/approvals/reject-all", async (c) => {
   });
 });
 
+app.post("/api/approvals/reject-batch", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as { ids?: string[] } | null;
+  const uniqueIds = Array.isArray(body?.ids)
+    ? [...new Set(body!.ids.map((x) => String(x ?? "").trim()).filter(Boolean))].slice(0, 50)
+    : [];
+  if (uniqueIds.length === 0) {
+    return c.json({ error: "請至少勾選一則待審批帖文" }, 400);
+  }
+
+  const now = new Date().toISOString();
+  const todayDate = getVancouverDateString();
+  const placeholders = uniqueIds.map(() => "?").join(",");
+  const [updateRes, countsBatch] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE approval_queue
+       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
+       WHERE status = 'pending' AND id IN (${placeholders})`
+    ).bind(now, now, ...uniqueIds),
+    c.env.DB.prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
+         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
+       FROM approval_queue
+       WHERE generated_date = ?`
+    ).bind(todayDate),
+  ]);
+
+  const countsRow = countsBatch.results[0] as
+    | { pending_cnt?: number; today_cnt?: number }
+    | undefined;
+
+  return c.json({
+    ok: true,
+    rejectedCount: Number(updateRes.meta?.changes ?? 0),
+    pendingCount: Number(countsRow?.pending_cnt ?? 0),
+    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
+  });
+});
+
 // ========================
 // Tab 1.5: Events Calendar (/api/events)
 // ========================
@@ -2642,10 +2655,15 @@ app.put("/api/sources/:id", async (c) => {
 
   await c.env.DB.prepare(
     `UPDATE data_sources
-     SET frequency_minutes = ?, enabled = ?, category = ?, next_fetch_at = ?, updated_at = ?
+     SET frequency_minutes = ?,
+         enabled = ?,
+         category = ?,
+         next_fetch_at = ?,
+         consecutive_failures = CASE WHEN ? = 1 THEN 0 ELSE consecutive_failures END,
+         updated_at = ?
      WHERE id = ?`
   )
-    .bind(freq, enabled, category, nextFetchAt, now, id)
+    .bind(freq, enabled, category, nextFetchAt, freqChanged || justEnabled ? 1 : 0, now, id)
     .run();
 
   await writeLog(
@@ -3801,6 +3819,7 @@ app.post("/api/amazon/generate", async (c) => {
     batchStmts.push(c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(body.channelId));
   }
   const dbBatch = await c.env.DB.batch(batchStmts);
+  clearSettingsCache(c.env.DB);
   const preloadedSettings = parseSettingsRows(
     (dbBatch[1].results as unknown as Array<{ key: string; value: string }>) ?? [],
     c.env
@@ -3824,6 +3843,113 @@ app.post("/api/amazon/generate", async (c) => {
     return c.json({
       ok: true,
       content: generated.content,
+      model: generated.model,
+    });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      400
+    );
+  }
+});
+
+// Multi-product Amazon roundup thread generator (2-5 selected items -> main roundup post + link replies + carousel images)
+app.post("/api/amazon/generate-roundup", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    items?: Array<{
+      asin?: string;
+      title?: string;
+      priceDisplay?: string | null;
+      savingBasisDisplay?: string | null;
+      savingsPercentage?: number | null;
+      detailPageUrl?: string | null;
+      imageUrl?: string | null;
+    }>;
+    channelId?: string | null;
+    customInstruction?: string;
+  } | null;
+
+  const rawItems = Array.isArray(body?.items) ? body!.items : [];
+  const items = rawItems
+    .filter((it) => it && (it.title?.trim() || it.asin?.trim()))
+    .slice(0, 5);
+  if (items.length < 2) {
+    return c.json({ error: "請至少勾選 2 件商品來生成特價合輯（最多 5 件）" }, 400);
+  }
+
+  const [settings, channel] = await Promise.all([
+    getAllSettings(c.env.DB, c.env),
+    body?.channelId
+      ? c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
+          .bind(body.channelId)
+          .first<Channel>()
+      : Promise.resolve(null),
+  ]);
+
+  const productLines = items.map((it, idx) => {
+    const pricePart = it.priceDisplay ? `現價 ${it.priceDisplay}` : "";
+    const origPart = it.savingBasisDisplay ? `原價 ${it.savingBasisDisplay}` : "";
+    const discPart =
+      typeof it.savingsPercentage === "number" && it.savingsPercentage > 0
+        ? `${Math.round(it.savingsPercentage)}% OFF`
+        : "";
+    const meta = [pricePart, origPart, discPart].filter(Boolean).join(" / ");
+    return `${idx + 1}. ${it.title?.trim() || it.asin} ${meta ? `（${meta}）` : ""}`.trim();
+  });
+
+  const roundupInstruction = [
+    `這是一篇「Amazon.ca 精選 ${items.length} 件限時特價合輯」主帖文。`,
+    `請用簡潔、吸睛的香港繁體中文口語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選商品的中文簡稱、重點亮點與折後價／折扣幅度。`,
+    `所有商品購買連結會自動放在串文回覆中，主帖文結尾可自然提醒讀者「各商品連結放咗喺留言👇」，主帖文內不要放任何網址。`,
+    body?.customInstruction?.trim() || "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  try {
+    const generated = await generateAmazonPostWithGemini(c.env.DB, c.env, {
+      styleReference: settings.amazon_style_reference,
+      productTitle: `Amazon.ca 精選 ${items.length} 件限時優惠合輯`,
+      productInfo: productLines.join("\n"),
+      paidLink: "",
+      channel,
+      customInstruction: roundupInstruction,
+      preloadedSettings: settings,
+    });
+
+    // Pack Paid links cleanly into 1-3 thread replies, each strictly under 480 chars
+    const replyBlocks: string[] = [];
+    let currentReply = "";
+    items.forEach((it, idx) => {
+      const asin = it.asin?.trim().toUpperCase() || "";
+      const url = it.detailPageUrl?.trim() || (asin ? `https://www.amazon.ca/dp/${asin}` : "");
+      if (!url) return;
+      const shortTitle = (it.title?.trim() || asin).slice(0, 48);
+      const priceSuffix = it.priceDisplay ? ` (${it.priceDisplay})` : "";
+      const line = `${idx + 1}. ${shortTitle}${priceSuffix}\nPaid link: ${url}`;
+      const candidate = currentReply ? `${currentReply}\n\n${line}` : line;
+      if (candidate.length <= 480) {
+        currentReply = candidate;
+      } else {
+        if (currentReply) replyBlocks.push(currentReply);
+        currentReply = line.slice(0, 490);
+      }
+    });
+    if (currentReply) replyBlocks.push(currentReply);
+
+    const imageUrls = [
+      ...new Set(
+        items
+          .map((it) => it.imageUrl?.trim() || "")
+          .filter((u) => /^https?:\/\//i.test(u))
+      ),
+    ];
+
+    return c.json({
+      ok: true,
+      content: generated.content,
+      threadReplies: replyBlocks,
+      imageUrls,
       model: generated.model,
     });
   } catch (err) {
@@ -4244,498 +4370,35 @@ app.post("/api/flyers/:id/generate", async (c) => {
 
 // Direct publish to Threads (no approval step; supports TEXT, single IMAGE, and 2-20 IMAGE CAROUSEL)
 app.post("/api/posts/publish", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
-    content?: string;
-    channel_id?: string | null;
-    approval_id?: string | null;
-    feed_item_id?: string | null;
-    flipp_flyer_id?: string | null;
-    amazon_deal_id?: string | null;
-    amazon_publish?: {
-      source_type?: AmazonPublishSourceType;
-      product_title?: string | null;
-      product_url?: string | null;
-      asin?: string | null;
-    } | null;
-    media_type?: "TEXT" | "IMAGE";
-    image_url?: string | null;
-    image_urls?: string[] | null;
-    link_attachment?: string | null;
-    topic_tag?: string | null;
-    source_url?: string | null;
-    include_source_url?: boolean;
-    link_in_first_reply?: boolean;
-    source_url_prefix?: string | null;
-    thread_replies?: string[] | null;
-  } | null;
+  const body = (await c.req.json().catch(() => null)) as DirectPublishPayload | null;
   if (!body || typeof body !== "object") {
     return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
   }
 
-  const rawBody = body.content?.trim() ?? "";
-  if (!rawBody) {
-    return c.json({ error: "帖文內容不能為空" }, 400);
+  const res = await executeDirectPublish(c.env.DB, c.env, body);
+  if (!res.ok) {
+    return c.json({ ok: false, error: res.error }, res.status);
   }
 
-  const rawReplies = Array.isArray(body.thread_replies) ? body.thread_replies : [];
-  const trimmedCustomReplies = rawReplies
-    .map((r) => String(r ?? "").trim())
-    .filter(Boolean)
-    .slice(0, 5);
-  for (let i = 0; i < trimmedCustomReplies.length; i++) {
-    if (trimmedCustomReplies[i].length > 500) {
-      return c.json(
-        { error: `第 ${i + 2} 則串文長度為 ${trimmedCustomReplies[i].length} 字元，不可超過 500 字元` },
-        400
-      );
-    }
-  }
-
-  const { results: allChannels } = await c.env.DB.prepare(
-    `SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`
-  ).all<Channel>();
-  const channel = body.channel_id
-    ? allChannels.find((ch) => ch.id === body.channel_id) ?? null
-    : null;
-
-  const trimmedSourceUrl = body.source_url?.trim() || null;
-  const useFirstReplyLink = Boolean(body.link_in_first_reply && trimmedSourceUrl);
-  const appendLinkToMainBody = Boolean(body.include_source_url && trimmedSourceUrl && !useFirstReplyLink);
-
-  const finalText = buildFinalThreadsContent({
-    body: rawBody,
-    channelName: channel?.name ?? null,
-    includeSourceUrl: appendLinkToMainBody,
-    sourceUrl: trimmedSourceUrl,
-    sourceUrlPrefix: body.source_url_prefix ?? null,
-  });
-
-  // Always align stored channel_id with the actual leading 【XX台】 prefix in finalText
-  const effectiveChannelId =
-    detectChannelIdFromText(finalText, allChannels) ?? channel?.id ?? null;
-  const effectiveChannel =
-    (effectiveChannelId ? allChannels.find((ch) => ch.id === effectiveChannelId) : null) ??
-    channel;
-
-  if (finalText.length > 500) {
-    return c.json({ error: `最終帖文長度為 ${finalText.length} 字元，不可超過 500 字元` }, 400);
-  }
-
-  const replyPayloads = buildThreadReplyPayloads({
-    threadReplies: trimmedCustomReplies,
-    linkInFirstReply: useFirstReplyLink,
-    sourceUrl: trimmedSourceUrl,
-    sourceUrlPrefix: body.source_url_prefix ?? null,
-  });
-
-  const rawImageList =
-    Array.isArray(body.image_urls) && body.image_urls.length > 0
-      ? body.image_urls
-      : body.image_url?.trim()
-        ? [body.image_url.trim()]
-        : [];
-  const cleanImageUrls =
-    body.media_type === "IMAGE"
-      ? [...new Set(rawImageList.map((u) => String(u ?? "").trim()).filter((u) => /^https?:\/\//i.test(u)))].slice(
-          0,
-          20
-        )
-      : [];
-
-  const mediaType: "TEXT" | "IMAGE" = cleanImageUrls.length > 0 ? "IMAGE" : "TEXT";
-  const linkAttachment =
-    mediaType === "TEXT" && !useFirstReplyLink && body.link_attachment?.trim()
-      ? body.link_attachment.trim()
-      : null;
-  const topicTag = body.topic_tag?.trim() || DEFAULT_TOPIC_TAG;
-  const managedR2Keys =
-    mediaType === "IMAGE"
-      ? cleanImageUrls
-          .map((u) => extractManagedR2KeyFromUrl(u, c.env.R2_PUBLIC_BASE_URL))
-          .filter((k): k is string => Boolean(k))
-      : [];
-
-  try {
-    const chainResult = await publishThreadChainToThreads(c.env.DB, c.env, {
-      text: finalText,
-      mediaType,
-      imageUrls: cleanImageUrls,
-      linkAttachment,
-      topicTag,
-      replies: replyPayloads,
-    });
-    const published = chainResult.root;
-
-    // Clean up ALL temporary R2 uploads immediately after Meta finishes publishing
-    let cleanedTempCount = 0;
-    if (managedR2Keys.length > 0) {
-      const results = await Promise.allSettled(
-        managedR2Keys.map((key) => deleteManagedR2Image(c.env, key))
-      );
-      for (const r of results) {
-        if (r.status === "fulfilled" && r.value) cleanedTempCount++;
-      }
-    }
-
-    const firstExternalImage =
-      cleanImageUrls.find((u) => !extractManagedR2KeyFromUrl(u, c.env.R2_PUBLIC_BASE_URL)) ?? null;
-    const persistedImageUrl =
-      mediaType === "IMAGE" ? published.mediaUrl || firstExternalImage : null;
-
-    const postId = `th_${published.threadsPostId}`;
-    const now = new Date().toISOString();
-    const requestedApprovalId = body.approval_id?.trim() || null;
-    const requestedFeedItemId = body.feed_item_id?.trim() || null;
-    const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
-    const requestedAmazonDealId = body.amazon_deal_id?.trim() || null;
-
-    // Resolve the exact feed_item (guarding against FK failure if it was pruned while composing)
-    // AND match any sibling duplicate feed_items (by dedupe_hash, title_fingerprint, external_id, or source_url)
-    // so publishing ALWAYS hides every matching entry in「資訊」and preserves dedupe tombstones.
-    let validFeedItemId: string | null = null;
-    const matchedFeedIds = new Set<string>();
-
-    if (requestedFeedItemId) {
-      const targetItem = await c.env.DB.prepare(
-        `SELECT id, source_id, external_id, dedupe_hash, title_fingerprint,
-                is_event, title, summary, metadata_json, event_start_date, event_end_date,
-                published_at, fetched_at
-         FROM feed_items
-         WHERE id = ?`
-      )
-        .bind(requestedFeedItemId)
-        .first<{
-          id: string;
-          source_id: string;
-          external_id: string | null;
-          dedupe_hash: string;
-          title_fingerprint: string;
-          is_event: number;
-          title: string;
-          summary: string;
-          metadata_json: string;
-          event_start_date: string | null;
-          event_end_date: string | null;
-          published_at: string | null;
-          fetched_at: string | null;
-        }>();
-
-      if (targetItem) {
-        validFeedItemId = targetItem.id;
-        matchedFeedIds.add(targetItem.id);
-        const extId = targetItem.external_id?.trim() || "";
-        const siblingSql = extId
-          ? `SELECT id FROM feed_items
-             WHERE id = ? OR dedupe_hash = ? OR title_fingerprint = ? OR (source_id = ? AND external_id = ?)`
-          : `SELECT id FROM feed_items
-             WHERE id = ? OR dedupe_hash = ? OR title_fingerprint = ?`;
-        const siblingParams: unknown[] = extId
-          ? [targetItem.id, targetItem.dedupe_hash, targetItem.title_fingerprint, targetItem.source_id, extId]
-          : [targetItem.id, targetItem.dedupe_hash, targetItem.title_fingerprint];
-        const isTargetEvent = Boolean(
-          targetItem.is_event === 1 ||
-            (EVENT_SOURCE_IDS as readonly string[]).includes(targetItem.source_id)
-        );
-        const [{ results: siblings }, crossEventSiblings] = await Promise.all([
-          c.env.DB.prepare(siblingSql).bind(...siblingParams).all<{ id: string }>(),
-          isTargetEvent
-            ? findCrossSourceEventSiblingsInDb(c.env.DB, targetItem)
-            : Promise.resolve([]),
-        ]);
-        for (const row of siblings) {
-          if (row.id) matchedFeedIds.add(row.id);
-        }
-        for (const row of crossEventSiblings) {
-          if (row.id) matchedFeedIds.add(row.id);
-        }
-      }
-    }
-
-    if (trimmedSourceUrl && /^https?:\/\//i.test(trimmedSourceUrl)) {
-      const urlKeys = await computeDedupeKeys(trimmedSourceUrl, "");
-      const { results: urlMatches } = await c.env.DB.prepare(
-        `SELECT id FROM feed_items
-         WHERE dedupe_hash = ? OR url = ? OR affiliate_url = ?`
-      )
-        .bind(urlKeys.dedupeHash, urlKeys.canonicalUrl, trimmedSourceUrl)
-        .all<{ id: string }>();
-      for (const row of urlMatches) {
-        if (row.id) matchedFeedIds.add(row.id);
-      }
-    }
-
-    const publishedFeedItemIds = [...matchedFeedIds];
-    const matchedFlyerIds = new Set<string>();
-    if (requestedFlyerId) {
-      matchedFlyerIds.add(requestedFlyerId);
-    }
-    if (trimmedSourceUrl && /flipp\.com\/.*\/flyer\//i.test(trimmedSourceUrl)) {
-      const { results: flyerMatches } = await c.env.DB.prepare(
-        `SELECT id FROM flipp_flyers WHERE flyer_url = ?`
-      )
-        .bind(trimmedSourceUrl)
-        .all<{ id: string }>();
-      for (const row of flyerMatches) {
-        if (row.id) matchedFlyerIds.add(row.id);
-      }
-    }
-    const publishedFlyerIds = [...matchedFlyerIds];
-
-    const matchedAmazonDealIds = new Set<string>();
-    const amazonAsinHints = new Set<string>();
-    if (requestedAmazonDealId) {
-      const targetDeal = await c.env.DB.prepare(
-        `SELECT id, asin, fetched_date FROM amazon_deals WHERE id = ?`
-      )
-        .bind(requestedAmazonDealId)
-        .first<{ id: string; asin: string | null; fetched_date: string }>();
-      if (targetDeal) {
-        matchedAmazonDealIds.add(targetDeal.id);
-        if (targetDeal.asin) amazonAsinHints.add(targetDeal.asin.toUpperCase());
-      } else {
-        matchedAmazonDealIds.add(requestedAmazonDealId);
-      }
-    }
-    if (trimmedSourceUrl) {
-      const asinMatch = trimmedSourceUrl.match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
-      if (asinMatch?.[1]) {
-        amazonAsinHints.add(asinMatch[1].toUpperCase());
-      }
-    }
-    if (amazonAsinHints.size > 0) {
-      const asinList = [...amazonAsinHints];
-      const asinPlaceholders = asinList.map(() => "?").join(",");
-      const { results: dealMatches } = await c.env.DB.prepare(
-        `SELECT id FROM amazon_deals WHERE fetched_date = ? AND UPPER(asin) IN (${asinPlaceholders})`
-      )
-        .bind(getVancouverDateString(), ...asinList)
-        .all<{ id: string }>();
-      for (const row of dealMatches) {
-        if (row.id) matchedAmazonDealIds.add(row.id);
-      }
-    }
-    const publishedAmazonDealIds = [...matchedAmazonDealIds];
-
-    // Resolve any pending approval_queue entries linked to this published post
-    const matchedApprovalIds = new Set<string>();
-    if (requestedApprovalId) {
-      matchedApprovalIds.add(requestedApprovalId);
-    }
-    if (publishedFeedItemIds.length > 0) {
-      const aprPlaceholders = publishedFeedItemIds.map(() => "?").join(",");
-      const { results: aprRows } = await c.env.DB.prepare(
-        `SELECT id FROM approval_queue WHERE status = 'pending' AND feed_item_id IN (${aprPlaceholders})`
-      )
-        .bind(...publishedFeedItemIds)
-        .all<{ id: string }>();
-      for (const row of aprRows) {
-        if (row.id) matchedApprovalIds.add(row.id);
-      }
-    }
-    const publishedApprovalIds = [...matchedApprovalIds];
-
-    const batch: D1PreparedStatement[] = [
-      c.env.DB.prepare(
-        `INSERT INTO posts (
-          id, feed_item_id, channel_id, style_id, content, media_type, image_url,
-          topic_tag, source_url, status, threads_container_id, threads_post_id,
-          threads_permalink, published_at, created_at, updated_at
-        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, 'published', ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(threads_post_id) WHERE threads_post_id IS NOT NULL DO UPDATE SET
-          content = excluded.content,
-          channel_id = COALESCE(excluded.channel_id, posts.channel_id),
-          media_type = excluded.media_type,
-          image_url = excluded.image_url,
-          topic_tag = excluded.topic_tag,
-          threads_permalink = excluded.threads_permalink,
-          updated_at = excluded.updated_at`
-      ).bind(
-        postId,
-        validFeedItemId,
-        effectiveChannelId,
-        finalText,
-        mediaType,
-        persistedImageUrl,
-        topicTag,
-        trimmedSourceUrl,
-        published.containerId,
-        published.threadsPostId,
-        published.permalink,
-        now,
-        now,
-        now
-      ),
-    ];
-
-    if (publishedFeedItemIds.length > 0) {
-      const placeholders = publishedFeedItemIds.map(() => "?").join(",");
-      batch.push(
-        c.env.DB.prepare(
-          `UPDATE feed_items
-           SET status = 'published', deleted_at = COALESCE(deleted_at, ?)
-           WHERE id IN (${placeholders})`
-        ).bind(now, ...publishedFeedItemIds)
-      );
-    }
-
-    if (publishedFlyerIds.length > 0) {
-      const flyerPlaceholders = publishedFlyerIds.map(() => "?").join(",");
-      batch.push(
-        c.env.DB.prepare(
-          `UPDATE flipp_flyers
-           SET status = 'published', deleted_at = COALESCE(deleted_at, ?), updated_at = ?
-           WHERE id IN (${flyerPlaceholders})`
-        ).bind(now, now, ...publishedFlyerIds)
-      );
-    }
-
-    if (publishedAmazonDealIds.length > 0) {
-      const dealPlaceholders = publishedAmazonDealIds.map(() => "?").join(",");
-      batch.push(
-        c.env.DB.prepare(
-          `UPDATE amazon_deals
-           SET status = 'published', deleted_at = COALESCE(deleted_at, ?)
-           WHERE id IN (${dealPlaceholders})`
-        ).bind(now, ...publishedAmazonDealIds)
-      );
-    }
-
-    if (publishedApprovalIds.length > 0) {
-      const aprPlaceholders = publishedApprovalIds.map(() => "?").join(",");
-      batch.push(
-        c.env.DB.prepare(
-          `UPDATE approval_queue
-           SET status = 'published', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-           WHERE id IN (${aprPlaceholders})`
-        ).bind(now, now, ...publishedApprovalIds)
-      );
-    }
-
-    await c.env.DB.batch(batch);
-
-    // Record published Amazon item (from Camel, Official Search, or Manual New) into amazon_publish_history
-    const amazonPublishMeta =
-      body.amazon_publish && typeof body.amazon_publish === "object" ? body.amazon_publish : null;
-    if (amazonPublishMeta || requestedAmazonDealId) {
-      try {
-        const rawSource = amazonPublishMeta?.source_type;
-        const sourceType: AmazonPublishSourceType =
-          rawSource === "camel" || rawSource === "search" || rawSource === "manual"
-            ? rawSource
-            : requestedAmazonDealId
-              ? "camel"
-              : "manual";
-        const firstAsin =
-          amazonPublishMeta?.asin?.trim()?.toUpperCase() ||
-          [...amazonAsinHints][0] ||
-          null;
-        const productTitle =
-          amazonPublishMeta?.product_title?.trim().slice(0, 300) ||
-          rawBody
-            .split("\n")
-            .map((line) => line.trim())
-            .find(Boolean)
-            ?.slice(0, 200) ||
-          "Amazon 商品";
-        const productUrl =
-          amazonPublishMeta?.product_url?.trim() ||
-          trimmedSourceUrl ||
-          (firstAsin ? `https://www.amazon.ca/dp/${firstAsin}` : null);
-        const historyId = `amzh_${crypto.randomUUID()}`;
-        await c.env.DB.prepare(
-          `INSERT INTO amazon_publish_history (
-            id, source_type, asin, product_title, product_url,
-            threads_post_id, threads_permalink, post_id, published_at, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-          .bind(
-            historyId,
-            sourceType,
-            firstAsin,
-            productTitle,
-            productUrl,
-            published.threadsPostId,
-            published.permalink,
-            postId,
-            now,
-            now
-          )
-          .run();
-      } catch (histErr) {
-        console.error(
-          JSON.stringify({
-            message: "amazon_publish_history insert failed",
-            error: histErr instanceof Error ? histErr.message : String(histErr),
-          })
-        );
-      }
-    }
-
-    const publishedRepliesCount = chainResult.replyIds.length;
-    const replySummaryNote =
-      publishedRepliesCount > 0
-        ? chainResult.linkReplyPublished && trimmedCustomReplies.length === 0
-          ? "（首則留言已附連結）"
-          : `（連發串文 +${publishedRepliesCount} 則${chainResult.linkReplyPublished ? "，含首則連結" : ""}）`
-        : "";
-    const replyErrNote =
-      chainResult.replyErrors.length > 0
-        ? `；部分續篇發佈失敗（${chainResult.replyErrors.length} 則）`
-        : "";
-
-    await writeLog(
-      c.env.DB,
-      chainResult.replyErrors.length > 0 ? "warn" : "success",
-      "threads",
-      `帖文已直接發佈至 Threads (${published.threadsPostId})${
-        published.imageCount >= 2 ? `（多圖輪播 ${published.imageCount} 張）` : ""
-      }${replySummaryNote}${replyErrNote}${cleanedTempCount > 0 ? `，並已自動清理 ${cleanedTempCount} 張暫存圖` : ""}`,
-      {
-        postId,
-        threadsPostId: published.threadsPostId,
-        permalink: published.permalink,
-        channel: effectiveChannel?.name ?? null,
-        imageCount: published.imageCount,
-        publishedRepliesCount,
-        replyIds: chainResult.replyIds,
-        replyErrors: chainResult.replyErrors,
-        linkReplyPublished: chainResult.linkReplyPublished,
-        cleanedTempCount,
-        publishedFeedItemIds,
-        publishedAmazonDealIds,
-      }
-    );
-
-    const saved = await c.env.DB.prepare(
-      `SELECT p.*, ch.name AS channel_name, ch.icon AS channel_icon, ch.color AS channel_color
-       FROM posts p
-       LEFT JOIN channels ch ON ch.id = p.channel_id
-       WHERE p.threads_post_id = ?`
-    )
-      .bind(published.threadsPostId)
-      .first<Post>();
-
-    return c.json(
-      {
-        ok: true,
-        post: saved,
-        publishedFeedItemIds,
-        publishedFlyerIds,
-        publishedAmazonDealIds,
-        publishedApprovalIds,
-        publishedRepliesCount,
-        replyIds: chainResult.replyIds,
-        replyErrors: chainResult.replyErrors,
-        linkReplyPublished: chainResult.linkReplyPublished,
-      },
-      201
-    );
-  } catch (err) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    await writeLog(c.env.DB, "error", "threads", `發佈帖文至 Threads 失敗：${errMsg}`);
-    return c.json({ ok: false, error: errMsg }, 400);
-  }
+  return c.json(
+    {
+      ok: true,
+      post: res.post,
+      publishedFeedItemIds: res.publishedFeedItemIds,
+      publishedFlyerIds: res.publishedFlyerIds,
+      publishedAmazonDealIds: res.publishedAmazonDealIds,
+      publishedApprovalIds: res.publishedApprovalIds,
+      publishedRepliesCount: res.publishedRepliesCount,
+      replyIds: res.replyIds,
+      replyErrors: res.replyErrors,
+      linkReplyPublished: res.linkReplyPublished,
+    },
+    201
+  );
 });
+
+// Scheduled Publishing Queue (/api/scheduled-posts)
+app.route("/api/scheduled-posts", scheduledRoutes);
 
 // ========================
 // Tab 4: Account & Channel Analytics (/api/analytics)
@@ -4755,43 +4418,56 @@ app.get("/api/analytics", async (c) => {
   const safeTo = toDate >= fromDate ? toDate : fromDate;
   const forceRefresh = c.req.query("force") === "1";
 
-  const [byChannelRes, snapshotsRes, latestFollowersRow, insightsRes] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT
-        p.channel_id,
-        COALESCE(ch.name, '未分類') AS channel_name,
-        COALESCE(ch.icon, '📌') AS channel_icon,
-        COALESCE(ch.color, '#64748b') AS channel_color,
-        COUNT(*) AS post_count,
-        COALESCE(SUM(p.views), 0) AS views,
-        COALESCE(SUM(p.likes), 0) AS likes,
-        COALESCE(SUM(p.replies), 0) AS replies,
-        COALESCE(SUM(p.reposts), 0) AS reposts,
-        COALESCE(SUM(p.quotes), 0) AS quotes
-       FROM posts p
-       LEFT JOIN channels ch ON ch.id = p.channel_id
-       WHERE p.status = 'published'
-       GROUP BY p.channel_id
-       ORDER BY views DESC, post_count DESC`
-    ).all<AnalyticsSummary["byChannel"][number]>(),
-    c.env.DB.prepare(
-      `SELECT snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at
-       FROM account_insights_snapshots
-       WHERE snapshot_date >= ? AND snapshot_date <= ?
-       ORDER BY snapshot_date ASC`
-    )
-      .bind(safeFrom, safeTo)
-      .all<AnalyticsSummary["snapshots"][number] & { synced_at: string }>(),
-    c.env.DB.prepare(
-      `SELECT followers_count FROM account_insights_snapshots
-       WHERE followers_count > 0
-       ORDER BY snapshot_date DESC
-       LIMIT 1`
-    ).first<{ followers_count: number }>(),
-    fetchThreadsAccountInsightsRange(c.env.DB, c.env, safeFrom, safeTo, {
-      force: forceRefresh,
-    }).catch(() => null),
-  ]);
+  const [byChannelRes, hourlyPostsRes, snapshotsRes, latestFollowersRow, insightsRes] =
+    await Promise.all([
+      c.env.DB.prepare(
+        `SELECT
+          p.channel_id,
+          COALESCE(ch.name, '未分類') AS channel_name,
+          COALESCE(ch.icon, '📌') AS channel_icon,
+          COALESCE(ch.color, '#64748b') AS channel_color,
+          COUNT(*) AS post_count,
+          COALESCE(SUM(p.views), 0) AS views,
+          COALESCE(SUM(p.likes), 0) AS likes,
+          COALESCE(SUM(p.replies), 0) AS replies,
+          COALESCE(SUM(p.reposts), 0) AS reposts,
+          COALESCE(SUM(p.quotes), 0) AS quotes
+         FROM posts p
+         LEFT JOIN channels ch ON ch.id = p.channel_id
+         WHERE p.status = 'published'
+         GROUP BY p.channel_id
+         ORDER BY views DESC, post_count DESC`
+      ).all<AnalyticsSummary["byChannel"][number]>(),
+      c.env.DB.prepare(
+        `SELECT published_at, views, likes, replies, reposts, quotes
+         FROM posts
+         WHERE status = 'published' AND published_at IS NOT NULL`
+      ).all<{
+        published_at: string | null;
+        views: number | null;
+        likes: number | null;
+        replies: number | null;
+        reposts: number | null;
+        quotes: number | null;
+      }>(),
+      c.env.DB.prepare(
+        `SELECT snapshot_date, followers_count, views, likes, replies, reposts, quotes, synced_at
+         FROM account_insights_snapshots
+         WHERE snapshot_date >= ? AND snapshot_date <= ?
+         ORDER BY snapshot_date ASC`
+      )
+        .bind(safeFrom, safeTo)
+        .all<AnalyticsSummary["snapshots"][number] & { synced_at: string }>(),
+      c.env.DB.prepare(
+        `SELECT followers_count FROM account_insights_snapshots
+         WHERE followers_count > 0
+         ORDER BY snapshot_date DESC
+         LIMIT 1`
+      ).first<{ followers_count: number }>(),
+      fetchThreadsAccountInsightsRange(c.env.DB, c.env, safeFrom, safeTo, {
+        force: forceRefresh,
+      }).catch(() => null),
+    ]);
 
   // Merge stored daily snapshots with daily views from cache/Meta for [safeFrom, safeTo]
   const snapByDate = new Map<string, AnalyticsSummary["snapshots"][number]>();
@@ -4879,6 +4555,7 @@ app.get("/api/analytics", async (c) => {
       syncedAt: insightsRes?.fetchedAt ?? latestSnapRow?.synced_at ?? null,
     },
     byChannel: byChannelRes.results,
+    byHour: computeHourlyAnalytics(hourlyPostsRes.results),
     snapshots: mergedSnapshots,
     errors: insightsRes?.errors?.length ? insightsRes.errors : undefined,
   };
@@ -5193,16 +4870,18 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
-  // 1.6 Ensure Amazon Deals RSS daily rollover purge & refresh + prune expired Amazon publish history
-  try {
-    await syncAmazonDeals(env.DB, { env, manual: false });
-  } catch (err) {
-    await writeLog(
-      env.DB,
-      "warn",
-      "amazon",
-      `每日排程同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
-    );
+  // 1.6 Ensure Amazon Deals RSS daily rollover purge & refresh (only when Camel is enabled) + prune expired Amazon publish history
+  if (settings.amazon_camel_enabled) {
+    try {
+      await syncAmazonDeals(env.DB, { env, manual: false });
+    } catch (err) {
+      await writeLog(
+        env.DB,
+        "warn",
+        "amazon",
+        `每日排程同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
   if (settings.amazon_history_retention_days > 0) {
     try {
@@ -5264,8 +4943,10 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     .run();
 
   // 2.5 Prune abandoned R2 temporary image uploads older than 24 hours
+  // (excluding images referenced by pending/publishing scheduled_posts)
   try {
-    const deletedMedia = await pruneOrphanedR2Uploads(env.UPLOADS_BUCKET, 24);
+    const protectedR2Keys = await getProtectedScheduledR2Keys(env.DB, env.R2_PUBLIC_BASE_URL);
+    const deletedMedia = await pruneOrphanedR2Uploads(env.UPLOADS_BUCKET, 24, protectedR2Keys);
     if (deletedMedia > 0) {
       await writeLog(
         env.DB,
@@ -5398,35 +5079,54 @@ export default {
     }
 
     ctx.waitUntil(
-      Promise.allSettled([
-        runScheduledCrawl(env.DB, env)
-          .catch((err) =>
+      (async () => {
+        const settings = await getAllSettings(env.DB, env).catch(() => null);
+        const tasks: Array<Promise<unknown>> = [
+          processDueScheduledPosts(env.DB, env).catch((err) =>
             writeLog(
               env.DB,
               "error",
-              "crawler",
-              `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+              "threads",
+              `排程發佈佇列執行例外：${err instanceof Error ? err.message : String(err)}`
             )
-          )
-          .then(() =>
-            runAutoApprovalGeneration(env.DB, env, { manual: false }).catch((err) =>
+          ),
+          runScheduledCrawl(env.DB, env)
+            .catch((err) =>
+              writeLog(
+                env.DB,
+                "error",
+                "crawler",
+                `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+              )
+            )
+            .then(() =>
+              runAutoApprovalGeneration(env.DB, env, { manual: false }).catch((err) =>
+                writeLog(
+                  env.DB,
+                  "warn",
+                  "gemini",
+                  `排程自動審批生成例外：${err instanceof Error ? err.message : String(err)}`
+                )
+              )
+            ),
+        ];
+
+        // Skip CamelCamelCamel RSS sync completely when paused to save D1 & Worker subrequests
+        if (settings?.amazon_camel_enabled) {
+          tasks.push(
+            syncAmazonDeals(env.DB, { env, manual: false }).catch((err) =>
               writeLog(
                 env.DB,
                 "warn",
-                "gemini",
-                `排程自動審批生成例外：${err instanceof Error ? err.message : String(err)}`
+                "amazon",
+                `每 10 分鐘同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
               )
             )
-          ),
-        syncAmazonDeals(env.DB, { env, manual: false }).catch((err) =>
-          writeLog(
-            env.DB,
-            "warn",
-            "amazon",
-            `每 10 分鐘同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
-          )
-        ),
-      ])
+          );
+        }
+
+        await Promise.allSettled(tasks);
+      })()
     );
   },
 } satisfies ExportedHandler<WorkerEnv>;

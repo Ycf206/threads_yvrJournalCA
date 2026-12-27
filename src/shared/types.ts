@@ -26,6 +26,7 @@ export const PRESET_SOURCE_CATEGORIES: readonly string[] = [
   "餐飲",
   "旅遊",
   "影視",
+  "遊戲",
 ];
 
 export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
@@ -65,7 +66,9 @@ export type CustomParserType =
   | "six04now_events"
   | "vancity_events"
   | "active_vancouver_events"
-  | "whats_on_netflix";
+  | "whats_on_netflix"
+  | "epic_free_games"
+  | "bcferries_notices";
 
 export const EVENT_SOURCE_IDS = [
   "src_destination_vancouver",
@@ -220,6 +223,7 @@ export interface DataSource {
   next_fetch_at: string | null;
   last_status: "idle" | "ok" | "error";
   last_error: string | null;
+  consecutive_failures?: number;
   last_new_count: number;
   total_fetched_count: number;
   created_at: string;
@@ -303,6 +307,19 @@ export interface PostComposeDraft {
   content: string;
   media_type: "TEXT" | "IMAGE";
   image_url: string | null;
+  image_urls?: string[] | null;
+  thread_replies?: string[] | null;
+  amazon_publish?: {
+    source_type: AmazonPublishSourceType;
+    product_title: string;
+    product_url?: string | null;
+    asin?: string | null;
+    extra_items?: Array<{
+      asin?: string | null;
+      product_title?: string | null;
+      product_url?: string | null;
+    }>;
+  } | null;
   topic_tag: string;
   source_url: string | null;
   include_source_url: boolean;
@@ -691,6 +708,7 @@ export interface SystemStatus {
   approvalSettings: ApprovalAutomationSettings;
   pendingApprovalsCount: number;
   todayApprovalGeneratedCount: number;
+  pendingScheduledPostsCount?: number;
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;
@@ -715,6 +733,46 @@ export interface SystemStatus {
     daysRemaining: number | null;
   };
   quota: QuotaEstimate;
+}
+
+export type ScheduledPostStatus = "pending" | "publishing" | "published" | "failed" | "cancelled";
+
+export interface ScheduledPostItem {
+  id: string;
+  status: ScheduledPostStatus;
+  scheduled_for: string;
+  content: string;
+  channel_id: string | null;
+  channel_name?: string | null;
+  media_type: "TEXT" | "IMAGE";
+  image_urls: string[];
+  link_attachment: string | null;
+  topic_tag: string | null;
+  source_url: string | null;
+  include_source_url: number;
+  link_in_first_reply: number;
+  source_url_prefix: string | null;
+  thread_replies: string[];
+  feed_item_id: string | null;
+  approval_id: string | null;
+  flipp_flyer_id: string | null;
+  amazon_deal_id: string | null;
+  published_post_id: string | null;
+  threads_permalink: string | null;
+  error_message: string | null;
+  attempts: number;
+  created_at: string;
+  updated_at: string;
+  published_at: string | null;
+}
+
+export interface AnalyticsHourStat {
+  hour: number;
+  post_count: number;
+  avg_views: number;
+  total_views: number;
+  avg_engagements: number;
+  engagement_rate: number;
 }
 
 export interface AnalyticsSummary {
@@ -748,6 +806,7 @@ export interface AnalyticsSummary {
     reposts: number;
     quotes: number;
   }>;
+  byHour?: AnalyticsHourStat[];
   snapshots: Array<{
     snapshot_date: string;
     followers_count: number;

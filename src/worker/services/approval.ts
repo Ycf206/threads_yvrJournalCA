@@ -334,7 +334,11 @@ export async function runAutoApprovalGeneration(
         );
       }
 
-      await db.batch(writeBatch);
+      const batchRes = await db.batch(writeBatch);
+      const insertedChanges = batchRes[0]?.meta?.changes;
+      if (insertedChanges !== undefined && Number(insertedChanges) === 0) {
+        continue;
+      }
 
       createdItems.push({
         id: approvalId,

@@ -1,14 +1,58 @@
 @import "tailwindcss";
 
 @layer base {
+  :root {
+    --surface-canvas: #f8fafc;
+    --surface-card: #ffffff;
+    --surface-subtle: #f1f5f9;
+    --border-hairline: rgba(15, 23, 42, 0.08);
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.02);
+    --shadow-card-hover: 0 6px 18px -6px rgba(15, 23, 42, 0.1), 0 2px 6px -2px rgba(15, 23, 42, 0.05);
+    --shadow-sheet: 0 -10px 36px -8px rgba(15, 23, 42, 0.18);
+  }
+
   html,
   body {
     overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
     font-family: "Inter", "Noto Sans TC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    background-color: var(--surface-canvas);
+    background-image: radial-gradient(
+      1100px 420px at 50% -180px,
+      rgba(99, 102, 241, 0.055),
+      transparent 70%
+    );
+    background-attachment: fixed;
   }
+
+  /* Eliminate 300ms mobile double-tap delay on interactive elements */
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    touch-action: manipulation;
+  }
+
+  /* Crisp keyboard accessibility focus indicator */
+  :focus-visible {
+    outline: 2px solid rgba(15, 23, 42, 0.7);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 .no-scrollbar {
@@ -17,6 +61,81 @@
 }
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+/* Tactile card & sheet motion utilities */
+@keyframes yvr-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes yvr-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes yvr-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes yvr-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-yvr-fade {
+  animation: yvr-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-yvr-sheet {
+  animation: yvr-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-yvr-modal {
+  animation: yvr-scale-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-yvr-toast {
+  animation: yvr-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-yvr-fade,
+  .animate-yvr-sheet,
+  .animate-yvr-modal,
+  .animate-yvr-toast {
+    animation: none !important;
+  }
+}
+
+/* Mobile bottom-sheet safe area helper */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 /* Subtle custom scrollbars */

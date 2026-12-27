@@ -8,6 +8,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Filter,
+  Layers,
   LayoutGrid,
   Loader2,
   RefreshCw,
@@ -25,9 +26,10 @@ import {
   type AmazonCreatorsRuntimeState,
   type AmazonCreatorsSortBy,
   type AmazonDeal,
+  type PostComposeDraft,
 } from "../../shared/types";
 import { api } from "../api";
-import { formatVancouverTime, scrollToListTop } from "../utils";
+import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../utils";
 
 interface AmazonOfficialSearchPanelProps {
   creatorsState: AmazonCreatorsRuntimeState;
@@ -35,6 +37,7 @@ interface AmazonOfficialSearchPanelProps {
   defaultMinDiscount: number;
   historyRefreshKey?: number;
   onSelectItemForEditor: (syntheticDeal: AmazonDeal) => void;
+  onOpenRoundupComposer?: (draft: PostComposeDraft) => void;
   onStateChange: (nextState: AmazonCreatorsRuntimeState) => void;
   onSwitchToDeals: () => void;
   onOpenSettings?: () => void;
@@ -67,6 +70,7 @@ const SEARCH_PAGE_SIZE_OPTIONS = [5, 10, 20] as const;
 type SearchPageSize = (typeof SEARCH_PAGE_SIZE_OPTIONS)[number];
 
 const HIDE_OOS_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_out_of_stock_v1";
+const HIDE_PUBLISHED_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_published_v1";
 const SEARCH_PAGE_SIZE_STORAGE_KEY = "yvr_amazon_search_page_size_v1";
 const SEARCH_MIN_DISCOUNT_STORAGE_KEY = "yvr_amazon_search_min_discount_v1";
 const MIN_CREATORS_REQUEST_GAP_MS = 1150;
@@ -77,6 +81,14 @@ let lastCreatorsNetworkRequestMs = 0;
 function readPersistedSearchHideOutOfStock(): boolean {
   try {
     return window.localStorage.getItem(HIDE_OOS_SEARCH_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function readPersistedSearchHidePublished(): boolean {
+  try {
+    return window.localStorage.getItem(HIDE_PUBLISHED_SEARCH_STORAGE_KEY) === "1";
   } catch {
     return false;
   }
@@ -105,18 +117,6 @@ function readPersistedSearchMinDiscount(fallback: number): number {
     // Ignore storage quota / private-mode errors
   }
   return Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(fallback)));
-}
-
-function getVisiblePageNumbers(current: number, total: number): Array<number | "..."> {
-  if (total <= 5) return Array.from({ length: total }, (_, i) => i + 1);
-  const pages: Array<number | "..."> = [1];
-  const start = Math.max(2, current - 1);
-  const end = Math.min(total - 1, current + 1);
-  if (start > 2) pages.push("...");
-  for (let i = start; i <= end; i++) pages.push(i);
-  if (end < total - 1) pages.push("...");
-  pages.push(total);
-  return pages;
 }
 
 function getRequiredApiPages(
@@ -254,7 +254,13 @@ function isApiPageExhausted(entry: SearchCacheEntry): boolean {
 
 function aggregateFilteredEntries(
   entries: SearchCacheEntry[],
-  opts: { minDiscount: number; hideOutOfStock: boolean; isDirectAsin: boolean }
+  opts: {
+    minDiscount: number;
+    hideOutOfStock: boolean;
+    hidePublished?: boolean;
+    publishCounts?: Record<string, number>;
+    isDirectAsin: boolean;
+  }
 ) {
   const allRaw: AmazonCreatorsItemSummary[] = [];
   const qualifying: AmazonCreatorsItemSummary[] = [];
@@ -282,7 +288,11 @@ function aggregateFilteredEntries(
         !opts.isDirectAsin &&
         getEffectiveDiscountPercent(item) < opts.minDiscount;
       if (isBelow) belowCount++;
-      if (!isBelow && !(opts.hideOutOfStock && isOos)) {
+      const isPublished =
+        Boolean(opts.hidePublished) &&
+        !opts.isDirectAsin &&
+        (opts.publishCounts?.[item.asin.trim().toUpperCase()] ?? 0) > 0;
+      if (!isBelow && !(opts.hideOutOfStock && isOos) && !isPublished) {
         qualifying.push(item);
       }
     }
@@ -344,6 +354,7 @@ export function AmazonOfficialSearchPanel({
   defaultMinDiscount,
   historyRefreshKey = 0,
   onSelectItemForEditor,
+  onOpenRoundupComposer,
   onStateChange,
   onSwitchToDeals,
   onOpenSettings,
@@ -362,6 +373,13 @@ export function AmazonOfficialSearchPanel({
   const [hideOutOfStock, setHideOutOfStock] = useState<boolean>(() =>
     readPersistedSearchHideOutOfStock()
   );
+  const [hidePublished, setHidePublished] = useState<boolean>(() =>
+    readPersistedSearchHidePublished()
+  );
+  const [selectedRoundupMap, setSelectedRoundupMap] = useState<
+    Record<string, AmazonCreatorsItemSummary>
+  >({});
+  const [generatingRoundup, setGeneratingRoundup] = useState(false);
 
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [mobileCatDrawerOpen, setMobileCatDrawerOpen] = useState(false);
@@ -404,8 +422,74 @@ export function AmazonOfficialSearchPanel({
   const mobileTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const resultsListRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollPrevItemsRef = useRef<AmazonCreatorsItemSummary[] | null>(null);
-  const latestViewRef = useRef({ page, pageSize, hideOutOfStock });
-  latestViewRef.current = { page, pageSize, hideOutOfStock };
+  const latestViewRef = useRef({ page, pageSize, hideOutOfStock, hidePublished, publishCounts });
+  latestViewRef.current = { page, pageSize, hideOutOfStock, hidePublished, publishCounts };
+
+  const selectedRoundupItems = useMemo(
+    () => Object.values(selectedRoundupMap),
+    [selectedRoundupMap]
+  );
+
+  function toggleRoundupItem(item: AmazonCreatorsItemSummary) {
+    const key = item.asin.trim().toUpperCase();
+    setSelectedRoundupMap((prev) => {
+      if (prev[key]) {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      if (Object.keys(prev).length >= 5) {
+        notify("info", "特價合輯最多可勾選 5 件商品");
+        return prev;
+      }
+      return { ...prev, [key]: item };
+    });
+  }
+
+  async function handleGenerateRoundup() {
+    if (!onOpenRoundupComposer || selectedRoundupItems.length < 2 || generatingRoundup) return;
+    setGeneratingRoundup(true);
+    try {
+      const res = await api.generateAmazonRoundup({
+        items: selectedRoundupItems.map((it) => ({
+          asin: it.asin,
+          title: it.title,
+          priceDisplay: it.priceDisplay,
+          savingBasisDisplay: it.savingBasisDisplay,
+          savingsPercentage: it.savingsPercent,
+          detailPageUrl: it.detailPageUrl,
+          imageUrl: it.imageUrl,
+        })),
+      });
+      onOpenRoundupComposer({
+        feed_item_id: null,
+        feed_title: `Amazon.ca 精選 ${selectedRoundupItems.length} 件特價合輯`,
+        channel_id: null,
+        content: res.content,
+        media_type: res.imageUrls.length > 0 ? "IMAGE" : "TEXT",
+        image_url: res.imageUrls[0] ?? null,
+        image_urls: res.imageUrls,
+        thread_replies: res.threadReplies,
+        amazon_publish: {
+          source_type: "search",
+          product_title: `Amazon.ca 精選 ${selectedRoundupItems.length} 件特價合輯`,
+          extra_items: selectedRoundupItems.map((it) => ({
+            asin: it.asin,
+            product_title: it.title,
+            product_url: it.detailPageUrl || `https://www.amazon.ca/dp/${it.asin}`,
+          })),
+        },
+        topic_tag: "溫哥華生活",
+        source_url: null,
+        include_source_url: false,
+      });
+      setSelectedRoundupMap({});
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "生成特價合輯失敗");
+    } finally {
+      setGeneratingRoundup(false);
+    }
+  }
 
   // Load publish count per ASIN from amazon_publish_history and keep synced on new publishes / deletions
   useEffect(() => {
@@ -449,6 +533,15 @@ export function AmazonOfficialSearchPanel({
       // Ignore storage quota / private-mode errors
     }
   }, [hideOutOfStock]);
+
+  // Persist hide-published preference across sessions
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(HIDE_PUBLISHED_SEARCH_STORAGE_KEY, hidePublished ? "1" : "0");
+    } catch {
+      // Ignore storage quota / private-mode errors
+    }
+  }, [hidePublished]);
 
   // Persist page size preference across sessions
   useEffect(() => {
@@ -624,11 +717,18 @@ export function AmazonOfficialSearchPanel({
 
           prefixEntries.push(entry);
 
-          const { page: curPage, pageSize: curPageSize, hideOutOfStock: curHideOos } =
-            latestViewRef.current;
+          const {
+            page: curPage,
+            pageSize: curPageSize,
+            hideOutOfStock: curHideOos,
+            hidePublished: curHidePub,
+            publishCounts: curPublishCounts,
+          } = latestViewRef.current;
           const agg = aggregateFilteredEntries(prefixEntries, {
             minDiscount: query.minDiscount,
             hideOutOfStock: curHideOos,
+            hidePublished: curHidePub,
+            publishCounts: curPublishCounts,
             isDirectAsin: false,
           });
           const discoveredCount = agg.qualifying.length;
@@ -677,6 +777,7 @@ export function AmazonOfficialSearchPanel({
         page: number;
         pageSize: SearchPageSize;
         hideOutOfStock: boolean;
+        hidePublished: boolean;
       },
       options?: { forceRefresh?: boolean }
     ) => {
@@ -689,6 +790,8 @@ export function AmazonOfficialSearchPanel({
         aggregateFilteredEntries(entries, {
           minDiscount: params.minDiscount,
           hideOutOfStock: params.hideOutOfStock,
+          hidePublished: params.hidePublished,
+          publishCounts: latestViewRef.current.publishCounts,
           isDirectAsin,
         });
 
@@ -996,6 +1099,7 @@ export function AmazonOfficialSearchPanel({
       page,
       pageSize,
       hideOutOfStock,
+      hidePublished,
     };
     const { apiPages } = getRequiredApiPages(page, pageSize);
     const nowMs = Date.now();
@@ -1023,6 +1127,8 @@ export function AmazonOfficialSearchPanel({
     page,
     pageSize,
     hideOutOfStock,
+    hidePublished,
+    publishCounts,
     executeQuery,
   ]);
 
@@ -1086,6 +1192,7 @@ export function AmazonOfficialSearchPanel({
           page: 1,
           pageSize,
           hideOutOfStock,
+          hidePublished,
         },
         { forceRefresh: true }
       );
@@ -1127,6 +1234,7 @@ export function AmazonOfficialSearchPanel({
         page,
         pageSize,
         hideOutOfStock,
+        hidePublished,
       },
       { forceRefresh: true }
     );
@@ -1195,7 +1303,8 @@ export function AmazonOfficialSearchPanel({
     (hasExactTotal ? page < maxPages : page < rawMaxPages);
   const pageNumbers = getVisiblePageNumbers(page, maxPages);
   const cacheAgeLabel = formatCacheAge(fetchedAt, nowTick);
-  const hasActiveMobileFilters = minDiscount > 0 || sortBy !== "Featured" || hideOutOfStock;
+  const hasActiveMobileFilters =
+    minDiscount > 0 || sortBy !== "Featured" || hideOutOfStock || hidePublished;
   const refreshTooltip = cacheAgeLabel
     ? `手動更新（${cacheAgeLabel}${fromCache ? " · 快取" : ""}）`
     : "手動更新此分類商品";
@@ -1356,6 +1465,23 @@ export function AmazonOfficialSearchPanel({
               {outOfStockCount > 0 ? ` (${outOfStockCount})` : ""}
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                setHidePublished((prev) => !prev);
+                setPage(1);
+              }}
+              aria-pressed={hidePublished}
+              title="隱藏發佈記錄中已發佈過的商品"
+              className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+                hidePublished
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {hidePublished ? "已隱藏已發佈" : "隱藏已發佈"}
+            </button>
+
             {/* Desktop-only manual refresh button */}
             <button
               type="button"
@@ -1512,6 +1638,44 @@ export function AmazonOfficialSearchPanel({
         </div>
       )}
 
+      {/* Multi-select Amazon Roundup Bar */}
+      {selectedRoundupItems.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs shadow-xs">
+          <div className="flex flex-wrap items-center gap-2 text-indigo-950">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <Layers className="h-3.5 w-3.5 text-indigo-600" />
+              已選 {selectedRoundupItems.length} / 5 件商品
+            </span>
+            {selectedRoundupItems.length < 2 && (
+              <span className="text-[11px] text-indigo-700">再選 1 件即可生成特價合輯</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={generatingRoundup}
+              onClick={() => setSelectedRoundupMap({})}
+              className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              清除選擇
+            </button>
+            <button
+              type="button"
+              disabled={generatingRoundup || selectedRoundupItems.length < 2 || !onOpenRoundupComposer}
+              onClick={() => void handleGenerateRoundup()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+            >
+              {generatingRoundup ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              {generatingRoundup ? "生成合輯中..." : `生成特價合輯 (${selectedRoundupItems.length} 件)`}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Results List */}
       <div
         ref={resultsListRef}
@@ -1538,13 +1702,15 @@ export function AmazonOfficialSearchPanel({
           <div className="px-4 py-10 text-center text-xs text-slate-400">
             {errorMsg
               ? "目前無法載入商品資料，請稍後重試。"
-              : filteredStats.rawCount > 0 &&
-                  belowDiscountCount > 0 &&
-                  !(hideOutOfStock && outOfStockCount === filteredStats.rawCount)
-                ? `已掃描 ${filteredStats.rawCount} 項商品，其中 ${belowDiscountCount} 項實際折扣低於 ${minDiscount}%，已自動過濾。可調低折扣門檻或更換分類。`
-                : filteredStats.rawCount > 0 && hideOutOfStock
-                  ? `已掃描 ${filteredStats.rawCount} 項商品均為缺貨／無價，已依設定隱藏。可取消「隱藏缺貨」或更換分類。`
-                  : "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"}
+              : filteredStats.rawCount > 0 && hidePublished
+                ? `已掃描 ${filteredStats.rawCount} 項商品，符合條件項目均已發佈或被篩選隱藏。可取消「隱藏已發佈」或更換分類。`
+                : filteredStats.rawCount > 0 &&
+                    belowDiscountCount > 0 &&
+                    !(hideOutOfStock && outOfStockCount === filteredStats.rawCount)
+                  ? `已掃描 ${filteredStats.rawCount} 項商品，其中 ${belowDiscountCount} 項實際折扣低於 ${minDiscount}%，已自動過濾。可調低折扣門檻或更換分類。`
+                  : filteredStats.rawCount > 0 && hideOutOfStock
+                    ? `已掃描 ${filteredStats.rawCount} 項商品均為缺貨／無價，已依設定隱藏。可取消「隱藏缺貨」或更換分類。`
+                    : "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
@@ -1565,12 +1731,25 @@ export function AmazonOfficialSearchPanel({
                     : publishCount > 0
                       ? `發佈記錄共 ${publishCount} 次`
                       : "尚未發佈過此商品";
+                const isSelectedForRoundup = Boolean(selectedRoundupMap[asinKey]);
 
                 return (
                   <article
                     key={item.asin}
-                    className="flex items-start gap-3 px-3.5 py-3 hover:bg-slate-50/70"
+                    className={`flex items-start gap-2.5 sm:gap-3 px-3.5 py-3 transition ${
+                      isSelectedForRoundup ? "bg-indigo-50/40" : "hover:bg-slate-50/70"
+                    }`}
                   >
+                    {onOpenRoundupComposer && (
+                      <input
+                        type="checkbox"
+                        checked={isSelectedForRoundup}
+                        onChange={() => toggleRoundupItem(item)}
+                        title="勾選加入特價合輯（2–5 件）"
+                        aria-label={`勾選 ${item.title} 加入特價合輯`}
+                        className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                    )}
                     {showImg && (
                       <a
                         href={href}
