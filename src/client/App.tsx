@@ -865,7 +865,7 @@ export function App() {
           <>
             {/* Keep FeedTab mounted across tab switches while always syncing live D1 data with zero caching */}
             {status && (
-              <div className={activeTab === "feed" ? "animate-yvr-fade" : "hidden"}>
+              <div className={activeTab === "feed" ? undefined : "hidden"}>
                 <FeedTab
                   isActive={activeTab === "feed"}
                   initialFeed={initialFeed}
@@ -888,8 +888,7 @@ export function App() {
             )}
 
             {activeTab !== "feed" && status && (
-              <div key={activeTab} className="animate-yvr-fade">
-                <Suspense fallback={<TabSkeleton />}>
+              <Suspense fallback={<TabSkeleton />}>
                 {activeTab === "approval" && (
                   <ApprovalTab
                     channels={channels}
@@ -997,7 +996,6 @@ export function App() {
 
                 {activeTab === "logs" && <LogsTab notify={notify} />}
               </Suspense>
-              </div>
             )}
           </>
         )}

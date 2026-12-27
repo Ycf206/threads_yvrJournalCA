@@ -63,15 +63,13 @@
   display: none;
 }
 
-/* Tactile card & sheet motion utilities */
+/* Tactile card & sheet motion utilities (use backwards fill-mode so transform never persists as a fixed-position containing block) */
 @keyframes yvr-fade-in {
   from {
     opacity: 0;
-    transform: translateY(4px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -109,19 +107,19 @@
 }
 
 .animate-yvr-fade {
-  animation: yvr-fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: yvr-fade-in 150ms ease-out backwards;
 }
 
 .animate-yvr-sheet {
-  animation: yvr-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: yvr-sheet-up 220ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-yvr-modal {
-  animation: yvr-scale-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: yvr-scale-in 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 .animate-yvr-toast {
-  animation: yvr-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: yvr-toast-in 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
