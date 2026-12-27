@@ -5,7 +5,6 @@ import {
   CalendarDays,
   ClipboardCheck,
   FileText,
-  LayoutGrid,
   Loader2,
   Lock,
   LogOut,
@@ -18,7 +17,6 @@ import {
   Settings,
   ShoppingBag,
   Tag,
-  X,
 } from "lucide-react";
 import type {
   AmazonDeal,
@@ -366,8 +364,15 @@ export function App() {
     [loadBootstrap]
   );
 
-  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const mobileTabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
+
+  useEffect(() => {
+    const activeBtn = mobileTabRefs.current[activeTab];
+    if (activeBtn && typeof activeBtn.scrollIntoView === "function") {
+      activeBtn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+    }
+  }, [activeTab]);
 
   // Global Cmd/Ctrl+K shortcut for quick tab switching & commands
   useEffect(() => {
@@ -375,13 +380,11 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandPaletteOpen((v) => !v);
-      } else if (e.key === "Escape" && mobileMoreOpen) {
-        setMobileMoreOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mobileMoreOpen]);
+  }, []);
 
   const handleRestoreSourceForPost = useCallback(
     async (post: Post) => {
@@ -530,7 +533,7 @@ export function App() {
     { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
   ];
 
-  const mobilePrimaryTabs: Array<{
+  const mobileBottomScrollTabs: Array<{
     id: TabId;
     label: string;
     icon: React.ReactNode;
@@ -545,7 +548,9 @@ export function App() {
       badge: pendingApprovals,
       badgeTone: "indigo",
     },
+    { id: "events", label: "活動", icon: <CalendarDays className="h-5 w-5" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-5 w-5" /> },
+    { id: "flyer", label: "Flyer", icon: <Tag className="h-5 w-5" /> },
     {
       id: "posts",
       label: "帖文",
@@ -553,61 +558,11 @@ export function App() {
       badge: pendingScheduled,
       badgeTone: "sky",
     },
+    { id: "analytics", label: "數據", icon: <BarChart3 className="h-5 w-5" /> },
+    { id: "sources", label: "來源", icon: <Rss className="h-5 w-5" /> },
+    { id: "settings", label: "設定", icon: <Settings className="h-5 w-5" /> },
+    { id: "logs", label: "日誌", icon: <ScrollText className="h-5 w-5" /> },
   ];
-
-  const mobileSecondaryTabs: Array<{
-    id: TabId;
-    label: string;
-    shortLabel: string;
-    desc: string;
-    icon: React.ReactNode;
-  }> = [
-    {
-      id: "events",
-      label: "活動月曆",
-      shortLabel: "活動",
-      desc: "溫哥華本地活動排程",
-      icon: <CalendarDays className="h-4 w-4" />,
-    },
-    {
-      id: "flyer",
-      label: "超市 Flyer",
-      shortLabel: "Flyer",
-      desc: "Flipp 每週特價傳單",
-      icon: <Tag className="h-4 w-4" />,
-    },
-    {
-      id: "analytics",
-      label: "數據分析",
-      shortLabel: "數據",
-      desc: "分台與最佳發文時段",
-      icon: <BarChart3 className="h-4 w-4" />,
-    },
-    {
-      id: "sources",
-      label: "資料來源",
-      shortLabel: "來源",
-      desc: "RSS 與爬蟲頻率管理",
-      icon: <Rss className="h-4 w-4" />,
-    },
-    {
-      id: "settings",
-      label: "系統設定",
-      shortLabel: "設定",
-      desc: "Gemini、分台與授權",
-      icon: <Settings className="h-4 w-4" />,
-    },
-    {
-      id: "logs",
-      label: "系統日誌",
-      shortLabel: "日誌",
-      desc: "爬蟲與發佈執行紀錄",
-      icon: <ScrollText className="h-4 w-4" />,
-    },
-  ];
-
-  const activeSecondaryMobileTab = mobileSecondaryTabs.find((t) => t.id === activeTab) ?? null;
-  const isSecondaryMobileTabActive = Boolean(activeSecondaryMobileTab);
 
   const commandItems: CommandPaletteItem[] = [
     {
@@ -829,7 +784,7 @@ export function App() {
             </div>
           </div>
 
-          {/* Desktop / Tablet Primary Nav + Hover-Expand Admin Icon Tabs (Mobile uses 5-Slot Bottom Bar + More Sheet) */}
+          {/* Desktop / Tablet Primary Nav + Hover-Expand Admin Icon Tabs (Mobile uses Horizontally Scrollable Bottom Bar) */}
           <nav
             className="hidden md:flex -mb-px items-center justify-start gap-0.5"
             aria-label="主導覽分頁"
@@ -1048,35 +1003,31 @@ export function App() {
         )}
       </main>
 
-      {/* Mobile Fixed 5-Slot Bottom Navigation Bar (< md) */}
+      {/* Mobile Fixed Horizontally Scrollable Bottom Navigation Bar (< md) */}
       <nav
         aria-label="手機底部導覽列"
         className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_-8px_rgba(15,23,42,0.1)] md:hidden"
       >
-        <div className="grid h-15 grid-cols-5 items-stretch px-1">
-          {mobilePrimaryTabs.map((tab) => {
-            const active = activeTab === tab.id && !mobileMoreOpen;
+        <div className="flex h-14 items-stretch overflow-x-auto overscroll-x-contain scroll-smooth px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {mobileBottomScrollTabs.map((tab) => {
+            const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
-                type="button"
-                onClick={() => {
-                  setMobileMoreOpen(false);
-                  handleSelectTab(tab.id);
+                ref={(el) => {
+                  mobileTabRefs.current[tab.id] = el;
                 }}
-                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
+                type="button"
+                onClick={() => handleSelectTab(tab.id)}
+                className={`relative flex min-w-[66px] shrink-0 flex-col items-center justify-center gap-0.5 px-2 text-[10px] font-medium transition active:scale-95 ${
                   active ? "text-slate-950 font-semibold" : "text-slate-500"
                 }`}
               >
-                <span
-                  className={`relative inline-flex h-7 w-11 items-center justify-center rounded-full transition ${
-                    active ? "bg-slate-900/8 text-slate-950" : ""
-                  }`}
-                >
+                <span className="relative">
                   {tab.icon}
                   {Boolean(tab.badge && tab.badge > 0) && (
                     <span
-                      className={`absolute right-1 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold leading-none tabular-nums text-white shadow-xs ${
+                      className={`absolute -right-2.5 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[9px] font-bold leading-none tabular-nums text-white shadow-xs ${
                         tab.badgeTone === "sky" ? "bg-sky-600" : "bg-indigo-600"
                       }`}
                     >
@@ -1084,139 +1035,15 @@ export function App() {
                     </span>
                   )}
                 </span>
-                <span className="whitespace-nowrap leading-none">{tab.label}</span>
+                <span className="whitespace-nowrap">{tab.label}</span>
+                {active && (
+                  <span className="absolute top-0 inset-x-2.5 h-0.5 rounded-full bg-slate-900" />
+                )}
               </button>
             );
           })}
-
-          {/* 5th Slot: More Bottom Sheet Trigger */}
-          <button
-            type="button"
-            onClick={() => setMobileMoreOpen((v) => !v)}
-            aria-expanded={mobileMoreOpen}
-            aria-label="展開更多功能分頁"
-            className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition active:scale-95 ${
-              mobileMoreOpen || isSecondaryMobileTabActive
-                ? "text-slate-950 font-semibold"
-                : "text-slate-500"
-            }`}
-          >
-            <span
-              className={`relative inline-flex h-7 w-11 items-center justify-center rounded-full transition ${
-                mobileMoreOpen || isSecondaryMobileTabActive
-                  ? "bg-slate-900/8 text-slate-950"
-                  : ""
-              }`}
-            >
-              <LayoutGrid className="h-5 w-5" />
-              {isSecondaryMobileTabActive && !mobileMoreOpen && (
-                <span className="absolute right-2 top-0.5 h-2 w-2 rounded-full bg-indigo-600 ring-2 ring-white" />
-              )}
-            </span>
-            <span className="max-w-full truncate px-1 leading-none">
-              {activeSecondaryMobileTab ? activeSecondaryMobileTab.shortLabel : "更多"}
-            </span>
-          </button>
         </div>
       </nav>
-
-      {/* Mobile "More" Navigation Bottom Sheet (< md) */}
-      {mobileMoreOpen && (
-        <div
-          className="fixed inset-0 z-40 flex items-end bg-slate-950/45 backdrop-blur-[2px] md:hidden"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setMobileMoreOpen(false);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="更多功能分頁"
-            className="animate-yvr-sheet w-full rounded-t-3xl border-t border-slate-200 bg-white px-4 pt-2.5 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-[0_-10px_36px_-8px_rgba(15,23,42,0.2)] space-y-3.5"
-          >
-            <div className="mx-auto h-1 w-10 rounded-full bg-slate-200" />
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-slate-900">更多功能與管理</span>
-              <button
-                type="button"
-                onClick={() => setMobileMoreOpen(false)}
-                aria-label="關閉選單"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {mobileSecondaryTabs.map((item) => {
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      handleSelectTab(item.id);
-                      setMobileMoreOpen(false);
-                    }}
-                    className={`flex items-center gap-2.5 rounded-2xl border p-3 text-left transition active:scale-[0.98] ${
-                      active
-                        ? "border-slate-900 bg-slate-900 text-white shadow-sm"
-                        : "border-slate-200/90 bg-slate-50/70 text-slate-800 hover:bg-slate-100"
-                    }`}
-                  >
-                    <span
-                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        active
-                          ? "bg-white/15 text-white"
-                          : "bg-white text-slate-700 shadow-2xs border border-slate-200/70"
-                      }`}
-                    >
-                      {item.icon}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold">{item.label}</div>
-                      <div
-                        className={`truncate text-[10px] ${
-                          active ? "text-slate-300" : "text-slate-500"
-                        }`}
-                      >
-                        {item.desc}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {status && (
-              <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    openPostComposer(null);
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2.5 text-xs font-semibold text-white active:scale-[0.98]"
-                >
-                  <Plus className="h-4 w-4" />
-                  新增 Threads 帖文
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMoreOpen(false);
-                    handleOpenAmazonEditor(null);
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white py-2.5 text-xs font-semibold text-slate-800 active:scale-[0.98]"
-                >
-                  <ShoppingBag className="h-4 w-4 text-amber-600" />
-                  新增 Amazon 帖文
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {editorOpen && status && (
         <Suspense

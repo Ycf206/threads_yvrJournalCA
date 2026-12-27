@@ -2056,10 +2056,6 @@ export function parseHtmlListings(
       matched =
         /topictitle|topic_title|thread_title/i.test(attrs) ||
         /forums\.redflagdeals\.com\/[a-z0-9-]+-\d{6,}\/?$/i.test(url);
-    } else if (lowerUrl.includes("vancouver.ca")) {
-      matched =
-        /vancouver\.ca\/news-calendar\/(?!news\.aspx|default\.aspx)[a-z0-9-]+\.aspx/i.test(url) ||
-        /vancouver\.ca\/news-calendar\/\d{4}\//i.test(url);
     } else if (lowerUrl.includes("translink.ca")) {
       matched =
         /translink\.ca\/news\/20\d\d\//i.test(url) ||
