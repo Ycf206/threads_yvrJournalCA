@@ -21,7 +21,6 @@ import {
 export interface DirectPublishPayload {
   content?: string;
   channel_id?: string | null;
-  approval_id?: string | null;
   feed_item_id?: string | null;
   flipp_flyer_id?: string | null;
   amazon_deal_id?: string | null;
@@ -57,7 +56,6 @@ export interface DirectPublishResult {
   publishedFeedItemIds: string[];
   publishedFlyerIds: string[];
   publishedAmazonDealIds: string[];
-  publishedApprovalIds: string[];
   publishedRepliesCount: number;
   replyIds: string[];
   replyErrors: string[];
@@ -252,7 +250,6 @@ export async function executeDirectPublish(
 
     const postId = `th_${published.threadsPostId}`;
     const now = new Date().toISOString();
-    const requestedApprovalId = body.approval_id?.trim() || null;
     const requestedFeedItemId = body.feed_item_id?.trim() || null;
     const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
     const requestedAmazonDealId = body.amazon_deal_id?.trim() || null;
@@ -386,25 +383,6 @@ export async function executeDirectPublish(
     }
     const publishedAmazonDealIds = [...matchedAmazonDealIds];
 
-    // Resolve any pending approval_queue entries linked to this published post
-    const matchedApprovalIds = new Set<string>();
-    if (requestedApprovalId) {
-      matchedApprovalIds.add(requestedApprovalId);
-    }
-    if (publishedFeedItemIds.length > 0) {
-      const aprPlaceholders = publishedFeedItemIds.map(() => "?").join(",");
-      const { results: aprRows } = await db
-        .prepare(
-          `SELECT id FROM approval_queue WHERE status = 'pending' AND feed_item_id IN (${aprPlaceholders})`
-        )
-        .bind(...publishedFeedItemIds)
-        .all<{ id: string }>();
-      for (const row of aprRows) {
-        if (row.id) matchedApprovalIds.add(row.id);
-      }
-    }
-    const publishedApprovalIds = [...matchedApprovalIds];
-
     const batch: D1PreparedStatement[] = [
       db
         .prepare(
@@ -476,19 +454,6 @@ export async function executeDirectPublish(
              WHERE id IN (${dealPlaceholders})`
           )
           .bind(now, ...publishedAmazonDealIds)
-      );
-    }
-
-    if (publishedApprovalIds.length > 0) {
-      const aprPlaceholders = publishedApprovalIds.map(() => "?").join(",");
-      batch.push(
-        db
-          .prepare(
-            `UPDATE approval_queue
-             SET status = 'published', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-             WHERE id IN (${aprPlaceholders})`
-          )
-          .bind(now, now, ...publishedApprovalIds)
       );
     }
 
@@ -632,7 +597,6 @@ export async function executeDirectPublish(
       publishedFeedItemIds,
       publishedFlyerIds,
       publishedAmazonDealIds,
-      publishedApprovalIds,
       publishedRepliesCount,
       replyIds: chainResult.replyIds,
       replyErrors: chainResult.replyErrors,

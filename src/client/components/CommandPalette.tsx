@@ -99,7 +99,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="輸入分頁名稱或操作（例如：審批、Amazon、排程、撰寫）..."
+            placeholder="輸入分頁名稱或操作（例如：資訊、Amazon、排程、撰寫）..."
             className="min-w-0 flex-1 bg-transparent text-base sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
           <button

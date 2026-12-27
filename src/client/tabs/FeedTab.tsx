@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bot,
   Check,
   Edit3,
   Filter,
@@ -18,14 +17,12 @@ import {
 import { clusterCrossSourceStories } from "../../shared/storyCluster";
 import {
   EVENT_SOURCE_IDS,
-  type ApprovalAutomationSettings,
   type Channel,
   type DataSource,
   type FeedItem,
   type PostComposeDraft,
 } from "../../shared/types";
 import { api, ApiError, type FeedResponse } from "../api";
-import { ApprovalSettingsModal } from "../components/ApprovalSettingsModal";
 import { PaginationBar } from "../components/PaginationBar";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime, scrollToListTop } from "../utils";
@@ -77,15 +74,11 @@ interface FeedTabProps {
   onInitialFeedConsumed?: () => void;
   channels: Channel[];
   sources: DataSource[];
-  geminiModel: string;
   initialWritingRules: string[];
-  approvalSettings: ApprovalAutomationSettings;
-  todayApprovalGeneratedCount: number;
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onStyleSettingsSaved: (next: { writingRules: string[] }) => void;
-  onApprovalSettingsSaved: (next: ApprovalAutomationSettings) => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -96,15 +89,11 @@ export const FeedTab = memo(function FeedTab({
   onInitialFeedConsumed,
   channels,
   sources,
-  geminiModel,
   initialWritingRules,
-  approvalSettings,
-  todayApprovalGeneratedCount,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
   onStyleSettingsSaved,
-  onApprovalSettingsSaved,
   onDataMutated,
   notify,
 }: FeedTabProps) {
@@ -151,9 +140,8 @@ export const FeedTab = memo(function FeedTab({
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
 
-  // Dedicated Feed Style Settings modal & Auto-Approval Automation Settings modal
+  // Dedicated Feed Style Settings modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
-  const [approvalSettingsOpen, setApprovalSettingsOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [archivedItems, setArchivedItems] = useState<FeedItem[]>([]);
@@ -496,10 +484,6 @@ export const FeedTab = memo(function FeedTab({
           void loadFeed();
         }
       }
-
-      if (item.in_approval_queue === 1) {
-        onDataMutated();
-      }
     } catch (err) {
       hiddenIdsRef.current.delete(item.id);
       notify("error", err instanceof Error ? err.message : "刪除失敗");
@@ -589,14 +573,6 @@ export const FeedTab = memo(function FeedTab({
             <span className="max-w-full truncate rounded bg-slate-100 px-1.5 py-0.5 font-medium leading-none text-slate-700">
               {item.source_name ?? "未知來源"}
             </span>
-            {item.in_approval_queue === 1 && (
-              <span
-                className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 font-medium leading-none text-indigo-700"
-                title="此資訊已自動生成草稿並於「審批」分頁等待審閱"
-              >
-                待審批
-              </span>
-            )}
             {item.price_text && (
               <span className="max-w-full truncate rounded bg-orange-50 px-1.5 py-0.5 font-medium leading-none text-orange-700">
                 {item.price_text}
@@ -852,23 +828,6 @@ export const FeedTab = memo(function FeedTab({
 
           <button
             type="button"
-            onClick={() => setApprovalSettingsOpen(true)}
-            title={
-              approvalSettings.enabled
-                ? `審批自動生成設定（已啟用 · 白名單 ${approvalSettings.sourceIds.length} 個來源 · 今日 ${todayApprovalGeneratedCount}/${approvalSettings.dailyLimit}）`
-                : "審批自動生成設定（未啟用）"
-            }
-            aria-label="審批自動生成設定"
-            className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-          >
-            <Bot className="h-4 w-4" />
-            {approvalSettings.enabled && (
-              <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white" />
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => onOpenPostComposer(null)}
             title="手動撰寫新帖文"
             aria-label="手動撰寫新帖文"
@@ -1112,17 +1071,6 @@ export const FeedTab = memo(function FeedTab({
           </div>
         </div>
       )}
-
-      <ApprovalSettingsModal
-        open={approvalSettingsOpen}
-        sources={sources}
-        geminiModel={geminiModel}
-        settings={approvalSettings}
-        todayGeneratedCount={todayApprovalGeneratedCount}
-        onClose={() => setApprovalSettingsOpen(false)}
-        onSaved={onApprovalSettingsSaved}
-        notify={notify}
-      />
 
       <RestoreArchivedModal
         open={restoreOpen}

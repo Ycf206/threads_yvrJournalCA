@@ -12,7 +12,6 @@ import {
   type AmazonPublishSourceType,
   type AmazonStructuredFields,
   type AnalyticsSummary,
-  type ApprovalItem,
   type Channel,
   type DataSource,
   type FeedItem,
@@ -77,11 +76,6 @@ import {
   searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
 } from "./services/amazonCreators";
-import {
-  pruneExpiredApprovals,
-  regenerateApprovalItem,
-  runAutoApprovalGeneration,
-} from "./services/approval";
 import { computeDedupeKeys } from "./services/dedupe";
 import {
   checkGeminiFileSearchStatus,
@@ -397,8 +391,6 @@ async function buildSystemStatusFromData(
   settings: SettingsMap,
   sources: QuotaSourceRow[],
   publishedPostsCount: number,
-  pendingApprovalsCount = 0,
-  todayApprovalGeneratedCount = 0,
   pendingScheduledPostsCount = 0
 ): Promise<SystemStatus> {
   const tokenInfo = await getEffectiveThreadsToken(db, env, settings);
@@ -445,17 +437,6 @@ async function buildSystemStatusFromData(
     eventWritingRules: settings.event_writing_rules,
     flyerStyleReference: settings.flyer_style_reference,
     flyerWritingRules: settings.flyer_writing_rules,
-    approvalSettings: {
-      enabled: settings.approval_auto_enabled,
-      sourceIds: settings.approval_source_ids,
-      dailyLimit: settings.approval_daily_limit,
-      includeSourceUrl: settings.approval_include_source_url,
-      linkInFirstReply: settings.approval_link_in_first_reply,
-      topicTag: settings.approval_topic_tag,
-      customInstruction: settings.approval_custom_instruction,
-    },
-    pendingApprovalsCount,
-    todayApprovalGeneratedCount,
     pendingScheduledPostsCount,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
@@ -520,18 +501,12 @@ function buildFeedQueryPlan(
          WHERE is_deleted = 0
            AND status != 'published'
            AND is_event = 0
-           AND NOT EXISTS (
-             SELECT 1 FROM approval_queue aq
-             WHERE aq.feed_item_id = feed_items.id
-               AND aq.status = 'pending'
-               AND aq.generated_date >= ?
-           )
            AND (
              (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
              OR (published_at IS NOT NULL AND published_at < ?)
            )`
       )
-      .bind(todayStr, cutoffIso, cutoffIso, cutoffIso),
+      .bind(cutoffIso, cutoffIso, cutoffIso),
     db
       .prepare(
         `DELETE FROM feed_items
@@ -587,31 +562,15 @@ function buildFeedQueryPlan(
               ds.type AS source_type,
               ch.name AS channel_name,
               ch.icon AS channel_icon,
-              ch.color AS channel_color,
-              EXISTS(
-                SELECT 1 FROM approval_queue aq
-                WHERE aq.feed_item_id = f.id
-                  AND aq.status = 'pending'
-                  AND aq.generated_date = ?
-              ) AS in_approval_queue
+              ch.color AS channel_color
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        LEFT JOIN channels ch ON ch.id = f.channel_id`;
 
   const mainWhereSql = `${commonSql}
-    AND (
-      (
-        COALESCE(f.published_at, f.fetched_at) >= ?
-        AND COALESCE(f.published_at, f.fetched_at) < ?
-      )
-      OR EXISTS (
-        SELECT 1 FROM approval_queue aq
-        WHERE aq.feed_item_id = f.id
-          AND aq.status = 'pending'
-          AND aq.generated_date = ?
-      )
-    )`;
-  const mainParams = [...commonParams, cutoffIso, tomorrowStartIso, todayStr];
+    AND COALESCE(f.published_at, f.fetched_at) >= ?
+    AND COALESCE(f.published_at, f.fetched_at) < ?`;
+  const mainParams = [...commonParams, cutoffIso, tomorrowStartIso];
 
   const selectStmts = [
     db.prepare(`SELECT COUNT(*) AS total FROM feed_items f WHERE ${mainWhereSql}`).bind(...mainParams),
@@ -622,7 +581,7 @@ function buildFeedQueryPlan(
          ORDER BY COALESCE(f.published_at, f.fetched_at) DESC, f.fetched_at DESC
          LIMIT ? OFFSET ?`
       )
-      .bind(todayStr, ...mainParams, limit, offset),
+      .bind(...mainParams, limit, offset),
   ];
 
   return { purgeStmts, selectStmts, limit, offset, retentionDays };
@@ -671,27 +630,18 @@ function scheduleBackgroundPurge(
 app.get("/api/bootstrap", async (c) => {
   const includeFeed = c.req.query("includeFeed") === "1";
   const feedPlan = includeFeed ? buildFeedQueryPlan(c.env.DB, { limit: 20, offset: 0 }) : null;
-  const todayDate = getVancouverDateString();
 
   const baseStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
     c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC, created_at ASC`),
     c.env.DB.prepare(`SELECT ds.* FROM data_sources ds ORDER BY ds.enabled DESC, ds.name ASC`),
     c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`),
-    c.env.DB.prepare(
-      `SELECT
-         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
-       FROM approval_queue
-       WHERE generated_date = ?`
-    ).bind(todayDate),
   ];
 
   const batchResults = await c.env.DB.batch(
     feedPlan ? [...baseStmts, ...feedPlan.selectStmts] : baseStmts
   );
-  const [settingsBatch, channelsBatch, sourcesBatch, publishedBatch, approvalCountsBatch] =
-    batchResults;
+  const [settingsBatch, channelsBatch, sourcesBatch, publishedBatch] = batchResults;
 
   const settings = parseSettingsRows(
     (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
@@ -702,11 +652,6 @@ app.get("/api/bootstrap", async (c) => {
   const publishedCount = Number(
     (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
   );
-  const approvalCounts = approvalCountsBatch.results[0] as
-    | { pending_cnt?: number; today_cnt?: number }
-    | undefined;
-  const pendingApprovalsCount = Number(approvalCounts?.pending_cnt ?? 0);
-  const todayApprovalGeneratedCount = Number(approvalCounts?.today_cnt ?? 0);
 
   const pendingScheduledPostsCount = await getPendingScheduledPostsCount(c.env.DB);
   const status = await buildSystemStatusFromData(
@@ -715,15 +660,13 @@ app.get("/api/bootstrap", async (c) => {
     settings,
     rawSources,
     publishedCount,
-    pendingApprovalsCount,
-    todayApprovalGeneratedCount,
     pendingScheduledPostsCount
   );
 
   let initialFeed: ReturnType<typeof formatFeedBatchPayload> | undefined;
   if (feedPlan) {
     scheduleBackgroundPurge(c, feedPlan.purgeStmts, "feed");
-    initialFeed = formatFeedBatchPayload(batchResults.slice(5), feedPlan);
+    initialFeed = formatFeedBatchPayload(batchResults.slice(4), feedPlan);
   }
 
   return c.json({
@@ -737,20 +680,12 @@ app.get("/api/bootstrap", async (c) => {
 });
 
 app.get("/api/status", async (c) => {
-  const todayDate = getVancouverDateString();
-  const [settingsBatch, sourcesBatch, publishedBatch, approvalCountsBatch] = await c.env.DB.batch([
+  const [settingsBatch, sourcesBatch, publishedBatch] = await c.env.DB.batch([
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
     c.env.DB.prepare(
       `SELECT id, name, type, frequency_minutes, enabled, config_json FROM data_sources`
     ),
     c.env.DB.prepare(`SELECT COUNT(*) AS cnt FROM posts WHERE status = 'published'`),
-    c.env.DB.prepare(
-      `SELECT
-         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
-       FROM approval_queue
-       WHERE generated_date = ?`
-    ).bind(todayDate),
   ]);
 
   const settings = parseSettingsRows(
@@ -761,9 +696,6 @@ app.get("/api/status", async (c) => {
   const publishedCount = Number(
     (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
   );
-  const approvalCounts = approvalCountsBatch.results[0] as
-    | { pending_cnt?: number; today_cnt?: number }
-    | undefined;
 
   const pendingScheduledPostsCount = await getPendingScheduledPostsCount(c.env.DB);
   const status = await buildSystemStatusFromData(
@@ -772,8 +704,6 @@ app.get("/api/status", async (c) => {
     settings,
     sources,
     publishedCount,
-    Number(approvalCounts?.pending_cnt ?? 0),
-    Number(approvalCounts?.today_cnt ?? 0),
     pendingScheduledPostsCount
   );
   return c.json(status);
@@ -800,13 +730,6 @@ app.put("/api/settings", async (c) => {
     eventWritingRules: string[];
     flyerStyleReference: string;
     flyerWritingRules: string[];
-    approvalAutoEnabled: boolean;
-    approvalSourceIds: string[];
-    approvalDailyLimit: number;
-    approvalIncludeSourceUrl: boolean;
-    approvalLinkInFirstReply: boolean;
-    approvalTopicTag: string;
-    approvalCustomInstruction: string;
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }> | null;
@@ -916,37 +839,6 @@ app.put("/api/settings", async (c) => {
       .filter(Boolean)
       .slice(0, 30);
     updates.push(["flyer_writing_rules", JSON.stringify(cleaned)]);
-  }
-  if (typeof body.approvalAutoEnabled === "boolean") {
-    updates.push(["approval_auto_enabled", String(body.approvalAutoEnabled)]);
-  }
-  if (Array.isArray(body.approvalSourceIds)) {
-    const eventSet = new Set<string>(EVENT_SOURCE_IDS);
-    const cleaned = [
-      ...new Set(
-        body.approvalSourceIds
-          .map((id) => String(id).trim())
-          .filter((id) => Boolean(id) && !eventSet.has(id))
-      ),
-    ].slice(0, 50);
-    updates.push(["approval_source_ids", JSON.stringify(cleaned)]);
-  }
-  if (typeof body.approvalDailyLimit === "number") {
-    const capped = Math.max(1, Math.min(50, Math.floor(body.approvalDailyLimit)));
-    updates.push(["approval_daily_limit", String(capped)]);
-  }
-  if (typeof body.approvalIncludeSourceUrl === "boolean") {
-    updates.push(["approval_include_source_url", String(body.approvalIncludeSourceUrl)]);
-  }
-  if (typeof body.approvalLinkInFirstReply === "boolean") {
-    updates.push(["approval_link_in_first_reply", String(body.approvalLinkInFirstReply)]);
-  }
-  if (typeof body.approvalTopicTag === "string") {
-    const cleanedTag = body.approvalTopicTag.trim().slice(0, 80) || DEFAULT_TOPIC_TAG;
-    updates.push(["approval_topic_tag", cleanedTag]);
-  }
-  if (typeof body.approvalCustomInstruction === "string") {
-    updates.push(["approval_custom_instruction", body.approvalCustomInstruction.trim().slice(0, 1000)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);
@@ -1226,18 +1118,13 @@ app.delete("/api/feed/:id", async (c) => {
   ];
 
   const idPlaceholders = deletedIds.map(() => "?").join(",");
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE feed_items
-       SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
-       WHERE id IN (${idPlaceholders})`
-    ).bind(now, ...deletedIds),
-    c.env.DB.prepare(
-      `UPDATE approval_queue
-       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-       WHERE status = 'pending' AND feed_item_id IN (${idPlaceholders})`
-    ).bind(now, now, ...deletedIds),
-  ]);
+  await c.env.DB.prepare(
+    `UPDATE feed_items
+     SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
+     WHERE id IN (${idPlaceholders})`
+  )
+    .bind(now, ...deletedIds)
+    .run();
 
   await writeLog(c.env.DB, "info", "crawler", `已移除資訊並記錄防重複：${existing.title.slice(0, 60)}`, {
     itemId: id,
@@ -1877,321 +1764,6 @@ app.post("/api/feed/:id/generate", async (c) => {
       400
     );
   }
-});
-
-// ========================
-// Tab 1.2: Approval Queue (/api/approvals) — Auto-generated Feed drafts awaiting review
-// ========================
-
-app.get("/api/approvals", async (c) => {
-  const sourceId = c.req.query("sourceId")?.trim() || "";
-  const search = c.req.query("search")?.trim() || "";
-  const todayDate = getVancouverDateString();
-
-  const where: string[] = ["aq.status = 'pending'", "aq.generated_date = ?"];
-  const params: unknown[] = [todayDate];
-  if (sourceId) {
-    where.push("aq.source_id = ?");
-    params.push(sourceId);
-  }
-  if (search) {
-    where.push("(aq.feed_title LIKE ? OR aq.content LIKE ? OR aq.source_name LIKE ?)");
-    const pattern = `%${search}%`;
-    params.push(pattern, pattern, pattern);
-  }
-
-  const [listBatch, countsBatch, settingsBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT aq.*, ch.name AS channel_name
-       FROM approval_queue aq
-       LEFT JOIN channels ch ON ch.id = aq.channel_id
-       WHERE ${where.join(" AND ")}
-       ORDER BY aq.created_at DESC
-       LIMIT 100`
-    ).bind(...params),
-    c.env.DB.prepare(
-      `SELECT
-         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
-       FROM approval_queue
-       WHERE generated_date = ?`
-    ).bind(todayDate),
-    c.env.DB.prepare(`SELECT key, value FROM system_settings`),
-  ]);
-
-  scheduleBackgroundPurge(
-    c,
-    [c.env.DB.prepare(`DELETE FROM approval_queue WHERE generated_date < ?`).bind(todayDate)],
-    "approvals"
-  );
-
-  const items = (listBatch.results as unknown as ApprovalItem[]) ?? [];
-  const countsRow = countsBatch.results[0] as
-    | { pending_cnt?: number; today_cnt?: number }
-    | undefined;
-  const settings = parseSettingsRows(
-    (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
-    c.env
-  );
-
-  return c.json({
-    items,
-    total: Number(countsRow?.pending_cnt ?? items.length),
-    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
-    dailyLimit: settings.approval_daily_limit,
-    autoEnabled: settings.approval_auto_enabled,
-    todayDate,
-  });
-});
-
-app.post("/api/approvals/generate-now", async (c) => {
-  try {
-    const result = await runAutoApprovalGeneration(c.env.DB, c.env, { manual: true });
-    return c.json({ ok: true, ...result });
-  } catch (err) {
-    return c.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err) },
-      400
-    );
-  }
-});
-
-app.put("/api/approvals/:id", async (c) => {
-  const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => null)) as Partial<{
-    channel_id: string | null;
-    content: string;
-    topic_tag: string | null;
-    source_url: string | null;
-    include_source_url: boolean;
-    link_in_first_reply: boolean;
-    media_type: "TEXT" | "IMAGE";
-    image_url: string | null;
-  }> | null;
-
-  if (!body || typeof body !== "object") {
-    return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
-  }
-
-  const existing = await c.env.DB.prepare(
-    `SELECT * FROM approval_queue WHERE id = ? AND status = 'pending'`
-  )
-    .bind(id)
-    .first<ApprovalItem>();
-
-  if (!existing) {
-    return c.json({ error: "找不到該待審批帖文（可能已發佈或已否決）" }, 404);
-  }
-
-  const nextContent = body.content !== undefined ? body.content.trim() : existing.content;
-  if (!nextContent) {
-    return c.json({ error: "帖文內容不能為空" }, 400);
-  }
-  const nextChannelId = body.channel_id !== undefined ? body.channel_id || null : existing.channel_id;
-  const nextTopicTag =
-    body.topic_tag !== undefined
-      ? body.topic_tag?.trim().slice(0, 80) || DEFAULT_TOPIC_TAG
-      : existing.topic_tag;
-  const nextSourceUrl =
-    body.source_url !== undefined ? body.source_url?.trim() || null : existing.source_url;
-  const nextIncludeUrl =
-    body.include_source_url !== undefined
-      ? body.include_source_url && Boolean(nextSourceUrl)
-        ? 1
-        : 0
-      : existing.include_source_url;
-  const nextLinkInFirstReply =
-    nextIncludeUrl === 0
-      ? 0
-      : body.link_in_first_reply !== undefined
-        ? body.link_in_first_reply
-          ? 1
-          : 0
-        : Number(existing.link_in_first_reply ?? 0);
-  const nextMediaType: "TEXT" | "IMAGE" =
-    body.media_type === "IMAGE" || body.media_type === "TEXT"
-      ? body.media_type
-      : existing.media_type;
-  const nextImageUrl =
-    body.image_url !== undefined ? body.image_url?.trim() || null : existing.image_url;
-  const now = new Date().toISOString();
-
-  await c.env.DB.prepare(
-    `UPDATE approval_queue
-     SET channel_id = ?, content = ?, topic_tag = ?, source_url = ?, include_source_url = ?,
-         link_in_first_reply = ?, media_type = ?, image_url = ?, updated_at = ?
-     WHERE id = ?`
-  )
-    .bind(
-      nextChannelId,
-      nextContent,
-      nextTopicTag,
-      nextSourceUrl,
-      nextIncludeUrl,
-      nextLinkInFirstReply,
-      nextMediaType,
-      nextImageUrl,
-      now,
-      id
-    )
-    .run();
-
-  const updated = await c.env.DB.prepare(
-    `SELECT aq.*, ch.name AS channel_name
-     FROM approval_queue aq
-     LEFT JOIN channels ch ON ch.id = aq.channel_id
-     WHERE aq.id = ?`
-  )
-    .bind(id)
-    .first<ApprovalItem>();
-
-  return c.json({ ok: true, item: updated });
-});
-
-app.post("/api/approvals/:id/regenerate", async (c) => {
-  const id = c.req.param("id");
-  const body = (await c.req.json().catch(() => ({}))) as Partial<{
-    channel_id: string | null;
-    include_source_url: boolean;
-    link_in_first_reply: boolean;
-    custom_instruction: string;
-  }> | null;
-
-  try {
-    const result = await regenerateApprovalItem(c.env.DB, c.env, id, {
-      ...(body?.channel_id !== undefined ? { channelId: body.channel_id } : {}),
-      ...(body?.include_source_url !== undefined
-        ? { includeSourceUrl: Boolean(body.include_source_url) }
-        : {}),
-      ...(body?.link_in_first_reply !== undefined
-        ? { linkInFirstReply: Boolean(body.link_in_first_reply) }
-        : {}),
-      ...(typeof body?.custom_instruction === "string"
-        ? { customInstruction: body.custom_instruction }
-        : {}),
-    });
-    if (!result) {
-      return c.json({ error: "找不到該待審批帖文（可能已發佈或已否決）" }, 404);
-    }
-    return c.json({ ok: true, ...result });
-  } catch (err) {
-    return c.json(
-      { ok: false, error: err instanceof Error ? err.message : String(err) },
-      400
-    );
-  }
-});
-
-// Rejecting an approval item ONLY removes it from approval_queue (and prevents auto-regeneration);
-// the original feed_item stays untouched in「資訊」分頁, and rejecting frees its daily quota slot.
-app.post("/api/approvals/:id/reject", async (c) => {
-  const id = c.req.param("id");
-  const now = new Date().toISOString();
-  const todayDate = getVancouverDateString();
-  const existing = await c.env.DB.prepare(
-    `SELECT id, feed_title FROM approval_queue WHERE id = ?`
-  )
-    .bind(id)
-    .first<{ id: string; feed_title: string }>();
-
-  if (!existing) {
-    return c.json({ error: "找不到該待審批項目" }, 404);
-  }
-
-  const [, countsBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE approval_queue
-       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-       WHERE id = ?`
-    ).bind(now, now, id),
-    c.env.DB.prepare(
-      `SELECT
-         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
-       FROM approval_queue
-       WHERE generated_date = ?`
-    ).bind(todayDate),
-  ]);
-
-  const countsRow = countsBatch.results[0] as
-    | { pending_cnt?: number; today_cnt?: number }
-    | undefined;
-
-  return c.json({
-    ok: true,
-    rejectedId: id,
-    pendingCount: Number(countsRow?.pending_cnt ?? 0),
-    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
-  });
-});
-
-app.post("/api/approvals/reject-all", async (c) => {
-  const now = new Date().toISOString();
-  const todayDate = getVancouverDateString();
-  const [updateRes, countsBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE approval_queue
-       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-       WHERE status = 'pending' AND generated_date = ?`
-    ).bind(now, now, todayDate),
-    c.env.DB.prepare(
-      `SELECT
-         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
-       FROM approval_queue
-       WHERE generated_date = ?`
-    ).bind(todayDate),
-  ]);
-
-  const countsRow = countsBatch.results[0] as
-    | { pending_cnt?: number; today_cnt?: number }
-    | undefined;
-
-  return c.json({
-    ok: true,
-    rejectedCount: Number(updateRes.meta?.changes ?? 0),
-    pendingCount: Number(countsRow?.pending_cnt ?? 0),
-    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
-  });
-});
-
-app.post("/api/approvals/reject-batch", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as { ids?: string[] } | null;
-  const uniqueIds = Array.isArray(body?.ids)
-    ? [...new Set(body!.ids.map((x) => String(x ?? "").trim()).filter(Boolean))].slice(0, 50)
-    : [];
-  if (uniqueIds.length === 0) {
-    return c.json({ error: "請至少勾選一則待審批帖文" }, 400);
-  }
-
-  const now = new Date().toISOString();
-  const todayDate = getVancouverDateString();
-  const placeholders = uniqueIds.map(() => "?").join(",");
-  const [updateRes, countsBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE approval_queue
-       SET status = 'rejected', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-       WHERE status = 'pending' AND id IN (${placeholders})`
-    ).bind(now, now, ...uniqueIds),
-    c.env.DB.prepare(
-      `SELECT
-         COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-         COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
-       FROM approval_queue
-       WHERE generated_date = ?`
-    ).bind(todayDate),
-  ]);
-
-  const countsRow = countsBatch.results[0] as
-    | { pending_cnt?: number; today_cnt?: number }
-    | undefined;
-
-  return c.json({
-    ok: true,
-    rejectedCount: Number(updateRes.meta?.changes ?? 0),
-    pendingCount: Number(countsRow?.pending_cnt ?? 0),
-    todayGeneratedCount: Number(countsRow?.today_cnt ?? 0),
-  });
 });
 
 // ========================
@@ -4387,7 +3959,6 @@ app.post("/api/posts/publish", async (c) => {
       publishedFeedItemIds: res.publishedFeedItemIds,
       publishedFlyerIds: res.publishedFlyerIds,
       publishedAmazonDealIds: res.publishedAmazonDealIds,
-      publishedApprovalIds: res.publishedApprovalIds,
       publishedRepliesCount: res.publishedRepliesCount,
       replyIds: res.replyIds,
       replyErrors: res.replyErrors,
@@ -4914,18 +4485,6 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     // Non-critical cache cleanup
   }
 
-  // 1.7 Clean up expired approval queue drafts from previous Vancouver calendar days
-  try {
-    await pruneExpiredApprovals(env.DB);
-  } catch (err) {
-    await writeLog(
-      env.DB,
-      "warn",
-      "system",
-      `每日排程清理過期審批草稿失敗：${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-
   // 2. Prune expired system logs & snapshots > 90 days
   const prunedLogs = await pruneExpiredLogs(env.DB, settings.log_retention_days);
   if (prunedLogs > 0) {
@@ -5090,25 +4649,14 @@ export default {
               `排程發佈佇列執行例外：${err instanceof Error ? err.message : String(err)}`
             )
           ),
-          runScheduledCrawl(env.DB, env)
-            .catch((err) =>
-              writeLog(
-                env.DB,
-                "error",
-                "crawler",
-                `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
-              )
+          runScheduledCrawl(env.DB, env).catch((err) =>
+            writeLog(
+              env.DB,
+              "error",
+              "crawler",
+              `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
             )
-            .then(() =>
-              runAutoApprovalGeneration(env.DB, env, { manual: false }).catch((err) =>
-                writeLog(
-                  env.DB,
-                  "warn",
-                  "gemini",
-                  `排程自動審批生成例外：${err instanceof Error ? err.message : String(err)}`
-                )
-              )
-            ),
+          ),
         ];
 
         // Skip CamelCamelCamel RSS sync completely when paused to save D1 & Worker subrequests

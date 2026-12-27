@@ -258,7 +258,6 @@ export interface FeedItem {
   is_event?: number;
   event_start_date?: string | null;
   event_end_date?: string | null;
-  in_approval_queue?: number;
   merged_ids?: string[];
   merged_sources?: string[];
 }
@@ -298,7 +297,6 @@ export const MAX_THREAD_CHAIN_REPLIES = 5;
 
 /** Transient draft object passed to PostEditorModal before publishing directly to Threads */
 export interface PostComposeDraft {
-  approval_id?: string | null;
   feed_item_id: string | null;
   feed_title: string | null;
   feed_url?: string | null;
@@ -328,42 +326,6 @@ export interface PostComposeDraft {
   fileSearchChunks?: number;
   fileSearchSnippets?: string[];
   articleEnriched?: boolean;
-}
-
-export interface ApprovalAutomationSettings {
-  enabled: boolean;
-  sourceIds: string[];
-  dailyLimit: number;
-  includeSourceUrl: boolean;
-  linkInFirstReply: boolean;
-  topicTag: string;
-  customInstruction: string;
-}
-
-export interface ApprovalItem {
-  id: string;
-  feed_item_id: string;
-  source_id: string;
-  source_name: string;
-  feed_title: string;
-  feed_url: string;
-  channel_id: string | null;
-  channel_name?: string | null;
-  content: string;
-  media_type: "TEXT" | "IMAGE";
-  image_url: string | null;
-  topic_tag: string;
-  source_url: string | null;
-  include_source_url: number;
-  link_in_first_reply?: number;
-  status: "pending" | "published" | "rejected";
-  generated_date: string;
-  model: string | null;
-  past_posts_used: number;
-  article_enriched: number;
-  created_at: string;
-  updated_at: string;
-  resolved_at: string | null;
 }
 
 export interface FlippFlyerItem {
@@ -705,9 +667,6 @@ export interface SystemStatus {
   eventWritingRules: string[];
   flyerStyleReference: string;
   flyerWritingRules: string[];
-  approvalSettings: ApprovalAutomationSettings;
-  pendingApprovalsCount: number;
-  todayApprovalGeneratedCount: number;
   pendingScheduledPostsCount?: number;
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
@@ -754,7 +713,6 @@ export interface ScheduledPostItem {
   source_url_prefix: string | null;
   thread_replies: string[];
   feed_item_id: string | null;
-  approval_id: string | null;
   flipp_flyer_id: string | null;
   amazon_deal_id: string | null;
   published_post_id: string | null;

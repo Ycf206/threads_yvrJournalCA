@@ -16,7 +16,6 @@ import {
   MessageSquarePlus,
   Plus,
   RotateCcw,
-  Save,
   Send,
   Sparkles,
   Trash2,
@@ -25,7 +24,6 @@ import {
 import {
   DEFAULT_TOPIC_TAG,
   MAX_THREAD_CHAIN_REPLIES,
-  type ApprovalItem,
   type Channel,
   type PostComposeDraft,
 } from "../../shared/types";
@@ -112,9 +110,7 @@ interface PostEditorModalProps {
   onPublished: (info?: {
     feedItemId?: string | null;
     publishedFeedItemIds?: string[];
-    publishedApprovalIds?: string[];
   }) => void;
-  onApprovalUpdated?: (item: ApprovalItem) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -125,10 +121,8 @@ export function PostEditorModal({
   r2UploadsConfigured,
   onClose,
   onPublished,
-  onApprovalUpdated,
   notify,
 }: PostEditorModalProps) {
-  const isApprovalMode = Boolean(draft?.approval_id);
   const isFeedMode = Boolean(draft?.feed_item_id);
   const isEventMode = Boolean(draft?.is_event);
   const isManualMode = !isFeedMode;
@@ -154,7 +148,7 @@ export function PostEditorModal({
   const [customInstruction, setCustomInstruction] = useState("");
   const [manualSourceText, setManualSourceText] = useState("");
 
-  // Collapsible toolbar panel state: Manual mode starts with AI panel open; Feed/Approval/Event/Roundup start content-first
+  // Collapsible toolbar panel state: Manual mode starts with AI panel open; Feed/Event/Roundup start content-first
   const [activePanel, setActivePanel] = useState<ActiveToolPanel>(() =>
     isManualMode && !draft?.content?.trim() ? "ai" : null
   );
@@ -172,7 +166,6 @@ export function PostEditorModal({
   const [scheduling, setScheduling] = useState(false);
   const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
   const [scheduleDateTime, setScheduleDateTime] = useState(() => toDateTimeLocalValue(undefined, 30));
-  const [savingApproval, setSavingApproval] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -349,13 +342,13 @@ export function PostEditorModal({
   }, [media, onClose]);
 
   const requestCloseModal = useCallback(() => {
-    if (publishing || savingApproval) return;
+    if (publishing) return;
     if (hasUnsavedChanges && !confirmDiscard) {
       setConfirmDiscard(true);
       return;
     }
     forceCloseModal();
-  }, [publishing, savingApproval, hasUnsavedChanges, confirmDiscard, forceCloseModal]);
+  }, [publishing, hasUnsavedChanges, confirmDiscard, forceCloseModal]);
 
   // Reset inline discard confirmation if user starts typing again
   useEffect(() => {
@@ -552,60 +545,8 @@ export function PostEditorModal({
     }
   }
 
-  const handleSaveApprovalDraft = useCallback(async () => {
-    if (!draft?.approval_id || savingApproval || publishing) return;
-    if (!content.trim()) {
-      notify("error", "請輸入帖文內容");
-      return;
-    }
-    setSavingApproval(true);
-    try {
-      const finalMediaType = mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
-      const res = await api.updateApproval(draft.approval_id, {
-        channel_id: channelId || null,
-        content,
-        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
-        source_url: trimmedSourceUrl || null,
-        include_source_url: includeSourceUrl && Boolean(trimmedSourceUrl),
-        link_in_first_reply: effectiveLinkInFirstReply,
-        media_type: finalMediaType,
-        image_url: finalMediaType === "IMAGE" ? media.images[0]?.url ?? null : null,
-      });
-      if (finalMediaType === "IMAGE") {
-        media.markCommitted();
-      }
-      if (geminiRefImagesRef.current.length > 0) {
-        cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
-        setGeminiRefImages([]);
-        geminiRefImagesRef.current = [];
-      }
-      onApprovalUpdated?.(res.item);
-      notify("success", "已儲存審批草稿修改");
-      onClose();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "儲存審批草稿失敗");
-    } finally {
-      setSavingApproval(false);
-    }
-  }, [
-    draft?.approval_id,
-    savingApproval,
-    publishing,
-    content,
-    mediaType,
-    media,
-    channelId,
-    topicTag,
-    trimmedSourceUrl,
-    includeSourceUrl,
-    effectiveLinkInFirstReply,
-    onApprovalUpdated,
-    notify,
-    onClose,
-  ]);
-
   const handlePublish = useCallback(async () => {
-    if (publishing || savingApproval || media.uploadingImage) return;
+    if (publishing || media.uploadingImage) return;
     if (!content.trim()) {
       notify("error", "請輸入帖文內容");
       return;
@@ -625,7 +566,6 @@ export function PostEditorModal({
       const publishRes = await api.publishDirectPost({
         content,
         channel_id: channelId || null,
-        approval_id: draft?.approval_id ?? null,
         feed_item_id: draft?.feed_item_id ?? null,
         amazon_publish: draft?.amazon_publish ?? undefined,
         media_type: finalMediaType,
@@ -677,16 +617,9 @@ export function PostEditorModal({
           ...(publishRes.publishedFeedItemIds ?? []),
         ]),
       ];
-      const publishedApprovalIds = [
-        ...new Set([
-          ...(draft?.approval_id ? [draft.approval_id] : []),
-          ...(publishRes.publishedApprovalIds ?? []),
-        ]),
-      ];
       onPublished({
         feedItemId: draft?.feed_item_id ?? null,
         publishedFeedItemIds: publishedIds,
-        publishedApprovalIds,
       });
       onClose();
     } catch (err) {
@@ -696,7 +629,6 @@ export function PostEditorModal({
     }
   }, [
     publishing,
-    savingApproval,
     media,
     content,
     isOverLimit,
@@ -704,7 +636,6 @@ export function PostEditorModal({
     hasOverLimitReply,
     mediaType,
     channelId,
-    draft?.approval_id,
     draft?.feed_item_id,
     draft?.amazon_publish,
     linkPreview.activeLinkAttachment,
@@ -720,7 +651,7 @@ export function PostEditorModal({
   ]);
 
   const handleSchedulePublish = useCallback(async () => {
-    if (scheduling || publishing || savingApproval || media.uploadingImage) return;
+    if (scheduling || publishing || media.uploadingImage) return;
     if (!content.trim()) {
       notify("error", "請輸入帖文內容");
       return;
@@ -743,7 +674,6 @@ export function PostEditorModal({
         scheduled_for: scheduledForIso,
         content,
         channel_id: channelId || null,
-        approval_id: draft?.approval_id ?? null,
         feed_item_id: draft?.feed_item_id ?? null,
         amazon_publish: draft?.amazon_publish ?? undefined,
         media_type: finalMediaType,
@@ -771,7 +701,6 @@ export function PostEditorModal({
       onPublished({
         feedItemId: null,
         publishedFeedItemIds: [],
-        publishedApprovalIds: draft?.approval_id ? [draft.approval_id] : [],
       });
       onClose();
     } catch (err) {
@@ -782,7 +711,6 @@ export function PostEditorModal({
   }, [
     scheduling,
     publishing,
-    savingApproval,
     media,
     content,
     isOverLimit,
@@ -790,7 +718,6 @@ export function PostEditorModal({
     scheduleDateTime,
     mediaType,
     channelId,
-    draft?.approval_id,
     draft?.feed_item_id,
     draft?.amazon_publish,
     linkPreview.activeLinkAttachment,
@@ -805,18 +732,13 @@ export function PostEditorModal({
     onClose,
   ]);
 
-  // Global keyboard shortcuts: Esc (safe close), Cmd/Ctrl+S (save approval), Cmd/Ctrl+Enter (publish)
+  // Global keyboard shortcuts: Esc (safe close), Cmd/Ctrl+Enter (publish)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         if (publishing || regenerating || media.uploadingImage || uploadingRefImage) return;
         e.preventDefault();
         requestCloseModal();
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && isApprovalMode) {
-        e.preventDefault();
-        void handleSaveApprovalDraft();
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -833,9 +755,7 @@ export function PostEditorModal({
     regenerating,
     media.uploadingImage,
     uploadingRefImage,
-    isApprovalMode,
     requestCloseModal,
-    handleSaveApprovalDraft,
     handlePublish,
   ]);
 
@@ -878,11 +798,7 @@ export function PostEditorModal({
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 sm:px-5 py-3">
           <div className="flex min-w-0 items-center gap-2">
             <h2 className="min-w-0 truncate text-sm sm:text-base font-semibold text-slate-900">
-              {isApprovalMode
-                ? "編輯審批帖文並發佈"
-                : isFeedMode
-                  ? "編輯並發佈 Threads 帖文"
-                  : "新增 Threads 帖文"}
+              {isFeedMode ? "編輯並發佈 Threads 帖文" : "新增 Threads 帖文"}
             </h2>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1606,9 +1522,7 @@ export function PostEditorModal({
           ) : (
             <>
               <span className="hidden sm:inline text-[11px] text-slate-400">
-                {isApprovalMode
-                  ? "Cmd/Ctrl+S 儲存草稿 · Cmd/Ctrl+Enter 發佈"
-                  : "Cmd/Ctrl+Enter 快速發佈"}
+                Cmd/Ctrl+Enter 快速發佈
               </span>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
                 {schedulePickerOpen && (
@@ -1645,7 +1559,7 @@ export function PostEditorModal({
                 )}
                 <button
                   type="button"
-                  disabled={publishing || savingApproval || scheduling}
+                  disabled={publishing || scheduling}
                   onClick={requestCloseModal}
                   title="取消"
                   aria-label="取消"
@@ -1653,29 +1567,10 @@ export function PostEditorModal({
                 >
                   <X className="h-4 w-4" />
                 </button>
-                {isApprovalMode && (
-                  <button
-                    type="button"
-                    disabled={
-                      publishing || savingApproval || scheduling || media.uploadingImage || !content.trim()
-                    }
-                    onClick={() => void handleSaveApprovalDraft()}
-                    title="儲存修改回審批清單（Cmd/Ctrl+S）"
-                    aria-label="儲存草稿"
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-800 transition hover:bg-indigo-100 active:scale-95 disabled:opacity-50"
-                  >
-                    {savingApproval ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Save className="h-4 w-4" />
-                    )}
-                  </button>
-                )}
                 <button
                   type="button"
                   disabled={
                     publishing ||
-                    savingApproval ||
                     scheduling ||
                     media.uploadingImage ||
                     isOverLimit ||
@@ -1703,7 +1598,6 @@ export function PostEditorModal({
                   type="button"
                   disabled={
                     publishing ||
-                    savingApproval ||
                     scheduling ||
                     media.uploadingImage ||
                     isOverLimit ||

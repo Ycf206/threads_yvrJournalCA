@@ -1,7 +1,6 @@
 import { Hono } from "hono";
-import { DEFAULT_TOPIC_TAG, type ApprovalItem } from "../../shared/types";
+import { DEFAULT_TOPIC_TAG } from "../../shared/types";
 import { writeLog } from "../lib/logger";
-import { getVancouverDateString } from "../lib/time";
 import type { WorkerEnv } from "../types";
 import {
   executeScheduledPostRow,
@@ -75,7 +74,6 @@ scheduledRoutes.post("/", async (c) => {
     source_url_prefix?: string | null;
     thread_replies?: string[] | null;
     feed_item_id?: string | null;
-    approval_id?: string | null;
     flipp_flyer_id?: string | null;
     amazon_deal_id?: string | null;
     amazon_publish?: Record<string, unknown> | null;
@@ -125,18 +123,17 @@ scheduledRoutes.post("/", async (c) => {
 
   const id = `sched_${crypto.randomUUID()}`;
   const nowIso = new Date().toISOString();
-  const approvalId = body.approval_id?.trim() || null;
 
-  const stmts: D1PreparedStatement[] = [
-    c.env.DB.prepare(
-      `INSERT INTO scheduled_posts (
-        id, scheduled_for, status, channel_id, content, media_type,
-        image_urls_json, link_attachment, topic_tag, source_url,
-        include_source_url, link_in_first_reply, source_url_prefix,
-        thread_replies_json, feed_item_id, approval_id, flipp_flyer_id,
-        amazon_deal_id, amazon_publish_json, attempts, created_at, updated_at
-      ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
-    ).bind(
+  await c.env.DB.prepare(
+    `INSERT INTO scheduled_posts (
+      id, scheduled_for, status, channel_id, content, media_type,
+      image_urls_json, link_attachment, topic_tag, source_url,
+      include_source_url, link_in_first_reply, source_url_prefix,
+      thread_replies_json, feed_item_id, flipp_flyer_id,
+      amazon_deal_id, amazon_publish_json, attempts, created_at, updated_at
+    ) VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+  )
+    .bind(
       id,
       scheduledForIso,
       body.channel_id?.trim() || null,
@@ -151,27 +148,13 @@ scheduledRoutes.post("/", async (c) => {
       body.source_url_prefix?.trim() || null,
       JSON.stringify(cleanReplies),
       body.feed_item_id?.trim() || null,
-      approvalId,
       body.flipp_flyer_id?.trim() || null,
       body.amazon_deal_id?.trim() || null,
       body.amazon_publish ? JSON.stringify(body.amazon_publish) : null,
       nowIso,
       nowIso
-    ),
-  ];
-
-  // Mark linked approval item resolved so it leaves the pending approval queue immediately
-  if (approvalId) {
-    stmts.push(
-      c.env.DB.prepare(
-        `UPDATE approval_queue
-         SET status = 'published', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-         WHERE id = ? AND status = 'pending'`
-      ).bind(nowIso, nowIso, approvalId)
-    );
-  }
-
-  await c.env.DB.batch(stmts);
+    )
+    .run();
 
   const saved = await c.env.DB.prepare(
     `SELECT sp.*, ch.name AS channel_name
@@ -187,130 +170,10 @@ scheduledRoutes.post("/", async (c) => {
     "info",
     "threads",
     `已加入排程發佈佇列（預計 ${scheduledForIso}）`,
-    { scheduledId: id, approvalId }
+    { scheduledId: id }
   );
 
   return c.json({ ok: true, item: saved ? mapScheduledPostRow(saved) : null }, 201);
-});
-
-// Batch-schedule multiple pending approval items with staggered intervals
-scheduledRoutes.post("/batch-from-approvals", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
-    approvalIds?: string[];
-    startAt?: string;
-    intervalMinutes?: number;
-  } | null;
-
-  if (!body || !Array.isArray(body.approvalIds) || body.approvalIds.length === 0) {
-    return c.json({ error: "請至少勾選一則待審批帖文" }, 400);
-  }
-
-  const uniqueIds = [...new Set(body.approvalIds.map((x) => String(x ?? "").trim()).filter(Boolean))].slice(
-    0,
-    30
-  );
-  if (uniqueIds.length === 0) {
-    return c.json({ error: "請至少勾選一則待審批帖文" }, 400);
-  }
-
-  const startIso = parseScheduledTimestamp(body.startAt);
-  if (!startIso) {
-    return c.json({ error: "請選擇有效的開始排程時間" }, 400);
-  }
-  const startMs = Date.parse(startIso);
-  const intervalMinutes = Math.max(10, Math.min(360, Math.round(Number(body.intervalMinutes ?? 60) || 60)));
-
-  const placeholders = uniqueIds.map(() => "?").join(",");
-  const { results: approvalRows } = await c.env.DB.prepare(
-    `SELECT * FROM approval_queue WHERE status = 'pending' AND id IN (${placeholders})`
-  )
-    .bind(...uniqueIds)
-    .all<ApprovalItem>();
-
-  // Preserve the caller's selection order
-  const rowById = new Map(approvalRows.map((r) => [r.id, r]));
-  const orderedRows = uniqueIds
-    .map((id) => rowById.get(id))
-    .filter((r): r is ApprovalItem => Boolean(r));
-
-  if (orderedRows.length === 0) {
-    return c.json({ error: "找不到可排程的待審批項目（可能已處理或過期）" }, 404);
-  }
-
-  const nowIso = new Date().toISOString();
-  const stmts: D1PreparedStatement[] = [];
-  const scheduledIds: string[] = [];
-
-  orderedRows.forEach((apr, idx) => {
-    const schedId = `sched_${crypto.randomUUID()}`;
-    scheduledIds.push(schedId);
-    const slotIso = new Date(startMs + idx * intervalMinutes * 60_000).toISOString();
-    const images = apr.media_type === "IMAGE" && apr.image_url?.trim() ? [apr.image_url.trim()] : [];
-    const mediaType: "TEXT" | "IMAGE" = images.length > 0 ? "IMAGE" : "TEXT";
-
-    stmts.push(
-      c.env.DB.prepare(
-        `INSERT INTO scheduled_posts (
-          id, scheduled_for, status, channel_id, content, media_type,
-          image_urls_json, link_attachment, topic_tag, source_url,
-          include_source_url, link_in_first_reply, source_url_prefix,
-          thread_replies_json, feed_item_id, approval_id, flipp_flyer_id,
-          amazon_deal_id, amazon_publish_json, attempts, created_at, updated_at
-        ) VALUES (?, ?, 'pending', ?, ?, ?, ?, NULL, ?, ?, ?, ?, NULL, '[]', ?, ?, NULL, NULL, NULL, 0, ?, ?)`
-      ).bind(
-        schedId,
-        slotIso,
-        apr.channel_id ?? null,
-        apr.content,
-        mediaType,
-        JSON.stringify(images),
-        apr.topic_tag?.trim() || DEFAULT_TOPIC_TAG,
-        apr.source_url ?? null,
-        apr.include_source_url ? 1 : 0,
-        apr.link_in_first_reply ? 1 : 0,
-        apr.feed_item_id ?? null,
-        apr.id,
-        nowIso,
-        nowIso
-      )
-    );
-    stmts.push(
-      c.env.DB.prepare(
-        `UPDATE approval_queue
-         SET status = 'published', resolved_at = COALESCE(resolved_at, ?), updated_at = ?
-         WHERE id = ? AND status = 'pending'`
-      ).bind(nowIso, nowIso, apr.id)
-    );
-  });
-
-  await c.env.DB.batch(stmts);
-
-  const todayDate = getVancouverDateString();
-  const countsRow = await c.env.DB.prepare(
-    `SELECT
-       COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_cnt,
-       COALESCE(SUM(CASE WHEN status IN ('pending', 'published') THEN 1 ELSE 0 END), 0) AS today_cnt
-     FROM approval_queue
-     WHERE generated_date = ?`
-  )
-    .bind(todayDate)
-    .first<{ pending_cnt?: number; today_cnt?: number }>();
-
-  await writeLog(
-    c.env.DB,
-    "success",
-    "threads",
-    `批次排程 ${orderedRows.length} 則審批帖文（起點 ${startIso}，每 ${intervalMinutes} 分鐘發佈 1 則）`,
-    { scheduledIds, intervalMinutes }
-  );
-
-  return c.json({
-    ok: true,
-    scheduledCount: orderedRows.length,
-    scheduledIds,
-    pendingApprovalsCount: Number(countsRow?.pending_cnt ?? 0),
-    todayApprovalGeneratedCount: Number(countsRow?.today_cnt ?? 0),
-  });
 });
 
 // Reschedule or edit a pending/failed scheduled post
@@ -411,38 +274,18 @@ scheduledRoutes.post("/:id/publish-now", async (c) => {
   });
 });
 
-// Delete / cancel a scheduled post (and restore linked today's approval item if it wasn't published yet)
+// Delete / cancel a scheduled post
 scheduledRoutes.delete("/:id", async (c) => {
   const id = c.req.param("id");
-  const existing = await c.env.DB.prepare(`SELECT * FROM scheduled_posts WHERE id = ?`)
+  const existing = await c.env.DB.prepare(`SELECT id FROM scheduled_posts WHERE id = ?`)
     .bind(id)
-    .first<ScheduledPostRow>();
+    .first<{ id: string }>();
   if (!existing) {
     return c.json({ error: "找不到該排程帖文" }, 404);
   }
 
-  const nowIso = new Date().toISOString();
-  const todayDate = getVancouverDateString();
-  const stmts: D1PreparedStatement[] = [
-    c.env.DB.prepare(`DELETE FROM scheduled_posts WHERE id = ?`).bind(id),
-  ];
-
-  // If cancelling an unpublished scheduled post created from today's approval queue, restore it to pending
-  if (
-    existing.approval_id &&
-    (existing.status === "pending" || existing.status === "failed")
-  ) {
-    stmts.push(
-      c.env.DB.prepare(
-        `UPDATE approval_queue
-         SET status = 'pending', resolved_at = NULL, updated_at = ?
-         WHERE id = ? AND status = 'published' AND generated_date = ?`
-      ).bind(nowIso, existing.approval_id, todayDate)
-    );
-  }
-
-  await c.env.DB.batch(stmts);
-  return c.json({ ok: true, deletedId: id, restoredApprovalId: existing.approval_id ?? null });
+  await c.env.DB.prepare(`DELETE FROM scheduled_posts WHERE id = ?`).bind(id).run();
+  return c.json({ ok: true, deletedId: id });
 });
 
 export { scheduledRoutes };

@@ -100,13 +100,8 @@ export function ScheduledPostsPanel({
   async function handleCancel(item: ScheduledPostItem) {
     setBusyId(item.id);
     try {
-      const res = await api.deleteScheduledPost(item.id);
-      notify(
-        "info",
-        res.restoredApprovalId
-          ? "已取消排程（已還原回待審批清單）"
-          : "已取消該筆排程帖文"
-      );
+      await api.deleteScheduledPost(item.id);
+      notify("info", "已取消該筆排程帖文");
       await loadScheduled();
       onPostPublished?.();
     } catch (err) {

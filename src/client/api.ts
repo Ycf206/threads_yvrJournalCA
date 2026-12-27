@@ -11,7 +11,6 @@ import type {
   AmazonPublishSourceType,
   AmazonStructuredFields,
   AnalyticsSummary,
-  ApprovalItem,
   Channel,
   DataSource,
   FeedItem,
@@ -75,15 +74,6 @@ export interface FeedResponse {
   limit: number;
   offset: number;
   retentionDays: number;
-}
-
-export interface ApprovalsResponse {
-  items: ApprovalItem[];
-  total: number;
-  todayGeneratedCount: number;
-  dailyLimit: number;
-  autoEnabled: boolean;
-  todayDate: string;
 }
 
 export interface EventsResponse {
@@ -284,93 +274,6 @@ export const api = {
       indexingPending?: boolean;
     }>("/api/gemini/file-search/sync", { method: "POST" }),
 
-  // Approval Queue (Tab 1.2)
-  getApprovals: (params?: { sourceId?: string; search?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.sourceId) qs.set("sourceId", params.sourceId);
-    if (params?.search) qs.set("search", params.search);
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<ApprovalsResponse>(`/api/approvals${suffix}`);
-  },
-  generateApprovalsNow: () =>
-    request<{
-      ok: boolean;
-      todayDate: string;
-      generatedCount: number;
-      todayGeneratedCount: number;
-      dailyLimit: number;
-      remainingDaily: number;
-      skippedReason?: string;
-      errors: string[];
-      items: ApprovalItem[];
-    }>("/api/approvals/generate-now", { method: "POST" }),
-  updateApproval: (
-    id: string,
-    payload: Partial<{
-      channel_id: string | null;
-      content: string;
-      topic_tag: string | null;
-      source_url: string | null;
-      include_source_url: boolean;
-      link_in_first_reply: boolean;
-      media_type: "TEXT" | "IMAGE";
-      image_url: string | null;
-    }>
-  ) =>
-    request<{ ok: boolean; item: ApprovalItem }>(`/api/approvals/${encodeURIComponent(id)}`, {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    }),
-  regenerateApproval: (
-    id: string,
-    payload?: Partial<{
-      channel_id: string | null;
-      include_source_url: boolean;
-      link_in_first_reply: boolean;
-      custom_instruction: string;
-    }>
-  ) =>
-    request<{
-      ok: boolean;
-      item: ApprovalItem;
-      model: string;
-      articleEnriched: boolean;
-      fileSearchUsed: boolean;
-      fileSearchChunks: number;
-    }>(`/api/approvals/${encodeURIComponent(id)}/regenerate`, {
-      method: "POST",
-      body: JSON.stringify(payload ?? {}),
-    }),
-  rejectApproval: (id: string) =>
-    request<{
-      ok: boolean;
-      rejectedId: string;
-      pendingCount?: number;
-      todayGeneratedCount?: number;
-    }>(
-      `/api/approvals/${encodeURIComponent(id)}/reject`,
-      { method: "POST" }
-    ),
-  rejectAllApprovals: () =>
-    request<{
-      ok: boolean;
-      rejectedCount: number;
-      pendingCount?: number;
-      todayGeneratedCount?: number;
-    }>("/api/approvals/reject-all", {
-      method: "POST",
-    }),
-  rejectApprovalBatch: (ids: string[]) =>
-    request<{
-      ok: boolean;
-      rejectedCount: number;
-      pendingCount?: number;
-      todayGeneratedCount?: number;
-    }>("/api/approvals/reject-batch", {
-      method: "POST",
-      body: JSON.stringify({ ids }),
-    }),
-
   // Events Calendar (Tab 1.5)
   getEvents: (params?: { month?: string; sourceId?: string; search?: string }) => {
     const qs = new URLSearchParams();
@@ -517,7 +420,6 @@ export const api = {
   publishDirectPost: (payload: {
     content: string;
     channel_id: string | null;
-    approval_id?: string | null;
     feed_item_id: string | null;
     flipp_flyer_id?: string | null;
     amazon_deal_id?: string | null;
@@ -549,7 +451,6 @@ export const api = {
       publishedFeedItemIds?: string[];
       publishedFlyerIds?: string[];
       publishedAmazonDealIds?: string[];
-      publishedApprovalIds?: string[];
       publishedRepliesCount?: number;
       replyIds?: string[];
       replyErrors?: string[];
@@ -568,7 +469,6 @@ export const api = {
     scheduled_for: string;
     content: string;
     channel_id?: string | null;
-    approval_id?: string | null;
     feed_item_id?: string | null;
     flipp_flyer_id?: string | null;
     amazon_deal_id?: string | null;
@@ -598,21 +498,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  batchScheduleApprovals: (payload: {
-    approvalIds: string[];
-    startAt: string;
-    intervalMinutes: number;
-  }) =>
-    request<{
-      ok: boolean;
-      scheduledCount: number;
-      scheduledIds: string[];
-      pendingApprovalsCount: number;
-      todayApprovalGeneratedCount: number;
-    }>("/api/scheduled-posts/batch-from-approvals", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
   updateScheduledPost: (
     id: string,
     payload: { scheduled_for?: string; content?: string }
@@ -630,7 +515,7 @@ export const api = {
       { method: "POST" }
     ),
   deleteScheduledPost: (id: string) =>
-    request<{ ok: boolean; deletedId: string; restoredApprovalId?: string | null }>(
+    request<{ ok: boolean; deletedId: string }>(
       `/api/scheduled-posts/${encodeURIComponent(id)}`,
       { method: "DELETE" }
     ),

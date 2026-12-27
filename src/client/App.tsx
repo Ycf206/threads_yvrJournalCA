@@ -3,7 +3,6 @@ import {
   BarChart3,
   CalendarClock,
   CalendarDays,
-  ClipboardCheck,
   FileText,
   Loader2,
   Lock,
@@ -20,8 +19,6 @@ import {
 } from "lucide-react";
 import type {
   AmazonDeal,
-  ApprovalAutomationSettings,
-  ApprovalItem,
   Channel,
   DataSource,
   FlippFlyer,
@@ -48,9 +45,6 @@ const AmazonEditorModal = lazy(() =>
 const EventsTab = lazy(() =>
   import("./tabs/EventsTab").then((m) => ({ default: m.EventsTab }))
 );
-const ApprovalTab = lazy(() =>
-  import("./tabs/ApprovalTab").then((m) => ({ default: m.ApprovalTab }))
-);
 const SourcesTab = lazy(() =>
   import("./tabs/SourcesTab").then((m) => ({ default: m.SourcesTab }))
 );
@@ -75,7 +69,6 @@ const LogsTab = lazy(() =>
 
 type TabId =
   | "feed"
-  | "approval"
   | "events"
   | "sources"
   | "amazon"
@@ -115,20 +108,6 @@ export function App() {
   }>({
     seq: 0,
     ids: [],
-  });
-  const [removedApprovalNotice, setRemovedApprovalNotice] = useState<{
-    seq: number;
-    ids: string[];
-  }>({
-    seq: 0,
-    ids: [],
-  });
-  const [updatedApprovalNotice, setUpdatedApprovalNotice] = useState<{
-    seq: number;
-    item: ApprovalItem | null;
-  }>({
-    seq: 0,
-    item: null,
   });
 
   const handleInitialFeedConsumed = useCallback(() => {
@@ -229,7 +208,6 @@ export function App() {
     if (tabId === activeTab) {
       if (
         tabId === "feed" ||
-        tabId === "approval" ||
         tabId === "events" ||
         tabId === "amazon" ||
         tabId === "flyer" ||
@@ -327,42 +305,6 @@ export function App() {
         : prev
     );
   }, []);
-
-  const handleApprovalSettingsSaved = useCallback((next: ApprovalAutomationSettings) => {
-    setStatus((prev) => (prev ? { ...prev, approvalSettings: next } : prev));
-  }, []);
-
-  const handleApprovalCountsChanged = useCallback(
-    ({ pendingCount, todayGeneratedCount }: { pendingCount: number; todayGeneratedCount: number }) => {
-      setStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              pendingApprovalsCount: pendingCount,
-              todayApprovalGeneratedCount: todayGeneratedCount,
-            }
-          : prev
-      );
-    },
-    []
-  );
-
-  const handlePublishedFromApproval = useCallback(
-    (info: { publishedFeedItemIds: string[]; publishedApprovalIds: string[] }) => {
-      if (info.publishedFeedItemIds.length > 0) {
-        setRemovedFeedNotice((prev) => ({ seq: prev.seq + 1, ids: info.publishedFeedItemIds }));
-      }
-      if (info.publishedApprovalIds.length > 0) {
-        setRemovedApprovalNotice((prev) => ({
-          seq: prev.seq + 1,
-          ids: info.publishedApprovalIds,
-        }));
-      }
-      void loadBootstrap({ silent: true });
-      setRefreshSignal((s) => s + 1);
-    },
-    [loadBootstrap]
-  );
 
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const mobileTabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
@@ -496,7 +438,6 @@ export function App() {
     );
   }
 
-  const pendingApprovals = status?.pendingApprovalsCount ?? 0;
   const pendingScheduled = status?.pendingScheduledPostsCount ?? 0;
 
   const primaryDesktopTabs: Array<{
@@ -507,13 +448,6 @@ export function App() {
     badgeTone?: "indigo" | "sky";
   }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
-    {
-      id: "approval",
-      label: "審批",
-      icon: <ClipboardCheck className="h-4 w-4" />,
-      badge: pendingApprovals,
-      badgeTone: "indigo",
-    },
     { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
@@ -541,13 +475,6 @@ export function App() {
     badgeTone?: "indigo" | "sky";
   }> = [
     { id: "feed", label: "資訊", icon: <Newspaper className="h-5 w-5" /> },
-    {
-      id: "approval",
-      label: "審批",
-      icon: <ClipboardCheck className="h-5 w-5" />,
-      badge: pendingApprovals,
-      badgeTone: "indigo",
-    },
     { id: "events", label: "活動", icon: <CalendarDays className="h-5 w-5" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-5 w-5" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-5 w-5" /> },
@@ -604,16 +531,6 @@ export function App() {
       keywords: "feed news 資訊 新聞",
       icon: <Newspaper className="h-4 w-4" />,
       onSelect: () => handleSelectTab("feed"),
-    },
-    {
-      id: "tab-approval",
-      group: "前往分頁",
-      label: "審批清單",
-      hint: "快速審批、批次錯峰排程",
-      keywords: "approval queue 審批 自動生成",
-      badge: pendingApprovals,
-      icon: <ClipboardCheck className="h-4 w-4" />,
-      onSelect: () => handleSelectTab("approval"),
     },
     {
       id: "tab-events",
@@ -867,15 +784,11 @@ export function App() {
                   onInitialFeedConsumed={handleInitialFeedConsumed}
                   channels={channels}
                   sources={sources}
-                  geminiModel={status.geminiModel}
                   initialWritingRules={status.geminiWritingRules}
-                  approvalSettings={status.approvalSettings}
-                  todayApprovalGeneratedCount={status.todayApprovalGeneratedCount}
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
                   onStyleSettingsSaved={handleFeedStyleSaved}
-                  onApprovalSettingsSaved={handleApprovalSettingsSaved}
                   onDataMutated={handleDataMutated}
                   notify={notify}
                 />
@@ -884,25 +797,6 @@ export function App() {
 
             {activeTab !== "feed" && status && (
               <Suspense fallback={<TabSkeleton />}>
-                {activeTab === "approval" && (
-                  <ApprovalTab
-                    channels={channels}
-                    sources={sources}
-                    geminiModel={status.geminiModel}
-                    approvalSettings={status.approvalSettings}
-                    todayApprovalGeneratedCount={status.todayApprovalGeneratedCount}
-                    refreshSignal={refreshSignal}
-                    isComposerOpen={editorOpen}
-                    removedApprovalNotice={removedApprovalNotice}
-                    updatedApprovalNotice={updatedApprovalNotice}
-                    onOpenPostComposer={openPostComposer}
-                    onApprovalSettingsSaved={handleApprovalSettingsSaved}
-                    onCountsChanged={handleApprovalCountsChanged}
-                    onPublishedFromApproval={handlePublishedFromApproval}
-                    notify={notify}
-                  />
-                )}
-
                 {activeTab === "events" && (
                   <EventsTab
                     channels={channels}
@@ -1050,23 +944,16 @@ export function App() {
           }
         >
           <PostEditorModal
-            key={editorDraft?.approval_id ?? editorDraft?.feed_item_id ?? "manual"}
+            key={editorDraft?.feed_item_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             onClose={() => setEditorOpen(false)}
-            onApprovalUpdated={(item) => {
-              setUpdatedApprovalNotice((prev) => ({ seq: prev.seq + 1, item }));
-            }}
             onPublished={(info) => {
               const ids = info?.publishedFeedItemIds ?? [];
               if (ids.length > 0) {
                 setRemovedFeedNotice((prev) => ({ seq: prev.seq + 1, ids }));
-              }
-              const aprIds = info?.publishedApprovalIds ?? [];
-              if (aprIds.length > 0) {
-                setRemovedApprovalNotice((prev) => ({ seq: prev.seq + 1, ids: aprIds }));
               }
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);

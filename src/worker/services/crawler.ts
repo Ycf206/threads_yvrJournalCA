@@ -3115,18 +3115,12 @@ export async function pruneExpiredFeedItems(
          WHERE is_deleted = 0
            AND status != 'published'
            AND is_event = 0
-           AND NOT EXISTS (
-             SELECT 1 FROM approval_queue aq
-             WHERE aq.feed_item_id = feed_items.id
-               AND aq.status = 'pending'
-               AND aq.generated_date >= ?
-           )
            AND (
              (fetched_at < ? AND (published_at IS NULL OR published_at < ?))
              OR (published_at IS NOT NULL AND published_at < ?)
            )`
       )
-      .bind(todayStr, activeCutoffIso, activeCutoffIso, activeCutoffIso),
+      .bind(activeCutoffIso, activeCutoffIso, activeCutoffIso),
     db
       .prepare(
         `DELETE FROM feed_items

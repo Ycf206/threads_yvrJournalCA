@@ -32,7 +32,6 @@ export interface ScheduledPostRow {
   source_url_prefix: string | null;
   thread_replies_json: string;
   feed_item_id: string | null;
-  approval_id: string | null;
   flipp_flyer_id: string | null;
   amazon_deal_id: string | null;
   amazon_publish_json: string | null;
@@ -76,7 +75,6 @@ export function mapScheduledPostRow(row: ScheduledPostRow): ScheduledPostItem {
     source_url_prefix: row.source_url_prefix ?? null,
     thread_replies: parseJsonStringArray(row.thread_replies_json),
     feed_item_id: row.feed_item_id ?? null,
-    approval_id: row.approval_id ?? null,
     flipp_flyer_id: row.flipp_flyer_id ?? null,
     amazon_deal_id: row.amazon_deal_id ?? null,
     attempts: Number(row.attempts ?? 0),
@@ -105,7 +103,6 @@ export function scheduledRowToPublishPayload(row: ScheduledPostRow): DirectPubli
   return {
     content: row.content,
     channel_id: row.channel_id,
-    approval_id: row.approval_id,
     feed_item_id: row.feed_item_id,
     flipp_flyer_id: row.flipp_flyer_id,
     amazon_deal_id: row.amazon_deal_id,

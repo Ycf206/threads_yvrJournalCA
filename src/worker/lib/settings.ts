@@ -4,7 +4,6 @@ import {
   DEFAULT_AMAZON_WRITING_RULES,
   DEFAULT_EVENT_WRITING_RULES,
   DEFAULT_FLYER_WRITING_RULES,
-  DEFAULT_TOPIC_TAG,
   DEFAULT_WRITING_RULES,
   type AmazonCaSearchIndex,
   type ThinkingLevel,
@@ -43,13 +42,6 @@ export interface SettingsMap {
   event_writing_rules: string[];
   flyer_style_reference: string;
   flyer_writing_rules: string[];
-  approval_auto_enabled: boolean;
-  approval_source_ids: string[];
-  approval_daily_limit: number;
-  approval_include_source_url: boolean;
-  approval_link_in_first_reply: boolean;
-  approval_topic_tag: string;
-  approval_custom_instruction: string;
   auto_refresh_threads_token: boolean;
   max_sources_per_cron: number;
   threads_token_encrypted: string | null;
@@ -102,19 +94,6 @@ function parseAmazonWritingRules(rawJson: string | undefined): string[] {
     }
   }
   return [...DEFAULT_AMAZON_WRITING_RULES];
-}
-
-function parseStringArrayJson(rawJson: string | undefined): string[] {
-  if (!rawJson) return [];
-  try {
-    const parsed = JSON.parse(rawJson);
-    if (Array.isArray(parsed)) {
-      return [...new Set(parsed.map((x) => String(x).trim()).filter(Boolean))];
-    }
-  } catch {
-    // ignore malformed JSON
-  }
-  return [];
 }
 
 function parseEventWritingRules(rawJson: string | undefined): string[] {
@@ -226,16 +205,6 @@ export function parseSettingsRows(
     event_writing_rules: parseEventWritingRules(raw.get("event_writing_rules")),
     flyer_style_reference: raw.get("flyer_style_reference") ?? "",
     flyer_writing_rules: parseFlyerWritingRules(raw.get("flyer_writing_rules")),
-    approval_auto_enabled: (raw.get("approval_auto_enabled") ?? "false") === "true",
-    approval_source_ids: parseStringArrayJson(raw.get("approval_source_ids")),
-    approval_daily_limit: Math.max(
-      1,
-      Math.min(50, Number(raw.get("approval_daily_limit") ?? "50") || 50)
-    ),
-    approval_include_source_url: (raw.get("approval_include_source_url") ?? "false") === "true",
-    approval_link_in_first_reply: (raw.get("approval_link_in_first_reply") ?? "false") === "true",
-    approval_topic_tag: (raw.get("approval_topic_tag") ?? DEFAULT_TOPIC_TAG).trim() || DEFAULT_TOPIC_TAG,
-    approval_custom_instruction: (raw.get("approval_custom_instruction") ?? "").trim().slice(0, 1000),
     auto_refresh_threads_token: (raw.get("auto_refresh_threads_token") ?? "true") === "true",
     max_sources_per_cron: Math.max(1, Math.min(12, Number(raw.get("max_sources_per_cron") ?? "6") || 6)),
     threads_token_encrypted: raw.get("threads_token_encrypted") ?? null,
