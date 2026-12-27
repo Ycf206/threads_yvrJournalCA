@@ -533,27 +533,30 @@ export function PostsPdfExportModal({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
+        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-3">
           <button
             type="button"
             disabled={exporting}
             onClick={onClose}
-            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+            title="取消"
+            aria-label="取消"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 transition hover:bg-slate-100 active:scale-95 disabled:opacity-50"
           >
-            取消
+            <X className="h-4 w-4" />
           </button>
           <button
             type="button"
             disabled={exporting || (!syncFullHistory && previewStats?.total === 0)}
             onClick={() => void handleExportPdf()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            title={exporting ? "匯出處理中..." : "匯出單一 PDF"}
+            aria-label={exporting ? "匯出處理中..." : "匯出單一 PDF"}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition hover:bg-indigo-700 active:scale-95 disabled:opacity-50"
           >
             {exporting ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
               <FileDown className="h-4 w-4" />
             )}
-            {exporting ? "匯出處理中..." : "匯出單一 PDF"}
           </button>
         </div>
       </div>

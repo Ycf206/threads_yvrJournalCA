@@ -791,17 +791,22 @@ export const FeedTab = memo(function FeedTab({
           <button
             type="button"
             onClick={() => setClusterEnabled((v) => !v)}
-            title={clusterEnabled ? "關閉跨來源同事件合併" : "開啟跨來源同事件合併"}
-            className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition ${
+            title={
+              clusterEnabled
+                ? `已開啟跨來源同事件合併${foldedRelatedCount > 0 ? `（已折疊 ${foldedRelatedCount} 則）` : ""}，點擊關閉`
+                : "開啟跨來源同事件合併"
+            }
+            aria-label={clusterEnabled ? "關閉跨來源同事件合併" : "開啟跨來源同事件合併"}
+            aria-pressed={clusterEnabled}
+            className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
               clusterEnabled
                 ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
                 : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
             }`}
           >
-            <Layers className="h-3.5 w-3.5" />
-            <span>同事件合併</span>
+            <Layers className="h-4 w-4" />
             {clusterEnabled && foldedRelatedCount > 0 && (
-              <span className="rounded-full bg-indigo-600 px-1.5 text-[10px] font-semibold text-white">
+              <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold leading-none text-white ring-2 ring-white tabular-nums">
                 -{foldedRelatedCount}
               </span>
             )}

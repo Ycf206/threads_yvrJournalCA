@@ -428,9 +428,11 @@ export function AmazonCreatorsCard({
                   <button
                     type="button"
                     onClick={handleCopyRawJson}
-                    className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
+                    title="複製 JSON"
+                    aria-label="複製 JSON"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-100 active:scale-95"
                   >
-                    <Copy className="h-3 w-3" /> 複製 JSON
+                    <Copy className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>

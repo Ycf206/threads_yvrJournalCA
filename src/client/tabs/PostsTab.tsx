@@ -624,14 +624,13 @@ export function PostsTab({
                         }}
                         title="還原原始來源並重新生成帖文"
                         aria-label="還原原始來源並重新生成帖文"
-                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 text-[11px] font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-800 transition hover:bg-amber-100 active:scale-95 disabled:opacity-50"
                       >
                         {restoringPostId === post.id ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <RotateCcw className="h-3 w-3" />
+                          <RotateCcw className="h-3.5 w-3.5" />
                         )}
-                        <span className="hidden sm:inline">還原重寫</span>
                       </button>
                     )}
                     <button
@@ -817,14 +816,14 @@ export function PostsTab({
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3 sm:px-5">
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-3">
               <button
                 type="button"
                 disabled={savingEdit}
                 onClick={closeEditModal}
                 title="取消"
                 aria-label="取消"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 transition hover:bg-slate-100 active:scale-95 disabled:opacity-50"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -834,7 +833,7 @@ export function PostsTab({
                 onClick={() => void handleSavePostEdit()}
                 title="儲存變更"
                 aria-label="儲存變更"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white shadow-xs transition hover:bg-slate-800 active:scale-95 disabled:opacity-50"
               >
                 {savingEdit ? (
                   <Loader2 className="h-4 w-4 animate-spin" />

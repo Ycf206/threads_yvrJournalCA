@@ -4,6 +4,7 @@ import {
   Award,
   Calendar,
   CalendarClock,
+  Check,
   ChevronDown,
   DollarSign,
   Eraser,
@@ -1238,26 +1239,27 @@ export function FlyerEditorModal({
           </span>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {schedulePickerOpen && (
-              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5">
+              <div className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2 py-1.5">
                 <CalendarClock className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
                 <input
                   type="datetime-local"
                   value={scheduleDateTime}
                   onChange={(e) => setScheduleDateTime(e.target.value)}
-                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                  className="min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
                 />
                 <button
                   type="button"
                   disabled={scheduling || publishing || generating || isOverLimit || !content.trim()}
                   onClick={() => void handleSchedulePublish()}
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  title={scheduling ? "排程中..." : "確認排程"}
+                  aria-label={scheduling ? "排程中..." : "確認排程"}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white transition hover:bg-indigo-700 active:scale-95 disabled:opacity-50"
                 >
                   {scheduling ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <CalendarClock className="h-3.5 w-3.5" />
+                    <Check className="h-4 w-4" />
                   )}
-                  {scheduling ? "排程中..." : "確認排程"}
                 </button>
               </div>
             )}
@@ -1265,9 +1267,11 @@ export function FlyerEditorModal({
               type="button"
               disabled={publishing || scheduling}
               onClick={onClose}
-              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+              title="取消"
+              aria-label="取消"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 transition hover:bg-slate-100 active:scale-95 disabled:opacity-40"
             >
-              取消
+              <X className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -1278,28 +1282,38 @@ export function FlyerEditorModal({
                 }
                 setSchedulePickerOpen((v) => !v);
               }}
-              title="設定未來自動發佈時間"
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition disabled:opacity-50 ${
+              title="排程發佈"
+              aria-label="排程發佈"
+              aria-expanded={schedulePickerOpen}
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition active:scale-95 disabled:opacity-50 ${
                 schedulePickerOpen
                   ? "border-indigo-500 bg-indigo-600 text-white"
                   : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
               }`}
             >
-              <CalendarClock className="h-3.5 w-3.5" />
-              排程
+              <CalendarClock className="h-4 w-4" />
             </button>
             <button
               type="button"
               disabled={publishing || scheduling || generating || isOverLimit || !content.trim()}
               onClick={() => void handlePublish()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              title={
+                publishing
+                  ? "發佈中..."
+                  : effectiveLinkInFirstReply
+                    ? "發佈至 Threads（首則留言附連結）"
+                    : "發佈至 Threads"
+              }
+              aria-label={
+                effectiveLinkInFirstReply ? "發佈至 Threads（首則留言附連結）" : "發佈至 Threads"
+              }
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white shadow-xs transition hover:bg-slate-800 active:scale-95 disabled:opacity-50"
             >
               {publishing ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Send className="h-4 w-4" />
               )}
-              {effectiveLinkInFirstReply ? "發佈＋首則留言連結" : "發佈至 Threads"}
             </button>
           </div>
         </div>

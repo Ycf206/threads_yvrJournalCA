@@ -1165,17 +1165,21 @@ export const AmazonTab = memo(function AmazonTab({
             <button
               type="button"
               onClick={openStyleModal}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+              title="開啟 Amazon 設定"
+              aria-label="開啟 Amazon 設定"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-300 bg-white text-slate-700 transition hover:bg-slate-100 active:scale-95"
             >
-              Amazon 設定
+              <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
             {creatorsState.status === "active" && (
               <button
                 type="button"
                 onClick={() => setViewMode("search")}
-                className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800"
+                title="前往產品搜尋"
+                aria-label="前往產品搜尋"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white transition hover:bg-slate-800 active:scale-95"
               >
-                前往產品搜尋
+                <Search className="h-3.5 w-3.5" />
               </button>
             )}
           </div>

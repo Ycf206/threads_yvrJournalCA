@@ -214,10 +214,10 @@ export function ScheduledPostsPanel({
                           setEditTimeValue(toDateTimeLocalValue(new Date(item.scheduled_for)));
                         }}
                         title="修改排程時間"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        aria-label="修改排程時間"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-700 transition hover:bg-slate-50 active:scale-95 disabled:opacity-50"
                       >
-                        <Pencil className="h-3 w-3" />
-                        <span className="hidden sm:inline">改時間</span>
+                        <Pencil className="h-3.5 w-3.5" />
                       </button>
                     )}
                     <button
@@ -225,14 +225,14 @@ export function ScheduledPostsPanel({
                       disabled={isBusy || item.status === "publishing"}
                       onClick={() => void handlePublishNow(item)}
                       title="立即發佈至 Threads"
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                      aria-label="立即發佈至 Threads"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white transition hover:bg-slate-800 active:scale-95 disabled:opacity-50"
                     >
                       {isBusy ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
-                        <Send className="h-3 w-3" />
+                        <Send className="h-3.5 w-3.5" />
                       )}
-                      立即發佈
                     </button>
                     <button
                       type="button"
@@ -240,7 +240,7 @@ export function ScheduledPostsPanel({
                       onClick={() => void handleCancel(item)}
                       title="取消排程"
                       aria-label="取消排程"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 disabled:opacity-50"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-600 transition hover:bg-rose-100 active:scale-95 disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -248,29 +248,31 @@ export function ScheduledPostsPanel({
                 </div>
 
                 {isEditing && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-2 text-xs">
                     <input
                       type="datetime-local"
                       value={editTimeValue}
                       onChange={(e) => setEditTimeValue(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
+                      className="min-w-0 flex-1 sm:flex-none rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
                     />
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => void handleSaveReschedule(item)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
+                      title="儲存排程時間"
+                      aria-label="儲存排程時間"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white transition hover:bg-indigo-700 active:scale-95 disabled:opacity-50"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      儲存
                     </button>
                     <button
                       type="button"
                       onClick={() => setEditingId(null)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                      title="取消"
+                      aria-label="取消"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 active:scale-95"
                     >
                       <X className="h-3.5 w-3.5" />
-                      取消
                     </button>
                   </div>
                 )}

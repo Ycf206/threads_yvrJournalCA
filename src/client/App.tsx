@@ -749,13 +749,9 @@ export function App() {
                   onClick={() => setCommandPaletteOpen(true)}
                   title="快速切換分頁與指令（⌘K / Ctrl+K）"
                   aria-label="開啟快速指令面板"
-                  className="inline-flex h-8 items-center gap-2 rounded-xl border border-slate-200/90 bg-slate-50/90 px-2.5 text-xs text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-800 active:scale-95"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200/90 bg-slate-50/90 text-slate-500 transition hover:border-slate-300 hover:bg-white hover:text-slate-800 active:scale-95"
                 >
-                  <Search className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden sm:inline">快速切換</span>
-                  <kbd className="hidden sm:inline rounded border border-slate-200 bg-white px-1 py-0.5 font-mono text-[10px] leading-none text-slate-400">
-                    ⌘K
-                  </kbd>
+                  <Search className="h-4 w-4" />
                 </button>
               )}
               {status && (
@@ -764,10 +760,9 @@ export function App() {
                   onClick={() => openPostComposer(null)}
                   title="快速手動撰寫新帖文"
                   aria-label="快速手動撰寫新帖文"
-                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-2.5 sm:px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800 active:scale-95"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white shadow-2xs transition hover:bg-slate-800 active:scale-95"
                 >
                   <Plus className="h-4 w-4" />
-                  <span className="hidden sm:inline">新帖文</span>
                 </button>
               )}
               {authProtected && (

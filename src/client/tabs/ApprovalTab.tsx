@@ -963,27 +963,33 @@ export const ApprovalTab = memo(function ApprovalTab({
                     }
                     setBatchScheduleOpen((v) => !v);
                   }}
-                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  title={`批次錯峰排程發佈（已選 ${selectedIds.size} 則）`}
+                  aria-label={`批次排程發佈（${selectedIds.size} 則）`}
+                  aria-expanded={batchScheduleOpen}
+                  className={`relative inline-flex h-8 w-8 items-center justify-center rounded-xl border transition active:scale-95 ${
                     batchScheduleOpen
                       ? "border-indigo-500 bg-indigo-600 text-white"
                       : "border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
                   }`}
                 >
-                  <CalendarClock className="h-3.5 w-3.5" />
-                  批次排程發佈 ({selectedIds.size})
+                  <CalendarClock className="h-4 w-4" />
+                  <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold leading-none text-white ring-2 ring-white tabular-nums">
+                    {selectedIds.size}
+                  </span>
                 </button>
                 <button
                   type="button"
                   disabled={batchRejecting || batchScheduling}
                   onClick={() => void handleBatchReject()}
-                  className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                  title={`批次否決已勾選的 ${selectedIds.size} 則項目`}
+                  aria-label="批次否決"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-rose-200 bg-rose-50 text-rose-700 transition hover:bg-rose-100 active:scale-95 disabled:opacity-50"
                 >
                   {batchRejecting ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <Trash2 className="h-4 w-4" />
                   )}
-                  批次拒絕
                 </button>
                 <button
                   type="button"
@@ -991,9 +997,11 @@ export const ApprovalTab = memo(function ApprovalTab({
                     setSelectedIds(new Set());
                     setBatchScheduleOpen(false);
                   }}
-                  className="rounded-lg px-2 py-1 text-[11px] text-slate-500 hover:bg-slate-100"
+                  title="清除勾選"
+                  aria-label="清除勾選"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition hover:bg-slate-100 hover:text-slate-700 active:scale-95"
                 >
-                  清除
+                  <X className="h-4 w-4" />
                 </button>
               </div>
             )}
@@ -1012,7 +1020,7 @@ export const ApprovalTab = memo(function ApprovalTab({
                 />
               </label>
               <label className="inline-flex items-center gap-1 text-slate-700">
-                <span>每篇間隔</span>
+                <span>間隔</span>
                 <select
                   value={batchIntervalMinutes}
                   onChange={(e) => setBatchIntervalMinutes(Number(e.target.value))}
@@ -1029,14 +1037,15 @@ export const ApprovalTab = memo(function ApprovalTab({
                 type="button"
                 disabled={batchScheduling}
                 onClick={() => void handleBatchSchedule()}
-                className="ml-auto inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                title={batchScheduling ? "排程中..." : `確認排程 ${selectedIds.size} 則`}
+                aria-label={batchScheduling ? "排程中..." : `確認排程 ${selectedIds.size} 則`}
+                className="ml-auto inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs transition hover:bg-indigo-700 active:scale-95 disabled:opacity-50"
               >
                 {batchScheduling ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <CalendarClock className="h-3.5 w-3.5" />
+                  <Check className="h-4 w-4" />
                 )}
-                {batchScheduling ? "排程中..." : `確認排程 ${selectedIds.size} 則`}
               </button>
             </div>
           )}
@@ -1348,15 +1357,15 @@ export const ApprovalTab = memo(function ApprovalTab({
                         e.stopPropagation();
                         void handleRegenerate(item);
                       }}
+                      title="快速重新生成帖文"
                       aria-label="快速重新生成帖文"
-                      className="inline-flex h-9 items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-xs font-medium text-white active:from-indigo-700 active:to-violet-700 disabled:opacity-50"
+                      className="inline-flex h-9 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white transition active:scale-95 active:from-indigo-700 active:to-violet-700 disabled:opacity-50"
                     >
                       {isRegenerating ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
+                        <Sparkles className="h-4 w-4" />
                       )}
-                      生成
                     </button>
                     <button
                       type="button"
@@ -1365,10 +1374,11 @@ export const ApprovalTab = memo(function ApprovalTab({
                         e.stopPropagation();
                         handleOpenEdit(item);
                       }}
-                      className="inline-flex h-9 items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white text-xs font-medium text-slate-700 active:bg-slate-100 disabled:opacity-50"
+                      title="編輯帖文"
+                      aria-label="編輯帖文"
+                      className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 transition active:scale-95 active:bg-slate-100 disabled:opacity-50"
                     >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      編輯
+                      <Edit3 className="h-4 w-4" />
                     </button>
                     <button
                       type="button"
@@ -1377,14 +1387,15 @@ export const ApprovalTab = memo(function ApprovalTab({
                         e.stopPropagation();
                         void handleReject(item);
                       }}
-                      className="inline-flex h-9 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-500 active:bg-rose-50 active:text-rose-600 disabled:opacity-50"
+                      title="否決此待審批帖文"
+                      aria-label="否決此待審批帖文"
+                      className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 transition active:scale-95 active:bg-rose-50 active:text-rose-600 disabled:opacity-50"
                     >
                       {isRejecting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-4 w-4" />
                       )}
-                      否決
                     </button>
                     <button
                       type="button"
@@ -1393,14 +1404,15 @@ export const ApprovalTab = memo(function ApprovalTab({
                         e.stopPropagation();
                         void handleDirectPublish(item);
                       }}
-                      className="inline-flex h-9 items-center justify-center gap-1 rounded-xl bg-slate-900 text-xs font-semibold text-white active:bg-slate-800 disabled:opacity-50"
+                      title={isOverLimit ? "字數超過 500，請先編輯" : "直接發佈至 Threads"}
+                      aria-label="直接發佈至 Threads"
+                      className="inline-flex h-9 items-center justify-center rounded-xl bg-slate-900 text-white transition active:scale-95 active:bg-slate-800 disabled:opacity-50"
                     >
                       {isPublishing ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin" />
                       ) : (
-                        <Send className="h-3.5 w-3.5" />
+                        <Send className="h-4 w-4" />
                       )}
-                      發佈
                     </button>
                   </div>
                 </div>
