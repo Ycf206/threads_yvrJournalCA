@@ -371,14 +371,9 @@ function BestPostingHoursCard({
   return (
     <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-xs font-semibold text-slate-700">
-            溫哥華最佳發文時段（24 小時平均瀏覽與互動率）
-          </h3>
-          <p className="text-[11px] text-slate-500">
-            點擊或懸停任一時段長條可查看該小時表現，協助安排排程發佈黃金時段
-          </p>
-        </div>
+        <h3 className="text-xs font-semibold text-slate-700">
+          溫哥華最佳發文時段（24 小時平均瀏覽與互動率）
+        </h3>
         <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
           {topHours.map((h, idx) => (
             <button
