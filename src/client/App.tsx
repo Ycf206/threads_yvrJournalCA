@@ -982,6 +982,7 @@ export function App() {
             flyer={activeFlyerForEditor}
             channels={channels}
             username={status.threadsToken.username ?? "yvr_journal.ca"}
+            r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             onClose={() => setActiveFlyerForEditor(null)}
             onPublished={({ publishedFlyerIds }) => {
               if (publishedFlyerIds.length > 0) {
