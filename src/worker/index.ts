@@ -119,6 +119,7 @@ import {
 } from "./services/publisher";
 import { computeHourlyAnalytics } from "./lib/time";
 import {
+  deleteThreadsPost,
   detectChannelIdFromText,
   exchangeShortLivedThreadsToken,
   fetchThreadsAccountInsightsRange,
@@ -2579,6 +2580,154 @@ app.put("/api/posts/:id", async (c) => {
   });
 
   return c.json({ ok: true, post: updated });
+});
+
+// Delete a published post on Threads via Meta Threads Delete API and remove from local D1
+app.delete("/api/posts/:id", async (c) => {
+  const id = c.req.param("id");
+  const existing = await c.env.DB.prepare(
+    `SELECT id, threads_post_id, content, status FROM posts WHERE id = ?`
+  )
+    .bind(id)
+    .first<{
+      id: string;
+      threads_post_id: string | null;
+      content: string;
+      status: string;
+    }>();
+
+  if (!existing) {
+    return c.json({ error: "找不到指定的帖文記錄" }, 404);
+  }
+
+  let alreadyGone = false;
+  if (existing.threads_post_id) {
+    try {
+      const delRes = await deleteThreadsPost(c.env.DB, c.env, existing.threads_post_id);
+      alreadyGone = delRes.alreadyGone;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "刪除 Threads 帖文失敗";
+      await writeLog(c.env.DB, "error", "threads", `刪除 Threads 帖文失敗：${message}`, {
+        postId: existing.id,
+        threadsPostId: existing.threads_post_id,
+      });
+      return c.json({ error: message }, 400);
+    }
+  }
+
+  await c.env.DB.prepare(`DELETE FROM posts WHERE id = ?`).bind(existing.id).run();
+
+  await writeLog(
+    c.env.DB,
+    "info",
+    "threads",
+    alreadyGone
+      ? `Threads 原帖已不存在，已清理本地帖文記錄`
+      : `已透過 Threads Delete API 永久刪除帖文`,
+    {
+      postId: existing.id,
+      threadsPostId: existing.threads_post_id,
+      alreadyGone,
+      snippet: existing.content.slice(0, 80),
+    }
+  );
+
+  return c.json({
+    ok: true,
+    id: existing.id,
+    threadsPostId: existing.threads_post_id,
+    alreadyGone,
+  });
+});
+
+// Batch delete multiple published posts on Threads via Meta Threads Delete API and remove from local D1
+app.post("/api/posts/batch-delete", async (c) => {
+  const body = await c.req.json<{ ids?: unknown }>().catch(() => ({ ids: [] as unknown }));
+  const rawIds = Array.isArray(body.ids) ? body.ids : [];
+  const ids = Array.from(
+    new Set(
+      rawIds
+        .map((val) => (typeof val === "string" ? val.trim() : ""))
+        .filter((val) => val.length > 0)
+    )
+  ).slice(0, 25);
+
+  if (ids.length === 0) {
+    return c.json({ error: "請至少選擇一篇要刪除的帖文" }, 400);
+  }
+
+  const placeholders = ids.map(() => "?").join(", ");
+  const { results } = await c.env.DB.prepare(
+    `SELECT id, threads_post_id, content, status FROM posts WHERE id IN (${placeholders})`
+  )
+    .bind(...ids)
+    .all<{
+      id: string;
+      threads_post_id: string | null;
+      content: string;
+      status: string;
+    }>();
+
+  const rowMap = new Map(results.map((r) => [r.id, r]));
+  const deletedIds: string[] = [];
+  let alreadyGoneCount = 0;
+  const failed: Array<{ id: string; error: string }> = [];
+  let abortedReason: string | null = null;
+
+  for (const id of ids) {
+    const existing = rowMap.get(id);
+    if (!existing) {
+      deletedIds.push(id);
+      alreadyGoneCount++;
+      continue;
+    }
+
+    let alreadyGone = false;
+    if (existing.threads_post_id) {
+      try {
+        const delRes = await deleteThreadsPost(c.env.DB, c.env, existing.threads_post_id);
+        alreadyGone = delRes.alreadyGone;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "刪除 Threads 帖文失敗";
+        failed.push({ id: existing.id, error: message });
+        const isFatal =
+          /threads_delete|尚未設定 Threads Access Token|刪除上限|429/.test(message);
+        if (isFatal) {
+          abortedReason = message;
+          break;
+        }
+        continue;
+      }
+    }
+
+    await c.env.DB.prepare(`DELETE FROM posts WHERE id = ?`).bind(existing.id).run();
+    deletedIds.push(existing.id);
+    if (alreadyGone) alreadyGoneCount++;
+  }
+
+  await writeLog(
+    c.env.DB,
+    failed.length > 0 && deletedIds.length === 0 ? "error" : failed.length > 0 ? "warn" : "info",
+    "threads",
+    `批次刪除 Threads 帖文：成功 ${deletedIds.length} 篇${
+      failed.length > 0 ? `、失敗 ${failed.length} 篇` : ""
+    }${abortedReason ? `（已中止：${abortedReason}）` : ""}`,
+    {
+      requestedCount: ids.length,
+      deletedCount: deletedIds.length,
+      alreadyGoneCount,
+      failedCount: failed.length,
+      abortedReason,
+    }
+  );
+
+  return c.json({
+    ok: failed.length === 0,
+    deletedIds,
+    alreadyGoneCount,
+    failed,
+    abortedReason,
+  });
 });
 
 // Restore the original Feed / Event / Amazon / Flyer source item linked to a published post so it can be regenerated
