@@ -111,18 +111,50 @@ interface CachedSearchResponse {
   expiresAtMs: number;
 }
 
-const SEARCH_L1_CACHE_TTL_MS = 5 * 60 * 1000;
+const SEARCH_L1_CACHE_TTL_MS = 10 * 60 * 1000;
 const SEARCH_D1_CACHE_TTL_MS = 30 * 60 * 1000;
 const SEARCH_PREWARM_CACHE_TTL_MS = 35 * 60 * 1000;
-const SEARCH_L1_CACHE_MAX_ENTRIES = 60;
+const SEARCH_L1_CACHE_MAX_ENTRIES = 80;
 const SUCCESS_PERSIST_INTERVAL_MS = 5 * 60 * 1000;
+const MIN_ISOLATE_CATALOG_GAP_MS = 1150;
 
 const tokenCache = new Map<string, CachedToken>();
 const searchResponseCache = new Map<string, CachedSearchResponse>();
 
+// Per-isolate serial gate so concurrent requests hitting the same Worker isolate never burst > 1 TPS
+let isolateCatalogQueue: Promise<void> = Promise.resolve();
+let lastIsolateCatalogFinishMs = 0;
+
 export function clearAmazonCreatorsTokenCache(): void {
   tokenCache.clear();
   searchResponseCache.clear();
+  isolateCatalogQueue = Promise.resolve();
+  lastIsolateCatalogFinishMs = 0;
+}
+
+async function runWithIsolateCatalogGate<T>(
+  fn: () => Promise<T>,
+  minGapMs: number = MIN_ISOLATE_CATALOG_GAP_MS
+): Promise<T> {
+  const prev = isolateCatalogQueue;
+  let release!: () => void;
+  isolateCatalogQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  await prev.catch(() => {});
+  try {
+    if (minGapMs > 0 && lastIsolateCatalogFinishMs > 0) {
+      const elapsed = Date.now() - lastIsolateCatalogFinishMs;
+      if (elapsed < minGapMs) {
+        await new Promise((resolve) => setTimeout(resolve, minGapMs - elapsed));
+      }
+    }
+    return await fn();
+  } finally {
+    lastIsolateCatalogFinishMs = Date.now();
+    release();
+  }
 }
 
 function isStrictAsin(token: string): boolean {
@@ -682,8 +714,8 @@ export async function testAmazonCreatorsConnection(
 // ========================
 
 const COOLDOWN_INELIGIBLE_MS = 24 * 60 * 60 * 1000; // 24 hours on 401/403 / AssociateNotEligible
-const COOLDOWN_RATE_LIMIT_MS = 15 * 60 * 1000; // 15 minutes on 429 TooManyRequests
-const COOLDOWN_TRANSIENT_MS = 5 * 60 * 1000; // 5 minutes on 5xx / network errors
+const COOLDOWN_RATE_LIMIT_MS = 2 * 60 * 1000; // 2 minutes on non-search 429 TooManyRequests
+const COOLDOWN_TRANSIENT_MS = 2 * 60 * 1000; // 2 minutes on transient network errors
 
 export const AMAZON_CREATORS_SETTING_KEYS = [
   "amazon_creators_enabled",
@@ -861,8 +893,8 @@ export async function recordAmazonCreatorsFailure(
     reason === "ineligible"
       ? `Amazon Creators API 權限／資格異常（${safeMsg}），已自動切換回 CamelCamelCamel 基礎模式 24 小時（可隨時於設定頁重新檢測恢復）`
       : reason === "rate_limit"
-        ? `Amazon Creators API 觸發速率上限（${safeMsg}），暫停呼叫 15 分鐘並維持基礎模式運作`
-        : `Amazon Creators API 暫時異常（${safeMsg}），暫緩 5 分鐘後自動重試`;
+        ? `Amazon Creators API 觸發速率上限（${safeMsg}），暫停呼叫 2 分鐘並維持基礎模式運作`
+        : `Amazon Creators API 暫時異常（${safeMsg}），暫緩 2 分鐘後自動重試`;
 
   await writeLog(db, "warn", "amazon", notice, {
     reason,
@@ -885,7 +917,7 @@ export function describeCreatorsFallbackReason(state: AmazonCreatorsRuntimeState
     return "Amazon Creators API 目前未符使用資格或權限驗證失敗，已自動降級為 CamelCamelCamel 基礎模式（可於設定頁重新檢測恢復）。";
   }
   if (state.cooldownReason === "rate_limit") {
-    return "Amazon Creators API 暫時達到速率上限，已自動暫緩 15 分鐘並維持基礎模式運作。";
+    return "Amazon Creators API 暫時達到速率上限，已自動暫緩 2 分鐘並維持基礎模式運作。";
   }
   return "Amazon Creators API 暫時無法連線，已自動切換為 CamelCamelCamel 基礎模式。";
 }
@@ -993,7 +1025,8 @@ async function resolveShortAmazonLinkToAsin(input: string): Promise<string | nul
 async function invokeCreatorsCatalogEndpoint(
   env: WorkerEnv,
   endpoint: "getItems" | "searchItems" | "getVariations",
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  options?: { gateGapMs?: number }
 ): Promise<{
   ok: boolean;
   httpStatus: number | null;
@@ -1016,18 +1049,23 @@ async function invokeCreatorsCatalogEndpoint(
     };
   }
 
+  const gateGapMs = options?.gateGapMs ?? MIN_ISOLATE_CATALOG_GAP_MS;
   const doFetch = async (tok: TokenFetchSuccess) =>
-    fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: buildCatalogAuthHeader(tok.accessToken, tok.authVersion),
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "x-marketplace": AMAZON_CA_MARKETPLACE,
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
-    });
+    runWithIsolateCatalogGate(
+      () =>
+        fetch(url, {
+          method: "POST",
+          headers: {
+            Authorization: buildCatalogAuthHeader(tok.accessToken, tok.authVersion),
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "x-marketplace": AMAZON_CA_MARKETPLACE,
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(10_000),
+        }),
+      gateGapMs
+    );
 
   let res: Response;
   try {
@@ -1557,13 +1595,20 @@ export async function searchAmazonCreatorsItems(
     baseBody.sortBy = effectiveSort;
   }
 
-  let resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
+  const gateGapMs = params.retryDelayMs === 0 ? 0 : MIN_ISOLATE_CATALOG_GAP_MS;
+  let resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody, { gateGapMs });
   if (!resp.ok && resp.httpStatus === 429) {
-    // Transient 1-TPS throttle (e.g. rapid filter switch or overlap with background pre-warmer):
-    // back off briefly and retry once before entering cooldown.
-    const delayMs = params.retryDelayMs ?? 1200;
-    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
+    // Transient 1-TPS throttle (e.g. rapid category switch or overlap with background pre-warmer):
+    // back off progressively up to 2 retries before returning a query-scoped busy error.
+    const retryDelays =
+      params.retryDelayMs !== undefined
+        ? [params.retryDelayMs, params.retryDelayMs * 2]
+        : [1350, 2600];
+    for (const delayMs of retryDelays) {
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody, { gateGapMs });
+      if (resp.ok || resp.httpStatus !== 429) break;
+    }
   } else if (
     !resp.ok &&
     resp.httpStatus !== null &&
@@ -1574,20 +1619,21 @@ export async function searchAmazonCreatorsItems(
     // retry once after a short backoff before returning a query-scoped error.
     const delayMs = params.retryDelayMs ?? 800;
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody);
+    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody, { gateGapMs });
   }
 
   if (!resp.ok) {
     const errMsg = resp.error || `HTTP ${resp.httpStatus ?? "error"}`;
-    // HTTP 400 (query validation) and HTTP 5xx (intermittent Amazon search backend 500 on specific
-    // categories or deeper pages) should NOT lock the entire account into a global cooldown.
-    const isQueryOrTransient5xx =
+    // HTTP 400 (query validation), HTTP 429 (transient 1-TPS burst), and HTTP 5xx (intermittent
+    // Amazon search backend 500) should NOT lock the entire account into a global cooldown.
+    const isTransientSearchFailure =
       resp.httpStatus === 400 ||
+      resp.httpStatus === 429 ||
       (resp.httpStatus !== null && resp.httpStatus >= 500 && resp.httpStatus < 600);
-    if (!isQueryOrTransient5xx) {
+    if (!isTransientSearchFailure) {
       await recordAmazonCreatorsFailure(db, resp.httpStatus, errMsg, now);
     }
-    const nextState = isQueryOrTransient5xx
+    const nextState = isTransientSearchFailure
       ? state
       : await getAmazonCreatorsRuntimeState(db, env, nowMs);
     return {
@@ -1596,14 +1642,17 @@ export async function searchAmazonCreatorsItems(
       totalResultCount: null,
       itemPage,
       usedFallbackKeyword,
-      degraded: !isQueryOrTransient5xx,
-      fallbackReason: !isQueryOrTransient5xx
+      degraded: !isTransientSearchFailure,
+      fallbackReason: !isTransientSearchFailure
         ? describeCreatorsFallbackReason(nextState) ?? errMsg
         : null,
       creatorsState: nextState,
-      error: isQueryOrTransient5xx && resp.httpStatus && resp.httpStatus >= 500
-        ? `Amazon 搜尋伺服器暫時異常（${errMsg}），請點擊手動更新重試或切換其他分類。`
-        : errMsg,
+      error:
+        resp.httpStatus === 429
+          ? "Amazon API 速率暫時繁忙（每秒上限 1 次），請稍候 2 秒後點擊重試。"
+          : isTransientSearchFailure && resp.httpStatus && resp.httpStatus >= 500
+            ? `Amazon 搜尋伺服器暫時異常（${errMsg}），請點擊手動更新重試或切換其他分類。`
+            : errMsg,
     };
   }
 

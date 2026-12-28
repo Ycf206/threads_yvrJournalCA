@@ -73,10 +73,50 @@ const HIDE_OOS_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_out_of_stock_v1";
 const HIDE_PUBLISHED_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_published_v1";
 const SEARCH_PAGE_SIZE_STORAGE_KEY = "yvr_amazon_search_page_size_v1";
 const SEARCH_MIN_DISCOUNT_STORAGE_KEY = "yvr_amazon_search_min_discount_v1";
-const MIN_CREATORS_REQUEST_GAP_MS = 1150;
+const MIN_CREATORS_FOREGROUND_GAP_MS = 1300;
+const MIN_CREATORS_PREFETCH_GAP_MS = 1500;
+const PREFETCH_START_DELAY_MS = 1800;
 
-// Shared across all queries so rapid filter/tab switches never exceed Amazon Creators API's 1 TPS cap
-let lastCreatorsNetworkRequestMs = 0;
+// Module-level strict serial queue across foreground & background queries:
+// waits for any in-flight HTTP request to finish AND enforces post-completion spacing for uncached
+// Amazon calls so rapid category switches never overlap inside Amazon's 1 TPS window.
+let creatorsNetworkQueue: Promise<void> = Promise.resolve();
+let lastUncachedCreatorsDoneMs = 0;
+
+async function runSerializedCreatorsSearch<T extends { cached?: boolean }>(
+  shouldContinue: () => boolean,
+  minGapMs: number,
+  run: () => Promise<T>
+): Promise<T | null> {
+  if (!shouldContinue()) return null;
+
+  const prev = creatorsNetworkQueue;
+  let release!: () => void;
+  creatorsNetworkQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  try {
+    await prev.catch(() => {});
+    if (!shouldContinue()) return null;
+
+    if (lastUncachedCreatorsDoneMs > 0) {
+      const elapsed = Date.now() - lastUncachedCreatorsDoneMs;
+      if (elapsed < minGapMs) {
+        await new Promise((resolve) => window.setTimeout(resolve, minGapMs - elapsed));
+      }
+      if (!shouldContinue()) return null;
+    }
+
+    const res = await run();
+    if (!res.cached) {
+      lastUncachedCreatorsDoneMs = Date.now();
+    }
+    return res;
+  } finally {
+    release();
+  }
+}
 
 function readPersistedSearchHideOutOfStock(): boolean {
   try {
@@ -146,10 +186,10 @@ interface SearchCacheEntry {
   fetchedAt: number;
 }
 
-// Frontend session cache (10 min TTL, keyed per 10-item Amazon Creators API page)
+// Frontend session cache (20 min TTL, keyed per 10-item Amazon Creators API page)
 // so switching categories or changing pageSize (5 / 10 / 20) reuses cached pages
 // and avoids tripping Amazon Creators API 1 TPS rate limits.
-const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const SEARCH_CACHE_TTL_MS = 20 * 60 * 1000;
 const searchResultCache = new Map<string, SearchCacheEntry>();
 
 function buildCacheKey(params: {
@@ -419,6 +459,7 @@ export function AmazonOfficialSearchPanel({
 
   const fetchSeqRef = useRef(0);
   const prefetchSeqRef = useRef(0);
+  const prefetchDelayTimerRef = useRef<number | null>(null);
   const activePrefetchSigRef = useRef<string | null>(null);
   const hasMountedFetchRef = useRef(false);
   const prevDefaultCategoryRef = useRef(defaultCategory);
@@ -517,6 +558,10 @@ export function AmazonOfficialSearchPanel({
   // Cancel any in-flight background total scan when unmounting or leaving active Creators mode
   useEffect(() => {
     if (creatorsState.status !== "active") {
+      if (prefetchDelayTimerRef.current !== null) {
+        window.clearTimeout(prefetchDelayTimerRef.current);
+        prefetchDelayTimerRef.current = null;
+      }
       prefetchSeqRef.current++;
       activePrefetchSigRef.current = null;
       setScanningTotal(false);
@@ -525,6 +570,10 @@ export function AmazonOfficialSearchPanel({
 
   useEffect(() => {
     return () => {
+      if (prefetchDelayTimerRef.current !== null) {
+        window.clearTimeout(prefetchDelayTimerRef.current);
+        prefetchDelayTimerRef.current = null;
+      }
       prefetchSeqRef.current++;
       activePrefetchSigRef.current = null;
     };
@@ -616,6 +665,10 @@ export function AmazonOfficialSearchPanel({
   const visibleItems = items;
 
   const cancelBackgroundPrefetch = useCallback(() => {
+    if (prefetchDelayTimerRef.current !== null) {
+      window.clearTimeout(prefetchDelayTimerRef.current);
+      prefetchDelayTimerRef.current = null;
+    }
     prefetchSeqRef.current++;
     activePrefetchSigRef.current = null;
     setScanningTotal(false);
@@ -650,8 +703,24 @@ export function AmazonOfficialSearchPanel({
       }
       if (alreadyExhausted) return;
 
+      if (prefetchDelayTimerRef.current !== null) {
+        window.clearTimeout(prefetchDelayTimerRef.current);
+        prefetchDelayTimerRef.current = null;
+      }
+
       const pSeq = ++prefetchSeqRef.current;
       activePrefetchSigRef.current = sig;
+
+      // Wait briefly before scanning pages 2..10 so rapidly clicking through categories
+      // skips background API calls for intermediate tabs entirely.
+      await new Promise<void>((resolve) => {
+        prefetchDelayTimerRef.current = window.setTimeout(() => {
+          prefetchDelayTimerRef.current = null;
+          resolve();
+        }, PREFETCH_START_DELAY_MS);
+      });
+      if (pSeq !== prefetchSeqRef.current) return;
+
       setScanningTotal(true);
 
       try {
@@ -667,39 +736,22 @@ export function AmazonOfficialSearchPanel({
           if (cached && Date.now() - cached.fetchedAt < SEARCH_CACHE_TTL_MS) {
             entry = cached;
           } else {
-            // Respect Amazon Creators API 1 TPS rate limit across all queries & background prefetch
-            while (lastCreatorsNetworkRequestMs > 0) {
-              const elapsed = Date.now() - lastCreatorsNetworkRequestMs;
-              if (elapsed >= MIN_CREATORS_REQUEST_GAP_MS) break;
-              await new Promise((resolve) =>
-                window.setTimeout(resolve, MIN_CREATORS_REQUEST_GAP_MS - elapsed)
-              );
-              if (pSeq !== prefetchSeqRef.current) return;
-            }
+            const res = await runSerializedCreatorsSearch(
+              () => pSeq === prefetchSeqRef.current,
+              MIN_CREATORS_PREFETCH_GAP_MS,
+              () =>
+                api.searchAmazonCreators({
+                  keywords: query.keywords.trim() || undefined,
+                  searchIndex: query.searchIndex,
+                  minSavingPercent: query.minDiscount > 0 ? query.minDiscount : undefined,
+                  sortBy: query.sortBy,
+                  itemCount: 10,
+                  itemPage: apiPage,
+                  forceRefresh: false,
+                })
+            );
 
-            const prevRequestMs = lastCreatorsNetworkRequestMs;
-            const requestStartMs = Date.now();
-            lastCreatorsNetworkRequestMs = requestStartMs;
-
-            const res = await api.searchAmazonCreators({
-              keywords: query.keywords.trim() || undefined,
-              searchIndex: query.searchIndex,
-              minSavingPercent: query.minDiscount > 0 ? query.minDiscount : undefined,
-              sortBy: query.sortBy,
-              itemCount: 10,
-              itemPage: apiPage,
-              forceRefresh: false,
-            });
-
-            if (res.cached) {
-              if (lastCreatorsNetworkRequestMs === requestStartMs) {
-                lastCreatorsNetworkRequestMs = prevRequestMs;
-              }
-            } else {
-              lastCreatorsNetworkRequestMs = Math.max(lastCreatorsNetworkRequestMs, Date.now());
-            }
-
-            if (pSeq !== prefetchSeqRef.current) return;
+            if (!res || pSeq !== prefetchSeqRef.current) return;
 
             if (!res.ok) {
               if (res.creatorsState.cooldownReason === "ineligible") {
@@ -985,40 +1037,26 @@ export function AmazonOfficialSearchPanel({
             break;
           }
 
-          // Respect Amazon Creators API 1 TPS rate limit across all queries & backfill pages
-          while (lastCreatorsNetworkRequestMs > 0) {
-            const elapsed = Date.now() - lastCreatorsNetworkRequestMs;
-            if (elapsed >= MIN_CREATORS_REQUEST_GAP_MS) break;
-            await new Promise((resolve) =>
-              window.setTimeout(resolve, MIN_CREATORS_REQUEST_GAP_MS - elapsed)
-            );
-            if (seq !== fetchSeqRef.current) return;
-          }
+          const res = await runSerializedCreatorsSearch(
+            () => seq === fetchSeqRef.current,
+            MIN_CREATORS_FOREGROUND_GAP_MS,
+            () =>
+              api.searchAmazonCreators({
+                keywords: params.keywords.trim() || undefined,
+                searchIndex: params.searchIndex,
+                minSavingPercent: params.minDiscount > 0 ? params.minDiscount : undefined,
+                sortBy: params.sortBy,
+                itemCount: 10,
+                itemPage: apiPage,
+                forceRefresh: Boolean(options?.forceRefresh),
+              })
+          );
 
-          const prevRequestMs = lastCreatorsNetworkRequestMs;
-          const requestStartMs = Date.now();
-          lastCreatorsNetworkRequestMs = requestStartMs;
+          if (!res || seq !== fetchSeqRef.current) return;
 
-          const res = await api.searchAmazonCreators({
-            keywords: params.keywords.trim() || undefined,
-            searchIndex: params.searchIndex,
-            minSavingPercent: params.minDiscount > 0 ? params.minDiscount : undefined,
-            sortBy: params.sortBy,
-            itemCount: 10,
-            itemPage: apiPage,
-            forceRefresh: Boolean(options?.forceRefresh),
-          });
-
-          if (res.cached) {
-            if (lastCreatorsNetworkRequestMs === requestStartMs) {
-              lastCreatorsNetworkRequestMs = prevRequestMs;
-            }
-          } else {
-            lastCreatorsNetworkRequestMs = Math.max(lastCreatorsNetworkRequestMs, Date.now());
+          if (!res.cached) {
             uncachedNetworkFetches++;
           }
-
-          if (seq !== fetchSeqRef.current) return;
 
           onStateChange(res.creatorsState);
           if (!res.ok) {
@@ -1722,17 +1760,30 @@ export function AmazonOfficialSearchPanel({
           </div>
         ) : visibleItems.length === 0 ? (
           <div className="px-4 py-10 text-center text-xs text-slate-400">
-            {errorMsg
-              ? "目前無法載入商品資料，請稍後重試。"
-              : filteredStats.rawCount > 0 && hidePublished
-                ? `已掃描 ${filteredStats.rawCount} 項商品，符合條件項目均已發佈或被篩選隱藏。可取消「隱藏已發佈」或更換分類。`
-                : filteredStats.rawCount > 0 &&
-                    belowDiscountCount > 0 &&
-                    !(hideOutOfStock && outOfStockCount === filteredStats.rawCount)
-                  ? `已掃描 ${filteredStats.rawCount} 項商品，其中 ${belowDiscountCount} 項實際折扣低於 ${minDiscount}%，已自動過濾。可調低折扣門檻或更換分類。`
-                  : filteredStats.rawCount > 0 && hideOutOfStock
-                    ? `已掃描 ${filteredStats.rawCount} 項商品均為缺貨／無價，已依設定隱藏。可取消「隱藏缺貨」或更換分類。`
-                    : "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"}
+            {errorMsg ? (
+              <div className="flex flex-col items-center gap-2.5">
+                <p className="text-slate-600">{errorMsg}</p>
+                <button
+                  type="button"
+                  onClick={handleForceRefresh}
+                  title="重試載入"
+                  aria-label="重試載入"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 active:scale-95 transition"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : filteredStats.rawCount > 0 && hidePublished ? (
+              `已掃描 ${filteredStats.rawCount} 項商品，符合條件項目均已發佈或被篩選隱藏。可取消「隱藏已發佈」或更換分類。`
+            ) : filteredStats.rawCount > 0 &&
+              belowDiscountCount > 0 &&
+              !(hideOutOfStock && outOfStockCount === filteredStats.rawCount) ? (
+              `已掃描 ${filteredStats.rawCount} 項商品，其中 ${belowDiscountCount} 項實際折扣低於 ${minDiscount}%，已自動過濾。可調低折扣門檻或更換分類。`
+            ) : filteredStats.rawCount > 0 && hideOutOfStock ? (
+              `已掃描 ${filteredStats.rawCount} 項商品均為缺貨／無價，已依設定隱藏。可取消「隱藏缺貨」或更換分類。`
+            ) : (
+              "找不到符合條件的商品，建議放寬折扣篩選、切換分類或更換關鍵字。"
+            )}
           </div>
         ) : (
           <div className="divide-y divide-slate-100">
