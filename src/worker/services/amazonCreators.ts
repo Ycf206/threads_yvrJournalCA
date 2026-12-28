@@ -70,7 +70,7 @@ export function normalizeAmazonCaSearchIndex(raw?: string): AmazonCaSearchIndex 
   return LEGACY_CA_SEARCH_INDEX_ALIASES[trimmed] ?? "All";
 }
 
-export const CATEGORY_FALLBACK_KEYWORDS: Record<string, string> = {
+export const CATEGORY_FALLBACK_KEYWORDS: Record<AmazonCaSearchIndex, string> = {
   All: "deal",
   Electronics: "electronics",
   HomeAndKitchen: "home kitchen",
@@ -79,7 +79,7 @@ export const CATEGORY_FALLBACK_KEYWORDS: Record<string, string> = {
   HealthPersonalCare: "health",
   Apparel: "clothing",
   Shoes: "shoes",
-  Luggage: "luggage",
+  Luggage: "luggage suitcase travel bag",
   SportsAndOutdoors: "sports",
   GardenAndOutdoor: "garden",
   ToolsAndHomeImprovement: "tools",
@@ -90,6 +90,22 @@ export const CATEGORY_FALLBACK_KEYWORDS: Record<string, string> = {
   OfficeProducts: "office",
   VideoGames: "video games",
   Books: "books",
+  LuxuryBeauty: "luxury beauty skincare",
+  Jewelry: "jewelry",
+  Watches: "watch",
+  Industrial: "industrial",
+  MusicalInstruments: "musical instruments",
+  Software: "software",
+  MobileApps: "app",
+  KindleStore: "kindle ebook",
+  ForeignBooks: "books",
+  MoviesAndTV: "blu-ray movie",
+  Music: "vinyl cd music",
+  Classical: "classical music",
+  VHS: "vhs",
+  Handmade: "handmade",
+  GiftCards: "gift card",
+  EverythingElse: "deal",
 };
 
 export const DEFAULT_CREATORS_TEST_KEYWORDS = "Sony headphones";
@@ -1615,11 +1631,36 @@ export async function searchAmazonCreatorsItems(
     resp.httpStatus >= 500 &&
     resp.httpStatus < 600
   ) {
-    // Amazon Creators API intermittently returns HTTP 500 on individual search pages/categories;
-    // retry once after a short backoff before returning a query-scoped error.
+    // Amazon.ca Creators API returns HTTP 500 on specific SearchIndex shards (notably Luggage,
+    // LuxuryBeauty, etc.) especially when combined with sortBy="Featured".
+    // Stage 1: retry without sortBy (or same payload if sortBy wasn't set).
     const delayMs = params.retryDelayMs ?? 800;
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", baseBody, { gateGapMs });
+    const retryBody: Record<string, unknown> = { ...baseBody };
+    if (retryBody.sortBy) {
+      delete retryBody.sortBy;
+    }
+    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", retryBody, { gateGapMs });
+
+    // Stage 2: if a specific Amazon.ca SearchIndex shard still returns HTTP 5xx, fall back to
+    // searchIndex="All" with the category's targeted English keywords so the category remains usable.
+    if (
+      !resp.ok &&
+      resp.httpStatus !== null &&
+      resp.httpStatus >= 500 &&
+      resp.httpStatus < 600 &&
+      searchIndex !== "All"
+    ) {
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      const categoryKw = CATEGORY_FALLBACK_KEYWORDS[searchIndex] || searchIndex.toLowerCase();
+      const combinedKeywords = keywords ? `${keywords} ${categoryKw}` : categoryKw;
+      const allFallbackBody: Record<string, unknown> = {
+        ...retryBody,
+        searchIndex: "All",
+        keywords: combinedKeywords,
+      };
+      resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", allFallbackBody, { gateGapMs });
+    }
   }
 
   if (!resp.ok) {

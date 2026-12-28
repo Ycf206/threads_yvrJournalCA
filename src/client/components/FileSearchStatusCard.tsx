@@ -137,9 +137,7 @@ export function FileSearchStatusCard({
   }
 
   const lastUsedText = effectiveLastUsedAt
-    ? `上次生成已連上語料庫${
-        effectiveLastChunks > 0 ? `·檢索 ${effectiveLastChunks} 段` : ""
-      } ${formatVancouverTime(effectiveLastUsedAt)}`
+    ? `${effectiveLastChunks > 0 ? `檢索 ${effectiveLastChunks} 段 · ` : ""}${formatVancouverTime(effectiveLastUsedAt)}`
     : null;
 
   return (
@@ -186,17 +184,16 @@ export function FileSearchStatusCard({
         <div>
           {effectiveIndexed > 0 ? (
             <>
-              已索引 <span className="font-semibold text-slate-800">{effectiveIndexed}</span> 篇歷史帖文
-              {effectiveSyncedAt ? ` · 同步於 ${formatVancouverTime(effectiveSyncedAt)}` : ""}
-              {lastUsedText ? `（${lastUsedText}）` : ""}
+              已索引 <span className="font-semibold text-slate-800">{effectiveIndexed}</span> 篇
+              {effectiveSyncedAt ? ` · ${formatVancouverTime(effectiveSyncedAt)}` : ""}
+              {lastUsedText ? ` · ${lastUsedText}` : ""}
               {liveCheck?.connected && liveCheck.sizeBytes > 0
-                ? ` · 遠端 ${liveCheck.activeDocumentsCount} 份啟用文件 (${Math.max(1, Math.round(liveCheck.sizeBytes / 1024))} KB)`
+                ? ` · ${liveCheck.activeDocumentsCount} 份 (${Math.max(1, Math.round(liveCheck.sizeBytes / 1024))} KB)`
                 : ""}
             </>
           ) : (
             <>
-              尚未同步（按同步或首次生成資訊帖文時會自動建立）
-              {lastUsedText ? `（${lastUsedText}）` : ""}
+              尚未同步{lastUsedText ? ` · ${lastUsedText}` : ""}
             </>
           )}
         </div>

@@ -198,7 +198,7 @@ export function AmazonCreatorsCard({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
           <div className="space-y-0.5 min-w-0 flex-1">
             <p className="font-semibold">
-              已自動降級為 CamelCamelCamel 基礎模式
+              冷卻中
               {creatorsState.cooldownUntil
                 ? `（預計至 ${formatVancouverTime(creatorsState.cooldownUntil)}）`
                 : ""}
@@ -242,7 +242,7 @@ export function AmazonCreatorsCard({
           type="text"
           value={queryInput}
           onChange={(e) => setQueryInput(e.target.value)}
-          placeholder="輸入 ASIN、Amazon.ca 網址或關鍵字（留空預設測試搜尋）"
+          placeholder="輸入 ASIN、網址或關鍵字測試..."
           className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
         />
         <button

@@ -426,6 +426,7 @@ export function AmazonOfficialSearchPanel({
 
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [mobileCatDrawerOpen, setMobileCatDrawerOpen] = useState(false);
+  const [desktopAllCatsOpen, setDesktopAllCatsOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [scanningTotal, setScanningTotal] = useState(false);
   const [items, setItems] = useState<AmazonCreatorsItemSummary[]>([]);
@@ -1651,7 +1652,9 @@ export function AmazonOfficialSearchPanel({
           aria-label="Amazon 商品分類分頁"
           className="hidden sm:flex sm:flex-wrap sm:items-center sm:gap-1.5 border-t border-slate-100 pt-2"
         >
-          {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => {
+          {AMAZON_CREATORS_SEARCH_CATEGORIES.filter(
+            (cat, idx) => desktopAllCatsOpen || idx < 19 || cat.value === searchIndex
+          ).map((cat) => {
             const active = searchIndex === cat.value;
             const isAll = cat.value === "All";
             return (
@@ -1677,6 +1680,22 @@ export function AmazonOfficialSearchPanel({
               </button>
             );
           })}
+          {AMAZON_CREATORS_SEARCH_CATEGORIES.length > 19 && (
+            <button
+              type="button"
+              onClick={() => setDesktopAllCatsOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+            >
+              <span>
+                {desktopAllCatsOpen
+                  ? "收起"
+                  : `更多 (+${AMAZON_CREATORS_SEARCH_CATEGORIES.length - 19})`}
+              </span>
+              <ChevronDown
+                className={`h-3 w-3 transition-transform ${desktopAllCatsOpen ? "rotate-180" : ""}`}
+              />
+            </button>
+          )}
         </div>
       </div>
 

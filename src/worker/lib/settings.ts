@@ -12,6 +12,7 @@ import type { WorkerEnv } from "../types";
 
 export interface SettingsMap {
   crawler_enabled: boolean;
+  feed_cluster_enabled: boolean;
   log_retention_days: number;
   feed_retention_days: number;
   threads_sync_limit: number;
@@ -141,6 +142,7 @@ export function parseSettingsRows(
 
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
+    feed_cluster_enabled: (raw.get("feed_cluster_enabled") ?? "true") !== "false",
     log_retention_days: logRetentionDays,
     feed_retention_days: feedRetentionDays,
     threads_sync_limit: Math.max(10, Math.min(100, Number(raw.get("threads_sync_limit") ?? "50") || 50)),

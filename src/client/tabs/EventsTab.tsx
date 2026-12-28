@@ -4,24 +4,20 @@ import {
   CalendarCheck,
   CalendarDays,
   CalendarRange,
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Edit3,
   Globe,
   History,
   Info,
   Loader2,
   MapPin,
-  Plus,
   RefreshCw,
   Search,
   Settings,
   Sparkles,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   EVENT_SOURCE_IDS,
@@ -419,12 +415,10 @@ function findEventChannelId(channels: Channel[]): string | null {
 interface EventsTabProps {
   channels: Channel[];
   sources: DataSource[];
-  initialStyleReference: string;
-  initialWritingRules: string[];
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
-  onStyleSettingsSaved: (nextStyle: string, nextRules: string[]) => void;
+  onOpenSettings: () => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -432,12 +426,10 @@ interface EventsTabProps {
 export const EventsTab = memo(function EventsTab({
   channels,
   sources,
-  initialStyleReference,
-  initialWritingRules,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
-  onStyleSettingsSaved,
+  onOpenSettings,
   onDataMutated,
   notify,
 }: EventsTabProps) {
@@ -471,33 +463,16 @@ export const EventsTab = memo(function EventsTab({
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
   const [enrichingIds, setEnrichingIds] = useState<Record<string, boolean>>({});
 
-  // Dedicated Event Style Reference & Writing Rules Settings Modal
-  const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [archivedEvents, setArchivedEvents] = useState<FeedItem[]>([]);
   const [loadingArchived, setLoadingArchived] = useState(false);
   const [archivedSearch, setArchivedSearch] = useState("");
-  const [styleDraft, setStyleDraft] = useState(initialStyleReference);
-  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
-  const [newRuleText, setNewRuleText] = useState("");
-  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
-  const [editingRuleText, setEditingRuleText] = useState("");
-  const [savingStyle, setSavingStyle] = useState(false);
 
   const fetchSeqRef = useRef(0);
   const hiddenIdsRef = useRef<Set<string>>(new Set());
   const enrichAttemptedRef = useRef<Set<string>>(new Set());
   const prevRemovedSeqRef = useRef<number>(removedFeedNotice?.seq ?? 0);
   const userSelectedDateRef = useRef(false);
-  const rulesListRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setStyleDraft(initialStyleReference);
-  }, [initialStyleReference]);
-
-  useEffect(() => {
-    setRulesDraft(initialWritingRules);
-  }, [initialWritingRules]);
 
   const tomorrowDate = useMemo(() => shiftDateStr(todayDate, 1), [todayDate]);
 
@@ -743,98 +718,6 @@ export const EventsTab = memo(function EventsTab({
     setSelectedDate(seg.selectDateStr);
     setHighlightedEventId(seg.event.id);
     setListScope("day");
-  }
-
-  const styleDebounceRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (styleDebounceRef.current) window.clearTimeout(styleDebounceRef.current);
-    };
-  }, []);
-
-  async function persistEventStyleSettings(nextStyle: string, nextRules: string[]) {
-    const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
-    setSavingStyle(true);
-    try {
-      await api.updateSettings({
-        eventStyleReference: nextStyle,
-        eventWritingRules: cleaned,
-      });
-      onStyleSettingsSaved(nextStyle, cleaned);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "自動儲存活動風格設定失敗");
-    } finally {
-      setSavingStyle(false);
-    }
-  }
-
-  function scheduleEventStyleSave(nextStyle: string, nextRules: string[], immediate = false) {
-    if (styleDebounceRef.current) {
-      window.clearTimeout(styleDebounceRef.current);
-      styleDebounceRef.current = null;
-    }
-    if (immediate) {
-      void persistEventStyleSettings(nextStyle, nextRules);
-      return;
-    }
-    styleDebounceRef.current = window.setTimeout(() => {
-      styleDebounceRef.current = null;
-      void persistEventStyleSettings(nextStyle, nextRules);
-    }, 550);
-  }
-
-  function openStyleModal() {
-    setStyleDraft(initialStyleReference);
-    setRulesDraft(initialWritingRules);
-    setNewRuleText("");
-    setEditingRuleIdx(null);
-    setEditingRuleText("");
-    setStyleModalOpen(true);
-  }
-
-  function closeStyleModal() {
-    if (styleDebounceRef.current) {
-      window.clearTimeout(styleDebounceRef.current);
-      styleDebounceRef.current = null;
-      void persistEventStyleSettings(styleDraft, rulesDraft);
-    }
-    setStyleModalOpen(false);
-  }
-
-  function handleAddEventRule(e: React.FormEvent) {
-    e.preventDefault();
-    const text = newRuleText.trim();
-    if (!text) return;
-    const nextRules = [...rulesDraft, text].slice(0, 30);
-    setRulesDraft(nextRules);
-    setNewRuleText("");
-    scheduleEventStyleSave(styleDraft, nextRules, true);
-    requestAnimationFrame(() => {
-      const el = rulesListRef.current;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    });
-  }
-
-  function handleSaveEditedEventRule(index: number) {
-    const text = editingRuleText.trim();
-    const nextRules = !text
-      ? rulesDraft.filter((_, i) => i !== index)
-      : rulesDraft.map((r, i) => (i === index ? text : r));
-    setRulesDraft(nextRules);
-    setEditingRuleIdx(null);
-    scheduleEventStyleSave(styleDraft, nextRules, true);
-  }
-
-  function handleDeleteEventRule(index: number) {
-    const nextRules = rulesDraft.filter((_, i) => i !== index);
-    setRulesDraft(nextRules);
-    if (editingRuleIdx === index) {
-      setEditingRuleIdx(null);
-    } else if (editingRuleIdx !== null && editingRuleIdx > index) {
-      setEditingRuleIdx(editingRuleIdx - 1);
-    }
-    scheduleEventStyleSave(styleDraft, nextRules, true);
   }
 
   async function handleToggleEventDetail(item: FeedItem, detail: ParsedEventDetailData) {
@@ -1259,7 +1142,7 @@ export const EventsTab = memo(function EventsTab({
 
           <button
             type="button"
-            onClick={openStyleModal}
+            onClick={onOpenSettings}
             title="設定活動帖文風格與生成風格清單"
             aria-label="設定活動帖文風格與生成風格清單"
             className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -1313,7 +1196,7 @@ export const EventsTab = memo(function EventsTab({
 
           <button
             type="button"
-            onClick={openStyleModal}
+            onClick={onOpenSettings}
             title="設定活動帖文風格與生成風格清單"
             aria-label="設定活動帖文風格與生成風格清單"
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -1775,175 +1658,6 @@ export const EventsTab = memo(function EventsTab({
           )}
         </section>
       </div>
-      {/* Dedicated Event Style Reference & Writing Rules Settings Modal */}
-      {styleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
-          <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <Settings className="h-4 w-4 shrink-0 text-indigo-600" />
-                <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
-                  活動帖文風格設定
-                </h3>
-                {savingStyle && (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                    <Loader2 className="h-3 w-3 animate-spin" /> 儲存中
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={closeStyleModal}
-                title="關閉"
-                aria-label="關閉"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5">
-              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-                {/* Left: Event Style Reference Textarea */}
-                <div className="min-w-0 space-y-2 lg:col-span-6">
-                  <label className="block text-xs font-semibold text-slate-800">
-                    帖文風格參考
-                  </label>
-                  <textarea
-                    rows={10}
-                    value={styleDraft}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setStyleDraft(next);
-                      scheduleEventStyleSave(next, rulesDraft, false);
-                    }}
-                    onBlur={() => scheduleEventStyleSave(styleDraft, rulesDraft, true)}
-                    placeholder="貼上希望 Gemini 統一模仿的活動帖文範例、排版格式或語氣要求..."
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
-                  />
-                </div>
-
-                {/* Right: Dedicated Event Writing Rules List */}
-                <div className="min-w-0 space-y-2 lg:col-span-6">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-semibold text-slate-800">
-                      活動帖文生成風格清單 ({rulesDraft.length})
-                    </label>
-                  </div>
-
-                  <form onSubmit={handleAddEventRule} className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={newRuleText}
-                      onChange={(e) => setNewRuleText(e.target.value)}
-                      placeholder="新增活動風格規則（例：日期時間地點以條列呈現）..."
-                      className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={!newRuleText.trim()}
-                      title="新增規則"
-                      aria-label="新增規則"
-                      className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                  </form>
-
-                  <div
-                    ref={rulesListRef}
-                    className="max-h-64 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
-                  >
-                    {rulesDraft.length === 0 ? (
-                      <div className="py-6 text-center text-[11px] text-slate-400">
-                        尚未加入活動專屬風格規則
-                      </div>
-                    ) : (
-                      rulesDraft.map((rule, idx) => {
-                        const isEditing = editingRuleIdx === idx;
-                        return (
-                          <div
-                            key={idx}
-                            className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
-                          >
-                            {isEditing ? (
-                              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                                <input
-                                  type="text"
-                                  autoFocus
-                                  value={editingRuleText}
-                                  onChange={(e) => setEditingRuleText(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter") {
-                                      e.preventDefault();
-                                      handleSaveEditedEventRule(idx);
-                                    } else if (e.key === "Escape") {
-                                      setEditingRuleIdx(null);
-                                    }
-                                  }}
-                                  className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() => handleSaveEditedEventRule(idx)}
-                                  title="確定"
-                                  aria-label="確定"
-                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
-                                >
-                                  <Check className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingRuleIdx(null)}
-                                  title="取消"
-                                  aria-label="取消"
-                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            ) : (
-                              <>
-                                <span className="min-w-0 flex-1 leading-relaxed text-slate-800 break-words [overflow-wrap:anywhere]">
-                                  {rule}
-                                </span>
-                                <div className="flex shrink-0 items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingRuleIdx(idx);
-                                      setEditingRuleText(rule);
-                                    }}
-                                    title="編輯規則"
-                                    aria-label="編輯規則"
-                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                                  >
-                                    <Edit3 className="h-3.5 w-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteEventRule(idx)}
-                                    title="刪除規則"
-                                    aria-label="刪除規則"
-                                    className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                  >
-                                    <Trash2 className="h-3.5 w-3.5" />
-                                  </button>
-                                </div>
-                              </>
-                            )}
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
       <RestoreArchivedModal
         open={restoreOpen}
         title="還原今日活動（已發佈／已刪除）"

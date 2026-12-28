@@ -574,6 +574,22 @@ export const AMAZON_CREATORS_SEARCH_CATEGORIES: ReadonlyArray<{
   { value: "OfficeProducts", label: "辦公文具" },
   { value: "VideoGames", label: "電玩遊戲" },
   { value: "Books", label: "圖書" },
+  { value: "LuxuryBeauty", label: "奢華美妝" },
+  { value: "Jewelry", label: "珠寶首飾" },
+  { value: "Watches", label: "手錶腕錶" },
+  { value: "Industrial", label: "工業科研" },
+  { value: "MusicalInstruments", label: "樂器音響" },
+  { value: "Software", label: "軟體程式" },
+  { value: "MobileApps", label: "應用程式" },
+  { value: "KindleStore", label: "Kindle 電子書" },
+  { value: "ForeignBooks", label: "英文圖書" },
+  { value: "MoviesAndTV", label: "電影與電視" },
+  { value: "Music", label: "音樂專輯" },
+  { value: "Classical", label: "古典音樂" },
+  { value: "VHS", label: "VHS 錄影帶" },
+  { value: "Handmade", label: "手作工藝" },
+  { value: "GiftCards", label: "禮品卡" },
+  { value: "EverythingElse", label: "其他雜項" },
 ];
 
 export const AMAZON_SEARCH_MIN_DISCOUNT_MAX = 99;
@@ -648,6 +664,7 @@ export interface AmazonCreatorsSearchResponse {
 
 export interface SystemStatus {
   crawlerEnabled: boolean;
+  feedClusterEnabled: boolean;
   logRetentionDays: number;
   feedRetentionDays: number;
   threadsSyncLimit: number;

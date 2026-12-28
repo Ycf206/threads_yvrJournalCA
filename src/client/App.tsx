@@ -30,6 +30,7 @@ import { BackToTopButton } from "./components/BackToTopButton";
 import { CommandPalette, type CommandPaletteItem } from "./components/CommandPalette";
 import { ToastContainer, type ToastMessage } from "./components/Toast";
 import { FeedTab } from "./tabs/FeedTab";
+import type { SettingsSubTab } from "./tabs/SettingsTab";
 
 // Lazy-load secondary tabs & editor modals so Tab 1 (資訊) boots with a minimal initial JS bundle
 const PostEditorModal = lazy(() =>
@@ -75,7 +76,7 @@ type TabId =
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("feed");
-  const [feedSettingsSignal, setFeedSettingsSignal] = useState(0);
+  const [settingsSubTab, setSettingsSubTab] = useState<SettingsSubTab>("system");
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authProtected, setAuthProtected] = useState(false);
@@ -223,11 +224,21 @@ export function App() {
       }
       return;
     }
-    setActiveTab(tabId);
     if (tabId === "settings") {
+      setSettingsSubTab("system");
       void loadBootstrap({ silent: true });
     }
+    setActiveTab(tabId);
   }
+
+  const openSettingsSubTab = useCallback(
+    (subTab: SettingsSubTab = "system") => {
+      setSettingsSubTab(subTab);
+      setActiveTab("settings");
+      void loadBootstrap({ silent: true });
+    },
+    [loadBootstrap]
+  );
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -457,11 +468,6 @@ export function App() {
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
   ];
 
-  const openFeedSettings = () => {
-    handleSelectTab("feed");
-    setFeedSettingsSignal((s) => s + 1);
-  };
-
   const adminTabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
     { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
@@ -571,22 +577,49 @@ export function App() {
       onSelect: () => handleSelectTab("analytics"),
     },
     {
-      id: "tab-sources",
-      group: "前往分頁",
-      label: "資訊設定與資訊源",
-      hint: "管理資訊風格清單、爬蟲來源與頻率",
-      keywords: "sources rss crawler 資料來源 資訊源 爬蟲 資訊設定",
-      icon: <Rss className="h-4 w-4" />,
-      onSelect: openFeedSettings,
-    },
-    {
       id: "tab-settings",
       group: "前往分頁",
       label: "系統設定",
-      hint: "Gemini 模型、分台設定與 Token",
-      keywords: "settings gemini threads token 設定",
+      hint: "分台、Gemini 模型、Threads Token 與額度",
+      keywords: "settings system gemini threads token 設定 系統",
       icon: <Settings className="h-4 w-4" />,
-      onSelect: () => handleSelectTab("settings"),
+      onSelect: () => openSettingsSubTab("system"),
+    },
+    {
+      id: "tab-settings-feed",
+      group: "前往分頁",
+      label: "設定：資訊與資訊源",
+      hint: "管理資訊風格清單、爬蟲來源與頻率",
+      keywords: "sources rss crawler 資料來源 資訊源 爬蟲 資訊設定",
+      icon: <Rss className="h-4 w-4" />,
+      onSelect: () => openSettingsSubTab("feed"),
+    },
+    {
+      id: "tab-settings-amazon",
+      group: "前往分頁",
+      label: "設定：Amazon",
+      hint: "Camel 排程、Creators API、預設篩選與風格",
+      keywords: "amazon settings creators camel 設定",
+      icon: <ShoppingBag className="h-4 w-4" />,
+      onSelect: () => openSettingsSubTab("amazon"),
+    },
+    {
+      id: "tab-settings-events",
+      group: "前往分頁",
+      label: "設定：活動風格",
+      hint: "活動帖文風格參考與規則清單",
+      keywords: "events settings style 活動 設定",
+      icon: <CalendarDays className="h-4 w-4" />,
+      onSelect: () => openSettingsSubTab("events"),
+    },
+    {
+      id: "tab-settings-flyer",
+      group: "前往分頁",
+      label: "設定：Flyers 風格",
+      hint: "Flyer 傳單帖文風格參考與規則清單",
+      keywords: "flyer settings style 傳單 設定",
+      icon: <Tag className="h-4 w-4" />,
+      onSelect: () => openSettingsSubTab("flyer"),
     },
     {
       id: "tab-logs",
@@ -628,9 +661,9 @@ export function App() {
               {status && !status.crawlerEnabled && (
                 <button
                   type="button"
-                  onClick={openFeedSettings}
-                  title="排程爬蟲已暫停，點擊開啟資訊設定"
-                  aria-label="排程爬蟲已暫停，點擊開啟資訊設定"
+                  onClick={() => openSettingsSubTab("feed")}
+                  title="排程爬蟲已暫停，點擊開啟設定 → 資訊"
+                  aria-label="排程爬蟲已暫停，點擊開啟設定 → 資訊"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] sm:text-[11px] font-medium text-amber-800 hover:bg-amber-100 transition active:scale-95"
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
@@ -766,17 +799,11 @@ export function App() {
                   onInitialFeedConsumed={handleInitialFeedConsumed}
                   channels={channels}
                   sources={sources}
-                  crawlerEnabled={status.crawlerEnabled}
-                  initialWritingRules={status.geminiWritingRules}
+                  clusterEnabled={status.feedClusterEnabled}
                   refreshSignal={refreshSignal}
-                  openSettingsSignal={feedSettingsSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
-                  onStyleSettingsSaved={handleFeedStyleSaved}
-                  onRefreshSources={async () => {
-                    await loadBootstrap({ silent: true });
-                    setRefreshSignal((s) => s + 1);
-                  }}
+                  onOpenSettings={() => openSettingsSubTab("feed")}
                   onDataMutated={handleDataMutated}
                   notify={notify}
                 />
@@ -789,12 +816,10 @@ export function App() {
                   <EventsTab
                     channels={channels}
                     sources={sources}
-                    initialStyleReference={status.eventStyleReference}
-                    initialWritingRules={status.eventWritingRules}
                     refreshSignal={refreshSignal}
                     removedFeedNotice={removedFeedNotice}
                     onOpenPostComposer={openPostComposer}
-                    onStyleSettingsSaved={handleEventStyleSaved}
+                    onOpenSettings={() => openSettingsSubTab("events")}
                     onDataMutated={handleDataMutated}
                     notify={notify}
                   />
@@ -802,34 +827,26 @@ export function App() {
 
                 {activeTab === "amazon" && (
                   <AmazonTab
-                    initialStyleReference={status.amazonStyleReference}
-                    initialWritingRules={status.amazonWritingRules}
                     initialCamelEnabled={status.amazonCamelEnabled}
                     initialSearchDefaultCategory={status.amazonSearchDefaultCategory}
                     initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
                     initialHistoryRetentionDays={status.amazonHistoryRetentionDays}
                     initialCreatorsState={status.amazonCreators}
-                    secrets={status.secrets}
                     refreshSignal={refreshSignal}
                     removedDealNotice={removedAmazonDealNotice}
                     onOpenAmazonEditor={handleOpenAmazonEditor}
                     onOpenPostComposer={openPostComposer}
-                    onStyleSettingsSaved={handleAmazonStyleSaved}
-                    onRefreshStatus={async () => {
-                      await loadBootstrap({ silent: true });
-                    }}
+                    onOpenSettings={() => openSettingsSubTab("amazon")}
                     notify={notify}
                   />
                 )}
 
                 {activeTab === "flyer" && (
                   <FlyerTab
-                    initialStyleReference={status.flyerStyleReference}
-                    initialWritingRules={status.flyerWritingRules}
                     refreshSignal={refreshSignal}
                     removedFlyerNotice={removedFlyerNotice}
                     onOpenFlyerEditor={(flyer) => setActiveFlyerForEditor(flyer)}
-                    onStyleSettingsSaved={handleFlyerStyleSaved}
+                    onOpenSettings={() => openSettingsSubTab("flyer")}
                     notify={notify}
                   />
                 )}
@@ -853,8 +870,18 @@ export function App() {
                 {activeTab === "settings" && (
                   <SettingsTab
                     channels={channels}
+                    sources={sources}
                     status={status}
-                    onRefresh={loadBootstrap}
+                    activeSubTab={settingsSubTab}
+                    onSubTabChange={setSettingsSubTab}
+                    onRefresh={async () => {
+                      await loadBootstrap({ silent: true });
+                    }}
+                    onDataMutated={handleDataMutated}
+                    onFeedStyleSaved={handleFeedStyleSaved}
+                    onAmazonStyleSaved={handleAmazonStyleSaved}
+                    onEventStyleSaved={handleEventStyleSaved}
+                    onFlyerStyleSaved={handleFlyerStyleSaved}
                     notify={notify}
                   />
                 )}

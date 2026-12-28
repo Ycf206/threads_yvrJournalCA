@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
+  CalendarDays,
   Check,
   CheckCircle2,
+  ClipboardList,
   Copy,
   Database,
   Edit3,
@@ -12,24 +14,49 @@ import {
   KeyRound,
   Layers,
   Loader2,
+  Newspaper,
+  PauseCircle,
   Plus,
   RefreshCw,
+  Rss,
+  Search,
+  Settings,
   ShieldCheck,
+  ShoppingBag,
+  Sparkles,
+  Tag,
   Trash2,
   X,
   XCircle,
   Zap,
 } from "lucide-react";
 import {
+  AMAZON_CREATORS_SEARCH_CATEGORIES,
+  AMAZON_HISTORY_RETENTION_MAX_DAYS,
+  AMAZON_SEARCH_MIN_DISCOUNT_MAX,
   GEMINI_MODELS,
   THINKING_LEVEL_LABELS,
+  type AmazonCaSearchIndex,
+  type AmazonCreatorsRuntimeState,
   type Channel,
+  type DataSource,
   type SystemStatus,
   type ThinkingLevel,
 } from "../../shared/types";
 import { api } from "../api";
+import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
 import { FileSearchStatusCard } from "../components/FileSearchStatusCard";
-import { formatVancouverTime } from "../utils";
+import {
+  formatVancouverTime,
+  readAmazonAutoGeneratePref,
+  writeAmazonAutoGeneratePref,
+} from "../utils";
+
+const SourcesTab = lazy(() =>
+  import("./SourcesTab").then((m) => ({ default: m.SourcesTab }))
+);
+
+export type SettingsSubTab = "system" | "feed" | "amazon" | "events" | "flyer";
 
 const LOG_RETENTION_OPTIONS = [1, 3];
 
@@ -37,15 +64,213 @@ function normalizeLogRetention(days: number): number {
   return days <= 1 ? 1 : 3;
 }
 
+const SUB_TABS: Array<{
+  id: SettingsSubTab;
+  label: string;
+  icon: ReactNode;
+}> = [
+  { id: "system", label: "系統", icon: <Settings className="h-3.5 w-3.5" /> },
+  { id: "feed", label: "資訊", icon: <Newspaper className="h-3.5 w-3.5" /> },
+  { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-3.5 w-3.5" /> },
+  { id: "events", label: "活動", icon: <CalendarDays className="h-3.5 w-3.5" /> },
+  { id: "flyer", label: "Flyers", icon: <Tag className="h-3.5 w-3.5" /> },
+];
+
 interface SettingsTabProps {
   channels: Channel[];
+  sources: DataSource[];
   status: SystemStatus;
+  activeSubTab: SettingsSubTab;
+  onSubTabChange: (sub: SettingsSubTab) => void;
   onRefresh: () => Promise<void>;
+  onDataMutated: () => void;
+  onFeedStyleSaved: (next: { writingRules: string[] }) => void;
+  onAmazonStyleSaved: (nextStyle: string, nextRules: string[]) => void;
+  onEventStyleSaved: (nextStyle: string, nextRules: string[]) => void;
+  onFlyerStyleSaved: (nextStyle: string, nextRules: string[]) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTabProps) {
-  // API, Model & Database Settings
+export function SettingsTab({
+  channels,
+  sources,
+  status,
+  activeSubTab,
+  onSubTabChange,
+  onRefresh,
+  onDataMutated,
+  onFeedStyleSaved,
+  onAmazonStyleSaved,
+  onEventStyleSaved,
+  onFlyerStyleSaved,
+  notify,
+}: SettingsTabProps) {
+  const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
+  const savedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (savedTimerRef.current) window.clearTimeout(savedTimerRef.current);
+    };
+  }, []);
+
+  const markAutoSave = useCallback((state: "idle" | "saving" | "saved") => {
+    if (savedTimerRef.current) {
+      window.clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+    setAutoSaveState(state);
+    if (state === "saved") {
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null;
+        setAutoSaveState((cur) => (cur === "saved" ? "idle" : cur));
+      }, 1800);
+    }
+  }, []);
+
+  return (
+    <div className="space-y-4">
+      {/* Unified Settings Sub-tab Navigation Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs">
+        <div
+          role="tablist"
+          aria-label="設定分類"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {SUB_TABS.map((tab) => {
+            const active = activeSubTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSubTabChange(tab.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-[0.98] ${
+                  active
+                    ? "bg-slate-900 text-white shadow-2xs"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`}
+              >
+                {tab.icon}
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {autoSaveState !== "idle" && (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-medium text-emerald-700">
+            {autoSaveState === "saving" ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin" /> 儲存中
+              </>
+            ) : (
+              <>
+                <Check className="h-3 w-3" /> 已自動儲存
+              </>
+            )}
+          </span>
+        )}
+      </div>
+
+      {/* Sub-tab 1: 系統 */}
+      {activeSubTab === "system" && (
+        <SystemSettingsPanel
+          channels={channels}
+          status={status}
+          onRefresh={onRefresh}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 2: 資訊 */}
+      {activeSubTab === "feed" && (
+        <FeedSettingsPanel
+          sources={sources}
+          crawlerEnabled={status.crawlerEnabled}
+          feedClusterEnabled={status.feedClusterEnabled}
+          initialWritingRules={status.geminiWritingRules}
+          onFeedStyleSaved={onFeedStyleSaved}
+          onRefreshSources={async () => {
+            await onRefresh();
+            onDataMutated();
+          }}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 3: Amazon */}
+      {activeSubTab === "amazon" && (
+        <AmazonSettingsPanel
+          status={status}
+          onRefresh={onRefresh}
+          onAmazonStyleSaved={onAmazonStyleSaved}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 4: 活動 */}
+      {activeSubTab === "events" && (
+        <StyleSettingsPanel
+          title="活動帖文風格設定"
+          styleKey="eventStyleReference"
+          rulesKey="eventWritingRules"
+          initialStyleReference={status.eventStyleReference}
+          initialWritingRules={status.eventWritingRules}
+          stylePlaceholder="貼上活動帖文範例或排版格式..."
+          rulesLabel="活動帖文生成風格清單"
+          rulePlaceholder="新增活動風格規則..."
+          emptyRulesText="尚未加入風格規則"
+          errorMessage="自動儲存活動風格設定失敗"
+          onSaved={onEventStyleSaved}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 5: Flyers */}
+      {activeSubTab === "flyer" && (
+        <StyleSettingsPanel
+          title="Flyer 帖文風格設定"
+          styleKey="flyerStyleReference"
+          rulesKey="flyerWritingRules"
+          initialStyleReference={status.flyerStyleReference}
+          initialWritingRules={status.flyerWritingRules}
+          stylePlaceholder="貼上 Flyer 傳單帖文範例或排版格式..."
+          rulesLabel="Flyer 帖文生成風格清單"
+          rulePlaceholder="新增 Flyer 風格規則..."
+          emptyRulesText="尚未加入風格規則"
+          errorMessage="自動儲存 Flyer 風格設定失敗"
+          onSaved={onFlyerStyleSaved}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Sub-tab 1: 系統設定                                                          */
+/* -------------------------------------------------------------------------- */
+
+function SystemSettingsPanel({
+  channels,
+  status,
+  onRefresh,
+  markAutoSave,
+  notify,
+}: {
+  channels: Channel[];
+  status: SystemStatus;
+  onRefresh: () => Promise<void>;
+  markAutoSave: (state: "idle" | "saving" | "saved") => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}) {
   const [geminiModel, setGeminiModel] = useState(status.geminiModel);
   const [geminiThinkingLevel, setGeminiThinkingLevel] = useState<ThinkingLevel>(
     status.geminiThinkingLevel || "low"
@@ -61,8 +286,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     normalizeLogRetention(status.logRetentionDays)
   );
 
-  // Subtle auto-save indicator
-  const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [pruningFeed, setPruningFeed] = useState(false);
 
   // Connection Testing & Token Refresh
@@ -90,6 +313,21 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     setLogRetentionDays(normalizeLogRetention(status.logRetentionDays));
   }, [status]);
 
+  const currentModelMeta =
+    GEMINI_MODELS.find((m) => m.id === geminiModel) ?? GEMINI_MODELS[0];
+
+  async function autoSavePatch(patch: Record<string, unknown>) {
+    markAutoSave("saving");
+    try {
+      await api.updateSettings(patch);
+      markAutoSave("saved");
+      await onRefresh();
+    } catch (err) {
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "自動儲存失敗");
+    }
+  }
+
   function commitMaxLength() {
     const parsed = Number.parseInt(defaultMaxLengthInput.trim(), 10);
     if (!Number.isFinite(parsed)) {
@@ -113,24 +351,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     setMaxSourcesPerCronInput(String(clamped));
     if (clamped !== status.maxSourcesPerCron) {
       void autoSavePatch({ maxSourcesPerCron: clamped });
-    }
-  }
-
-  const currentModelMeta =
-    GEMINI_MODELS.find((m) => m.id === geminiModel) ?? GEMINI_MODELS[0];
-
-  async function autoSavePatch(patch: Record<string, unknown>) {
-    setAutoSaveState("saving");
-    try {
-      await api.updateSettings(patch);
-      setAutoSaveState("saved");
-      await onRefresh();
-      setTimeout(() => {
-        setAutoSaveState((cur) => (cur === "saved" ? "idle" : cur));
-      }, 1800);
-    } catch (err) {
-      setAutoSaveState("idle");
-      notify("error", err instanceof Error ? err.message : "自動儲存失敗");
     }
   }
 
@@ -261,24 +481,6 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
 
   return (
     <div className="space-y-4">
-      {/* Subtle floating auto-save status bar when saving/saved */}
-      {autoSaveState !== "idle" && (
-        <div className="flex justify-end">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-[11px] font-medium text-emerald-700">
-            {autoSaveState === "saving" ? (
-              <>
-                <Loader2 className="h-3 w-3 animate-spin" /> 自動儲存中...
-              </>
-            ) : (
-              <>
-                <Check className="h-3 w-3" /> 已自動儲存
-              </>
-            )}
-          </span>
-        </div>
-      )}
-
-      {/* Main 2-Column Grid: Left = Channels, Right = Gemini API + Threads API + Database & Schedule */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
         {/* Left: Channels List */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 lg:col-span-5">
@@ -397,7 +599,7 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
           </div>
         </section>
 
-        {/* Right: Gemini API, Threads API, and Database & Schedule (in former Gemini Style position) */}
+        {/* Right: Gemini API, Threads API, and Database & Schedule */}
         <div className="space-y-4 lg:col-span-7">
           {/* Card 1: Gemini API */}
           <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
@@ -669,6 +871,893 @@ export function SettingsTab({ channels, status, onRefresh, notify }: SettingsTab
     </div>
   );
 }
+
+/* -------------------------------------------------------------------------- */
+/* Sub-tab 2: 資訊設定（資訊帖文風格清單 + 資訊源管理）                              */
+/* -------------------------------------------------------------------------- */
+
+function FeedSettingsPanel({
+  sources,
+  crawlerEnabled,
+  feedClusterEnabled,
+  initialWritingRules,
+  onFeedStyleSaved,
+  onRefreshSources,
+  markAutoSave,
+  notify,
+}: {
+  sources: DataSource[];
+  crawlerEnabled: boolean;
+  feedClusterEnabled: boolean;
+  initialWritingRules: string[];
+  onFeedStyleSaved: (next: { writingRules: string[] }) => void;
+  onRefreshSources: () => Promise<void>;
+  markAutoSave: (state: "idle" | "saving" | "saved") => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}) {
+  const [clusterEnabled, setClusterEnabled] = useState<boolean>(feedClusterEnabled);
+  const [savingCluster, setSavingCluster] = useState(false);
+  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
+
+  useEffect(() => {
+    setClusterEnabled(feedClusterEnabled);
+  }, [feedClusterEnabled]);
+
+  useEffect(() => {
+    setRulesDraft(initialWritingRules);
+  }, [initialWritingRules]);
+
+  async function handleToggleCluster(next: boolean) {
+    setClusterEnabled(next);
+    setSavingCluster(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ feedClusterEnabled: next });
+      await onRefreshSources();
+      markAutoSave("saved");
+      notify("success", next ? "已開啟相同資訊跨來源整合" : "已關閉相同資訊跨來源整合");
+    } catch (err) {
+      setClusterEnabled(!next);
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新跨來源整合設定失敗");
+    } finally {
+      setSavingCluster(false);
+    }
+  }
+
+  async function handleRulesChange(nextRules: string[]) {
+    const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+    setRulesDraft(cleaned);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ geminiWritingRules: cleaned });
+      onFeedStyleSaved({ writingRules: cleaned });
+      markAutoSave("saved");
+    } catch (err) {
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "自動儲存資訊風格設定失敗");
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
+              <Layers className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">相同資訊跨來源整合</h3>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={clusterEnabled}
+            aria-label="切換相同資訊跨來源整合"
+            disabled={savingCluster}
+            onClick={() => void handleToggleCluster(!clusterEnabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+              clusterEnabled ? "bg-indigo-600" : "bg-slate-300"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                clusterEnabled ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
+        <WritingRulesListEditor
+          label={`資訊帖文風格設定 (${rulesDraft.length})`}
+          rules={rulesDraft}
+          placeholder="新增資訊風格規則..."
+          emptyText="尚未加入風格規則"
+          onChange={(next) => void handleRulesChange(next)}
+        />
+      </section>
+
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2 px-1">
+          <Rss className="h-4 w-4 shrink-0 text-indigo-600" />
+          <h3 className="text-sm font-semibold text-slate-900">
+            資訊源管理 ({sources.length})
+          </h3>
+        </div>
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-10 text-xs text-slate-500">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> 載入資訊源設定中...
+            </div>
+          }
+        >
+          <SourcesTab
+            sources={sources}
+            crawlerEnabled={crawlerEnabled}
+            onRefresh={onRefreshSources}
+            notify={notify}
+          />
+        </Suspense>
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Sub-tab 3: Amazon 設定                                                      */
+/* -------------------------------------------------------------------------- */
+
+function AmazonSettingsPanel({
+  status,
+  onRefresh,
+  onAmazonStyleSaved,
+  markAutoSave,
+  notify,
+}: {
+  status: SystemStatus;
+  onRefresh: () => Promise<void>;
+  onAmazonStyleSaved: (nextStyle: string, nextRules: string[]) => void;
+  markAutoSave: (state: "idle" | "saving" | "saved") => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}) {
+  const [camelEnabled, setCamelEnabled] = useState<boolean>(status.amazonCamelEnabled);
+  const [savingCamelToggle, setSavingCamelToggle] = useState(false);
+  const [creatorsState, setCreatorsState] = useState<AmazonCreatorsRuntimeState>(
+    status.amazonCreators
+  );
+  const [searchDefaultCategory, setSearchDefaultCategory] = useState<AmazonCaSearchIndex>(
+    status.amazonSearchDefaultCategory
+  );
+  const [savingDefaultCategory, setSavingDefaultCategory] = useState(false);
+  const [searchDefaultMinDiscount, setSearchDefaultMinDiscount] = useState<number>(
+    status.amazonSearchDefaultMinDiscount
+  );
+  const [searchDefaultDiscountInput, setSearchDefaultDiscountInput] = useState<string>(
+    String(status.amazonSearchDefaultMinDiscount)
+  );
+  const [savingDefaultDiscount, setSavingDefaultDiscount] = useState(false);
+  const [historyRetentionDays, setHistoryRetentionDays] = useState<number>(
+    status.amazonHistoryRetentionDays
+  );
+  const [historyRetentionInput, setHistoryRetentionInput] = useState<string>(
+    String(status.amazonHistoryRetentionDays)
+  );
+  const [savingHistoryRetention, setSavingHistoryRetention] = useState(false);
+  const [autoGenerateOnOpen, setAutoGenerateOnOpen] = useState<boolean>(() =>
+    readAmazonAutoGeneratePref()
+  );
+
+  const defaultDiscountDebounceRef = useRef<number | null>(null);
+  const historyRetentionDebounceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setCamelEnabled(status.amazonCamelEnabled);
+    setCreatorsState(status.amazonCreators);
+    setSearchDefaultCategory(status.amazonSearchDefaultCategory);
+    setSearchDefaultMinDiscount(status.amazonSearchDefaultMinDiscount);
+    setSearchDefaultDiscountInput(String(status.amazonSearchDefaultMinDiscount));
+    setHistoryRetentionDays(status.amazonHistoryRetentionDays);
+    setHistoryRetentionInput(String(status.amazonHistoryRetentionDays));
+  }, [status]);
+
+  useEffect(() => {
+    return () => {
+      if (defaultDiscountDebounceRef.current) {
+        window.clearTimeout(defaultDiscountDebounceRef.current);
+      }
+      if (historyRetentionDebounceRef.current) {
+        window.clearTimeout(historyRetentionDebounceRef.current);
+      }
+    };
+  }, []);
+
+  async function handleToggleCamelEnabled(next: boolean) {
+    setCamelEnabled(next);
+    setSavingCamelToggle(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ amazonCamelEnabled: next });
+      await onRefresh();
+      markAutoSave("saved");
+      notify(
+        "success",
+        next ? "已開啟 CamelCamelCamel 排程同步" : "已暫停 CamelCamelCamel 排程同步"
+      );
+    } catch (err) {
+      setCamelEnabled(!next);
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新 CamelCamelCamel 設定失敗");
+    } finally {
+      setSavingCamelToggle(false);
+    }
+  }
+
+  async function handleToggleCreatorsEnabled(next: boolean) {
+    const prev = creatorsState;
+    setCreatorsState((curr) => ({
+      ...curr,
+      enabled: next,
+      status: next ? (curr.configured ? "active" : "unconfigured") : "disabled",
+      cooldownUntil: next ? null : curr.cooldownUntil,
+      cooldownReason: next ? null : curr.cooldownReason,
+      lastError: next ? null : curr.lastError,
+    }));
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ amazonCreatorsEnabled: next });
+      await onRefresh();
+      markAutoSave("saved");
+      notify("success", next ? "已啟用 Amazon Creators API" : "已停用 Amazon Creators API");
+    } catch (err) {
+      setCreatorsState(prev);
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新 Amazon Creators API 設定失敗");
+    }
+  }
+
+  async function handleChangeSearchDefaultCategory(next: AmazonCaSearchIndex) {
+    const prev = searchDefaultCategory;
+    setSearchDefaultCategory(next);
+    setSavingDefaultCategory(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ amazonSearchDefaultCategory: next });
+      await onRefresh();
+      markAutoSave("saved");
+      const label =
+        AMAZON_CREATORS_SEARCH_CATEGORIES.find((c) => c.value === next)?.label ?? "全部分類";
+      notify("success", `已將產品搜尋預設分頁設為「${label}」`);
+    } catch (err) {
+      setSearchDefaultCategory(prev);
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新預設分頁失敗");
+    } finally {
+      setSavingDefaultCategory(false);
+    }
+  }
+
+  async function handleChangeSearchDefaultMinDiscount(nextRaw: number) {
+    const next = Math.max(0, Math.min(AMAZON_SEARCH_MIN_DISCOUNT_MAX, Math.round(nextRaw)));
+    if (next === searchDefaultMinDiscount) {
+      setSearchDefaultDiscountInput(String(next));
+      return;
+    }
+    const prev = searchDefaultMinDiscount;
+    setSearchDefaultMinDiscount(next);
+    setSearchDefaultDiscountInput(String(next));
+    setSavingDefaultDiscount(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ amazonSearchDefaultMinDiscount: next });
+      await onRefresh();
+      markAutoSave("saved");
+      const label = next === 0 ? "不限折扣" : `${next}% 以上`;
+      notify("success", `已將產品搜尋預設折扣設為「${label}」`);
+    } catch (err) {
+      setSearchDefaultMinDiscount(prev);
+      setSearchDefaultDiscountInput(String(prev));
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新預設折扣失敗");
+    } finally {
+      setSavingDefaultDiscount(false);
+    }
+  }
+
+  function handleSearchDefaultDiscountInputChange(rawValue: string) {
+    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 2);
+    setSearchDefaultDiscountInput(cleaned);
+    if (defaultDiscountDebounceRef.current) {
+      window.clearTimeout(defaultDiscountDebounceRef.current);
+      defaultDiscountDebounceRef.current = null;
+    }
+    if (cleaned === "") return;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed)) return;
+    defaultDiscountDebounceRef.current = window.setTimeout(() => {
+      defaultDiscountDebounceRef.current = null;
+      void handleChangeSearchDefaultMinDiscount(parsed);
+    }, 550);
+  }
+
+  function commitSearchDefaultDiscountInput(rawValue: string) {
+    if (defaultDiscountDebounceRef.current) {
+      window.clearTimeout(defaultDiscountDebounceRef.current);
+      defaultDiscountDebounceRef.current = null;
+    }
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      setSearchDefaultDiscountInput(String(searchDefaultMinDiscount));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setSearchDefaultDiscountInput(String(searchDefaultMinDiscount));
+      return;
+    }
+    void handleChangeSearchDefaultMinDiscount(parsed);
+  }
+
+  async function handleChangeHistoryRetentionDays(nextRaw: number) {
+    const next = Math.max(0, Math.min(AMAZON_HISTORY_RETENTION_MAX_DAYS, Math.round(nextRaw)));
+    if (next === historyRetentionDays) {
+      setHistoryRetentionInput(String(next));
+      return;
+    }
+    const prev = historyRetentionDays;
+    setHistoryRetentionDays(next);
+    setHistoryRetentionInput(String(next));
+    setSavingHistoryRetention(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ amazonHistoryRetentionDays: next });
+      await onRefresh();
+      markAutoSave("saved");
+      const label = next === 0 ? "永久保留" : `${next} 天`;
+      notify("success", `已將發佈記錄保存期限設為「${label}」`);
+    } catch (err) {
+      setHistoryRetentionDays(prev);
+      setHistoryRetentionInput(String(prev));
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新發佈記錄保存期限失敗");
+    } finally {
+      setSavingHistoryRetention(false);
+    }
+  }
+
+  function handleHistoryRetentionInputChange(rawValue: string) {
+    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 4);
+    setHistoryRetentionInput(cleaned);
+    if (historyRetentionDebounceRef.current) {
+      window.clearTimeout(historyRetentionDebounceRef.current);
+      historyRetentionDebounceRef.current = null;
+    }
+    if (cleaned === "") return;
+    const parsed = Number(cleaned);
+    if (!Number.isFinite(parsed)) return;
+    historyRetentionDebounceRef.current = window.setTimeout(() => {
+      historyRetentionDebounceRef.current = null;
+      void handleChangeHistoryRetentionDays(parsed);
+    }, 550);
+  }
+
+  function commitHistoryRetentionInput(rawValue: string) {
+    if (historyRetentionDebounceRef.current) {
+      window.clearTimeout(historyRetentionDebounceRef.current);
+      historyRetentionDebounceRef.current = null;
+    }
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      setHistoryRetentionInput(String(historyRetentionDays));
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      setHistoryRetentionInput(String(historyRetentionDays));
+      return;
+    }
+    void handleChangeHistoryRetentionDays(parsed);
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Section 1: CamelCamelCamel RSS Schedule Toggle */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-orange-50 p-1.5 text-orange-600">
+              <Rss className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              CamelCamelCamel 優惠清單（RSS 排程）
+            </h3>
+            {camelEnabled ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                排程運行中
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                <PauseCircle className="h-3 w-3" /> 已暫停排程
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={camelEnabled}
+            aria-label="切換 CamelCamelCamel 排程同步"
+            disabled={savingCamelToggle}
+            onClick={() => void handleToggleCamelEnabled(!camelEnabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+              camelEnabled ? "bg-emerald-600" : "bg-slate-300"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                camelEnabled ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      {/* Section 2: Amazon Creators API */}
+      <AmazonCreatorsCard
+        secrets={status.secrets}
+        creatorsState={creatorsState}
+        onToggleEnabled={(enabled) => {
+          void handleToggleCreatorsEnabled(enabled);
+        }}
+        onRefresh={onRefresh}
+        notify={notify}
+      />
+
+      {/* Section 3: Product Search Defaults */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
+              <Search className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">產品搜尋預設設定</h3>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <span>預設分頁</span>
+              <select
+                aria-label="產品搜尋預設分頁"
+                disabled={savingDefaultCategory}
+                value={searchDefaultCategory}
+                onChange={(e) =>
+                  void handleChangeSearchDefaultCategory(e.target.value as AmazonCaSearchIndex)
+                }
+                className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+              >
+                {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => (
+                  <option key={cat.value} value={cat.value}>
+                    {cat.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <span>預設折扣</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                title="0 = 不限"
+                aria-label="產品搜尋預設最低折扣百分比"
+                disabled={savingDefaultDiscount}
+                value={searchDefaultDiscountInput}
+                onChange={(e) => handleSearchDefaultDiscountInputChange(e.target.value)}
+                onBlur={() => commitSearchDefaultDiscountInput(searchDefaultDiscountInput)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitSearchDefaultDiscountInput(searchDefaultDiscountInput);
+                  }
+                }}
+                placeholder="0"
+                className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+              />
+              <span className="font-medium text-slate-600">%</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 4: Publish History Retention */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600">
+              <ClipboardList className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">發佈記錄保存期限</h3>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              title="0 = 永久"
+              aria-label="發佈記錄保存天數"
+              disabled={savingHistoryRetention}
+              value={historyRetentionInput}
+              onChange={(e) => handleHistoryRetentionInputChange(e.target.value)}
+              onBlur={() => commitHistoryRetentionInput(historyRetentionInput)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitHistoryRetentionInput(historyRetentionInput);
+                }
+              }}
+              placeholder="90"
+              className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+            />
+            <span className="text-xs font-medium text-slate-600">天</span>
+          </div>
+        </div>
+      </section>
+
+      {/* Section 5: Auto-Generate Post When Opening Amazon Editor */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-violet-50 p-1.5 text-violet-600">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">開啟編輯器時自動生成帖文</h3>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoGenerateOnOpen}
+            aria-label="切換開啟 Amazon 編輯器時自動生成帖文"
+            onClick={() => {
+              const next = !autoGenerateOnOpen;
+              setAutoGenerateOnOpen(next);
+              writeAmazonAutoGeneratePref(next);
+              notify("success", next ? "已開啟自動生成帖文" : "已關閉自動生成帖文");
+            }}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none ${
+              autoGenerateOnOpen ? "bg-indigo-600" : "bg-slate-300"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                autoGenerateOnOpen ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      {/* Section 6: Amazon Post Style Reference & Writing Rules */}
+      <StyleSettingsPanel
+        title="Amazon 帖文風格設定"
+        styleKey="amazonStyleReference"
+        rulesKey="amazonWritingRules"
+        initialStyleReference={status.amazonStyleReference}
+        initialWritingRules={status.amazonWritingRules}
+        stylePlaceholder="貼上 Amazon 帖文範例或排版格式..."
+        rulesLabel="Amazon 帖文生成風格清單"
+        rulePlaceholder="新增 Amazon 風格規則..."
+        emptyRulesText="尚未加入風格規則"
+        errorMessage="自動儲存 Amazon 風格設定失敗"
+        onSaved={onAmazonStyleSaved}
+        markAutoSave={markAutoSave}
+        notify={notify}
+      />
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Reusable Style Reference + Writing Rules Panel (Amazon / Events / Flyers)  */
+/* -------------------------------------------------------------------------- */
+
+function StyleSettingsPanel({
+  title,
+  styleKey,
+  rulesKey,
+  initialStyleReference,
+  initialWritingRules,
+  stylePlaceholder,
+  rulesLabel,
+  rulePlaceholder,
+  emptyRulesText,
+  errorMessage,
+  onSaved,
+  markAutoSave,
+  notify,
+}: {
+  title: string;
+  styleKey: "amazonStyleReference" | "eventStyleReference" | "flyerStyleReference";
+  rulesKey: "amazonWritingRules" | "eventWritingRules" | "flyerWritingRules";
+  initialStyleReference: string;
+  initialWritingRules: string[];
+  stylePlaceholder: string;
+  rulesLabel: string;
+  rulePlaceholder: string;
+  emptyRulesText: string;
+  errorMessage: string;
+  onSaved: (nextStyle: string, nextRules: string[]) => void;
+  markAutoSave: (state: "idle" | "saving" | "saved") => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}) {
+  const [styleDraft, setStyleDraft] = useState(initialStyleReference);
+  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
+  const debounceRef = useRef<number | null>(null);
+  const latestRef = useRef({ styleDraft, rulesDraft });
+  latestRef.current = { styleDraft, rulesDraft };
+
+  useEffect(() => {
+    setStyleDraft(initialStyleReference);
+  }, [initialStyleReference]);
+
+  useEffect(() => {
+    setRulesDraft(initialWritingRules);
+  }, [initialWritingRules]);
+
+  const persist = useCallback(
+    async (nextStyle: string, nextRules: string[]) => {
+      const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
+      markAutoSave("saving");
+      try {
+        await api.updateSettings({
+          [styleKey]: nextStyle,
+          [rulesKey]: cleaned,
+        });
+        onSaved(nextStyle, cleaned);
+        markAutoSave("saved");
+      } catch (err) {
+        markAutoSave("idle");
+        notify("error", err instanceof Error ? err.message : errorMessage);
+      }
+    },
+    [errorMessage, markAutoSave, notify, onSaved, rulesKey, styleKey]
+  );
+
+  // Flush pending debounced textarea edits if user switches sub-tab or leaves Settings
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+        void persist(latestRef.current.styleDraft, latestRef.current.rulesDraft);
+      }
+    };
+  }, [persist]);
+
+  function scheduleSave(nextStyle: string, nextRules: string[], immediate = false) {
+    if (debounceRef.current) {
+      window.clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+    }
+    if (immediate) {
+      void persist(nextStyle, nextRules);
+      return;
+    }
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      void persist(nextStyle, nextRules);
+    }, 550);
+  }
+
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+      <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="min-w-0 space-y-2 lg:col-span-6">
+          <label className="block text-xs font-semibold text-slate-800">帖文風格參考</label>
+          <textarea
+            rows={10}
+            value={styleDraft}
+            onChange={(e) => {
+              const next = e.target.value;
+              setStyleDraft(next);
+              scheduleSave(next, rulesDraft, false);
+            }}
+            onBlur={() => scheduleSave(styleDraft, rulesDraft, true)}
+            placeholder={stylePlaceholder}
+            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
+          />
+        </div>
+
+        <div className="min-w-0 lg:col-span-6">
+          <WritingRulesListEditor
+            label={`${rulesLabel} (${rulesDraft.length})`}
+            rules={rulesDraft}
+            placeholder={rulePlaceholder}
+            emptyText={emptyRulesText}
+            onChange={(nextRules) => {
+              setRulesDraft(nextRules);
+              scheduleSave(styleDraft, nextRules, true);
+            }}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function WritingRulesListEditor({
+  label,
+  rules,
+  placeholder,
+  emptyText,
+  onChange,
+}: {
+  label: string;
+  rules: string[];
+  placeholder: string;
+  emptyText: string;
+  onChange: (nextRules: string[]) => void;
+}) {
+  const [newRuleText, setNewRuleText] = useState("");
+  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
+  const [editingRuleText, setEditingRuleText] = useState("");
+  const rulesListRef = useRef<HTMLDivElement | null>(null);
+
+  function handleAdd(e: React.FormEvent) {
+    e.preventDefault();
+    const text = newRuleText.trim();
+    if (!text) return;
+    const nextRules = [...rules, text].slice(0, 30);
+    setNewRuleText("");
+    onChange(nextRules);
+    requestAnimationFrame(() => {
+      const el = rulesListRef.current;
+      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    });
+  }
+
+  function handleSaveEdit(index: number) {
+    const text = editingRuleText.trim();
+    const nextRules = !text
+      ? rules.filter((_, i) => i !== index)
+      : rules.map((r, i) => (i === index ? text : r));
+    setEditingRuleIdx(null);
+    onChange(nextRules);
+  }
+
+  function handleDelete(index: number) {
+    const nextRules = rules.filter((_, i) => i !== index);
+    if (editingRuleIdx === index) {
+      setEditingRuleIdx(null);
+    } else if (editingRuleIdx !== null && editingRuleIdx > index) {
+      setEditingRuleIdx(editingRuleIdx - 1);
+    }
+    onChange(nextRules);
+  }
+
+  return (
+    <div className="min-w-0 space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <label className="text-xs font-semibold text-slate-800">{label}</label>
+      </div>
+
+      <form onSubmit={handleAdd} className="flex items-center gap-1.5">
+        <input
+          type="text"
+          value={newRuleText}
+          onChange={(e) => setNewRuleText(e.target.value)}
+          placeholder={placeholder}
+          className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+        />
+        <button
+          type="submit"
+          disabled={!newRuleText.trim()}
+          title="新增規則"
+          aria-label="新增規則"
+          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+        >
+          <Plus className="h-3.5 w-3.5" />
+        </button>
+      </form>
+
+      <div
+        ref={rulesListRef}
+        className="max-h-64 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
+      >
+        {rules.length === 0 ? (
+          <div className="py-6 text-center text-[11px] text-slate-400">{emptyText}</div>
+        ) : (
+          rules.map((rule, idx) => {
+            const isEditing = editingRuleIdx === idx;
+            return (
+              <div
+                key={idx}
+                className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
+              >
+                {isEditing ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={editingRuleText}
+                      onChange={(e) => setEditingRuleText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleSaveEdit(idx);
+                        } else if (e.key === "Escape") {
+                          setEditingRuleIdx(null);
+                        }
+                      }}
+                      className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSaveEdit(idx)}
+                      title="確定"
+                      aria-label="確定"
+                      className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingRuleIdx(null)}
+                      title="取消"
+                      aria-label="取消"
+                      className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <span className="min-w-0 flex-1 leading-relaxed text-slate-800 break-words [overflow-wrap:anywhere]">
+                      {rule}
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingRuleIdx(idx);
+                          setEditingRuleText(rule);
+                        }}
+                        title="編輯規則"
+                        aria-label="編輯規則"
+                        className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(idx)}
+                        title="刪除規則"
+                        aria-label="刪除規則"
+                        className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Quota & Secret Badges                                                       */
+/* -------------------------------------------------------------------------- */
 
 function QuotaCheckCard({ quota }: { quota: SystemStatus["quota"] }) {
   const cardTone =

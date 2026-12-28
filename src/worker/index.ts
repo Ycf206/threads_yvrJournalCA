@@ -385,6 +385,7 @@ async function buildSystemStatusFromData(
 
   return {
     crawlerEnabled: settings.crawler_enabled,
+    feedClusterEnabled: settings.feed_cluster_enabled,
     logRetentionDays: settings.log_retention_days,
     feedRetentionDays: settings.feed_retention_days,
     threadsSyncLimit: settings.threads_sync_limit,
@@ -688,6 +689,7 @@ app.get("/api/status", async (c) => {
 app.put("/api/settings", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Partial<{
     crawlerEnabled: boolean;
+    feedClusterEnabled: boolean;
     logRetentionDays: number;
     feedRetentionDays: number;
     threadsSyncLimit: number;
@@ -718,6 +720,9 @@ app.put("/api/settings", async (c) => {
   let updatedAmazonHistoryRetentionDays: number | null = null;
   if (typeof body.crawlerEnabled === "boolean") {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
+  }
+  if (typeof body.feedClusterEnabled === "boolean") {
+    updates.push(["feed_cluster_enabled", String(body.feedClusterEnabled)]);
   }
   if (typeof body.logRetentionDays === "number") {
     const raw = Math.floor(body.logRetentionDays);

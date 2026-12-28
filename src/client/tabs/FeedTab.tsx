@@ -1,8 +1,6 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Check,
   CheckCheck,
-  Edit3,
   Filter,
   History,
   Layers,
@@ -10,7 +8,6 @@ import {
   Loader2,
   Plus,
   RefreshCw,
-  Rss,
   Search,
   Settings,
   Sparkles,
@@ -30,10 +27,6 @@ import { PaginationBar } from "../components/PaginationBar";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import type { ToastAction } from "../components/Toast";
 import { formatVancouverTime, scrollToListTop } from "../utils";
-
-const SourcesTab = lazy(() =>
-  import("./SourcesTab").then((m) => ({ default: m.SourcesTab }))
-);
 
 const PAGE_SIZE_OPTIONS = [5, 10] as const;
 
@@ -82,14 +75,11 @@ interface FeedTabProps {
   onInitialFeedConsumed?: () => void;
   channels: Channel[];
   sources: DataSource[];
-  crawlerEnabled: boolean;
-  initialWritingRules: string[];
+  clusterEnabled: boolean;
   refreshSignal: number;
-  openSettingsSignal?: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
-  onStyleSettingsSaved: (next: { writingRules: string[] }) => void;
-  onRefreshSources: () => Promise<void>;
+  onOpenSettings: () => void;
   onDataMutated: () => void;
   notify: (
     type: "success" | "error" | "info",
@@ -104,14 +94,11 @@ export const FeedTab = memo(function FeedTab({
   onInitialFeedConsumed,
   channels,
   sources,
-  crawlerEnabled,
-  initialWritingRules,
+  clusterEnabled,
   refreshSignal,
-  openSettingsSignal = 0,
   removedFeedNotice,
   onOpenPostComposer,
-  onStyleSettingsSaved,
-  onRefreshSources,
+  onOpenSettings,
   onDataMutated,
   notify,
 }: FeedTabProps) {
@@ -133,7 +120,6 @@ export const FeedTab = memo(function FeedTab({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(10);
-  const [clusterEnabled, setClusterEnabled] = useState(true);
   const [expandedClusterIds, setExpandedClusterIds] = useState<Record<string, boolean>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollPrevItemsRef = useRef<FeedItem[] | null>(null);
@@ -165,19 +151,11 @@ export const FeedTab = memo(function FeedTab({
     setSelectedIds(new Set());
   }, [page, sourceId, search, pageSize]);
 
-  // Dedicated Feed Style Settings modal
-  const [styleModalOpen, setStyleModalOpen] = useState(false);
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [archivedItems, setArchivedItems] = useState<FeedItem[]>([]);
   const [loadingArchived, setLoadingArchived] = useState(false);
   const [archivedSearch, setArchivedSearch] = useState("");
-  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
-  const [newRuleText, setNewRuleText] = useState("");
-  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
-  const [editingRuleText, setEditingRuleText] = useState("");
-  const [savingStyle, setSavingStyle] = useState(false);
-  const rulesListRef = useRef<HTMLDivElement | null>(null);
 
   const fetchSeqRef = useRef(0);
   // Tracks deleted & published feed_item IDs in this session so in-flight GETs can never resurrect them
@@ -199,83 +177,6 @@ export const FeedTab = memo(function FeedTab({
       onInitialFeedConsumed?.();
     }
   }, [initialFeed, onInitialFeedConsumed]);
-
-  useEffect(() => {
-    if (!styleModalOpen) {
-      setRulesDraft(initialWritingRules);
-    }
-  }, [initialWritingRules, styleModalOpen]);
-
-  const prevOpenSettingsSignalRef = useRef<number>(openSettingsSignal);
-  useEffect(() => {
-    if (openSettingsSignal !== prevOpenSettingsSignalRef.current) {
-      prevOpenSettingsSignalRef.current = openSettingsSignal;
-      setRulesDraft(initialWritingRules);
-      setNewRuleText("");
-      setEditingRuleIdx(null);
-      setStyleModalOpen(true);
-    }
-  }, [openSettingsSignal, initialWritingRules]);
-
-  function openStyleModal() {
-    setRulesDraft(initialWritingRules);
-    setNewRuleText("");
-    setEditingRuleIdx(null);
-    setEditingRuleText("");
-    setStyleModalOpen(true);
-  }
-
-  async function persistFeedRules(nextRules: string[]) {
-    const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
-    setSavingStyle(true);
-    try {
-      await api.updateSettings({
-        geminiWritingRules: cleaned,
-      });
-      onStyleSettingsSaved({
-        writingRules: cleaned,
-      });
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "自動儲存資訊風格設定失敗");
-    } finally {
-      setSavingStyle(false);
-    }
-  }
-
-  function handleAddFeedRule(e: React.FormEvent) {
-    e.preventDefault();
-    const text = newRuleText.trim();
-    if (!text) return;
-    const nextRules = [...rulesDraft, text].slice(0, 30);
-    setRulesDraft(nextRules);
-    setNewRuleText("");
-    void persistFeedRules(nextRules);
-    requestAnimationFrame(() => {
-      const el = rulesListRef.current;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    });
-  }
-
-  function handleSaveEditedFeedRule(index: number) {
-    const text = editingRuleText.trim();
-    const nextRules = !text
-      ? rulesDraft.filter((_, i) => i !== index)
-      : rulesDraft.map((r, i) => (i === index ? text : r));
-    setRulesDraft(nextRules);
-    setEditingRuleIdx(null);
-    void persistFeedRules(nextRules);
-  }
-
-  function handleDeleteFeedRule(index: number) {
-    const nextRules = rulesDraft.filter((_, i) => i !== index);
-    setRulesDraft(nextRules);
-    if (editingRuleIdx === index) {
-      setEditingRuleIdx(null);
-    } else if (editingRuleIdx !== null && editingRuleIdx > index) {
-      setEditingRuleIdx(editingRuleIdx - 1);
-    }
-    void persistFeedRules(nextRules);
-  }
 
   const loadFeed = useCallback(
     async (options?: { silent?: boolean }) => {
@@ -821,10 +722,6 @@ export const FeedTab = memo(function FeedTab({
         : items.map((primary) => ({ primary, related: [] as FeedItem[], sharedTokens: [] as string[] })),
     [clusterEnabled, items]
   );
-  const foldedRelatedCount = useMemo(
-    () => clusteredItems.reduce((sum, c) => sum + c.related.length, 0),
-    [clusteredItems]
-  );
 
   return (
     <div className="space-y-4">
@@ -889,7 +786,7 @@ export const FeedTab = memo(function FeedTab({
 
           <button
             type="button"
-            onClick={openStyleModal}
+            onClick={onOpenSettings}
             title="資訊設定"
             aria-label="資訊設定"
             className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -935,30 +832,6 @@ export const FeedTab = memo(function FeedTab({
               </option>
             ))}
           </select>
-
-          <button
-            type="button"
-            onClick={() => setClusterEnabled((v) => !v)}
-            title={
-              clusterEnabled
-                ? `已開啟跨來源同事件合併${foldedRelatedCount > 0 ? `（已折疊 ${foldedRelatedCount} 則）` : ""}，點擊關閉`
-                : "開啟跨來源同事件合併"
-            }
-            aria-label={clusterEnabled ? "關閉跨來源同事件合併" : "開啟跨來源同事件合併"}
-            aria-pressed={clusterEnabled}
-            className={`relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
-              clusterEnabled
-                ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            <Layers className="h-4 w-4" />
-            {clusterEnabled && foldedRelatedCount > 0 && (
-              <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-indigo-600 px-1 font-mono text-[9px] font-bold leading-none text-white ring-2 ring-white tabular-nums">
-                -{foldedRelatedCount}
-              </span>
-            )}
-          </button>
 
           <button
             type="button"
@@ -1010,7 +883,7 @@ export const FeedTab = memo(function FeedTab({
 
           <button
             type="button"
-            onClick={openStyleModal}
+            onClick={onOpenSettings}
             title="資訊設定"
             aria-label="資訊設定"
             className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
@@ -1184,178 +1057,6 @@ export const FeedTab = memo(function FeedTab({
               className="rounded-none rounded-b-2xl border-0 border-t border-slate-200 bg-slate-50 shadow-none"
             />
           )}
-        </div>
-      )}
-
-      {/* Dedicated Feed Settings Modal (Style Rules + Sources Management) */}
-      {styleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
-          <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-slate-50 shadow-xl">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <Settings className="h-4 w-4 shrink-0 text-indigo-600" />
-                <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
-                  資訊設定
-                </h3>
-                {savingStyle && (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                    <Loader2 className="h-3 w-3 animate-spin" /> 儲存中
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setStyleModalOpen(false)}
-                title="關閉"
-                aria-label="關閉"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-4">
-              {/* Section 1: Dedicated Feed Writing Rules List */}
-              <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-2.5 shadow-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs sm:text-sm font-semibold text-slate-900">
-                    資訊帖文風格設定 ({rulesDraft.length})
-                  </label>
-                </div>
-
-                <form onSubmit={handleAddFeedRule} className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={newRuleText}
-                    onChange={(e) => setNewRuleText(e.target.value)}
-                    placeholder="新增資訊風格規則（例：金額統一標示 CAD、避免誇張標題）..."
-                    className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!newRuleText.trim()}
-                    title="新增規則"
-                    aria-label="新增規則"
-                    className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                  </button>
-                </form>
-
-                <div
-                  ref={rulesListRef}
-                  className="max-h-64 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
-                >
-                  {rulesDraft.length === 0 ? (
-                    <div className="py-6 text-center text-[11px] text-slate-400">
-                      尚未加入資訊專屬風格規則
-                    </div>
-                  ) : (
-                    rulesDraft.map((rule, idx) => {
-                      const isEditing = editingRuleIdx === idx;
-                      return (
-                        <div
-                          key={idx}
-                          className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
-                        >
-                          {isEditing ? (
-                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                              <input
-                                type="text"
-                                autoFocus
-                                value={editingRuleText}
-                                onChange={(e) => setEditingRuleText(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
-                                    e.preventDefault();
-                                    handleSaveEditedFeedRule(idx);
-                                  } else if (e.key === "Escape") {
-                                    setEditingRuleIdx(null);
-                                  }
-                                }}
-                                className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
-                              />
-                              <button
-                                type="button"
-                                onClick={() => handleSaveEditedFeedRule(idx)}
-                                title="確定"
-                                aria-label="確定"
-                                className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingRuleIdx(null)}
-                                title="取消"
-                                aria-label="取消"
-                                className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
-                              >
-                                <X className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <span className="min-w-0 flex-1 leading-relaxed text-slate-800 break-words [overflow-wrap:anywhere]">
-                                {rule}
-                              </span>
-                              <div className="flex shrink-0 items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingRuleIdx(idx);
-                                    setEditingRuleText(rule);
-                                  }}
-                                  title="編輯規則"
-                                  aria-label="編輯規則"
-                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                                >
-                                  <Edit3 className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteFeedRule(idx)}
-                                  title="刪除規則"
-                                  aria-label="刪除規則"
-                                  className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-
-              {/* Section 2: Data Sources Management (資訊源) */}
-              <div className="min-w-0 space-y-2.5">
-                <div className="flex items-center gap-2 px-1">
-                  <Rss className="h-4 w-4 shrink-0 text-indigo-600" />
-                  <h4 className="text-xs sm:text-sm font-semibold text-slate-900">
-                    資訊源管理 ({sources.length})
-                  </h4>
-                </div>
-                <Suspense
-                  fallback={
-                    <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-10 text-xs text-slate-500">
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" /> 載入資訊源設定中...
-                    </div>
-                  }
-                >
-                  <SourcesTab
-                    sources={sources}
-                    crawlerEnabled={crawlerEnabled}
-                    onRefresh={onRefreshSources}
-                    notify={notify}
-                  />
-                </Suspense>
-              </div>
-            </div>
-          </div>
         </div>
       )}
 
