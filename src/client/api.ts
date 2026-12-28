@@ -158,6 +158,7 @@ export const api = {
       expiresAt: string;
       username: string | null;
       userId: string | null;
+      mode?: "exchanged" | "direct_long_lived";
     }>("/api/threads/exchange-short-token", {
       method: "POST",
       body: JSON.stringify({ shortLivedToken }),

@@ -436,64 +436,99 @@ export async function exchangeShortLivedThreadsToken(
   expiresAt: string;
   username: string | null;
   userId: string | null;
+  mode: "exchanged" | "direct_long_lived";
 }> {
-  const appSecret = env.THREADS_APP_SECRET?.trim();
-  if (!appSecret) {
-    throw new Error("尚未設定 THREADS_APP_SECRET，無法執行短期 Token 換取長效憑證。");
-  }
   const cleanToken = shortLivedToken.trim();
   if (!cleanToken) {
-    throw new Error("請提供有效的短期 Token。");
+    throw new Error("請提供有效的 Threads 用戶憑證或短期 Token。");
   }
 
-  const exchangeUrl = `${THREADS_API_ROOT}/access_token?grant_type=th_exchange_token&client_secret=${encodeURIComponent(appSecret)}&access_token=${encodeURIComponent(cleanToken)}`;
-  const resp = await fetch(exchangeUrl, { signal: AbortSignal.timeout(15_000) });
+  const appSecret = env.THREADS_APP_SECRET?.trim();
+  let finalToken: string | null = null;
+  let expiresInSeconds = 5_184_000; // Default 60 days
+  let mode: "exchanged" | "direct_long_lived" = "exchanged";
+  let exchangeError: string | null = null;
 
-  if (!resp.ok) {
-    const errText = (await resp.text()).slice(0, 350);
-    await writeLog(db, "error", "threads", `短期 Token 換取 60 天長效憑證失敗 (HTTP ${resp.status})`, {
-      error: errText,
-    });
-    throw new Error(`換取 60 天長效憑證失敗 (HTTP ${resp.status}): ${errText}`);
+  // Step 1: Try exchanging as a 1-hour short-lived token if app secret is configured
+  if (appSecret) {
+    const exchangeUrl = `${THREADS_API_ROOT}/access_token?grant_type=th_exchange_token&client_secret=${encodeURIComponent(appSecret)}&access_token=${encodeURIComponent(cleanToken)}`;
+    try {
+      const resp = await fetch(exchangeUrl, { signal: AbortSignal.timeout(15_000) });
+      if (resp.ok) {
+        const data = (await resp.json()) as {
+          access_token?: string;
+          token_type?: string;
+          expires_in?: number;
+        };
+        if (data.access_token) {
+          finalToken = data.access_token;
+          expiresInSeconds = Number(data.expires_in ?? 5_184_000);
+          mode = "exchanged";
+        } else {
+          exchangeError = "Threads API 回應缺少 access_token";
+        }
+      } else {
+        const errText = (await resp.text()).slice(0, 350);
+        exchangeError = `HTTP ${resp.status}: ${errText}`;
+      }
+    } catch (err) {
+      exchangeError = err instanceof Error ? err.message : String(err);
+    }
   }
 
-  const data = (await resp.json()) as {
-    access_token?: string;
-    token_type?: string;
-    expires_in?: number;
-  };
-
-  if (!data.access_token) {
-    throw new Error("Threads API 回應缺少 access_token");
-  }
-
-  const expiresInSeconds = Number(data.expires_in ?? 5_184_000);
   let username: string | null = null;
   let userId: string | null = env.THREADS_USER_ID?.trim() ?? null;
 
-  try {
-    const profile = await getThreadsProfile(data.access_token);
-    username = profile.username ?? null;
-    userId = profile.id ?? userId;
-  } catch {
-    // Non-fatal
+  // Step 2: If exchange failed (e.g., token is already a 60-day User Token from Meta User Token Generator)
+  // or THREADS_APP_SECRET is not set, verify the pasted token directly via GET /v1.0/me
+  if (!finalToken) {
+    try {
+      const profile = await getThreadsProfile(cleanToken);
+      finalToken = cleanToken;
+      mode = "direct_long_lived";
+      expiresInSeconds = 5_184_000; // Meta User Token Generator issues 60-day long-lived user tokens
+      username = profile.username ?? null;
+      userId = profile.id ?? userId;
+    } catch (verifyErr) {
+      const verifyMsg = verifyErr instanceof Error ? verifyErr.message : String(verifyErr);
+      const detail = exchangeError ? `${verifyMsg}（短期交換亦失敗：${exchangeError}）` : verifyMsg;
+      await writeLog(db, "error", "threads", `Threads 憑證驗證與套用失敗`, {
+        verifyError: verifyMsg,
+        exchangeError,
+      });
+      throw new Error(`Threads 憑證無效或已過期：${detail}`);
+    }
+  } else {
+    try {
+      const profile = await getThreadsProfile(finalToken);
+      username = profile.username ?? null;
+      userId = profile.id ?? userId;
+    } catch {
+      // Non-fatal after successful token exchange
+    }
   }
 
   const saved = await saveRefreshedThreadsToken(
     db,
     env,
-    data.access_token,
+    finalToken,
     expiresInSeconds,
     username
   );
+  if (userId) {
+    await upsertSetting(db, THREADS_CACHED_USER_ID_KEY, userId);
+  }
   await upsertSetting(db, "auto_refresh_threads_token", "true");
 
   await writeLog(
     db,
     "success",
     "threads",
-    `已將短期 Token 成功轉換為 60 天長效憑證並啟用自動續期${username ? ` (@${username})` : ""}`,
+    mode === "direct_long_lived"
+      ? `已驗證並直接套用 Meta 60 天用戶憑證並啟用自動續期${username ? ` (@${username})` : ""}`
+      : `已將短期 Token 成功轉換為 60 天長效憑證並啟用自動續期${username ? ` (@${username})` : ""}`,
     {
+      mode,
       username,
       userId,
       expiresAt: saved.expiresAt,
@@ -502,11 +537,12 @@ export async function exchangeShortLivedThreadsToken(
   );
 
   return {
-    accessToken: data.access_token,
+    accessToken: finalToken,
     expiresInSeconds,
     expiresAt: saved.expiresAt,
     username,
     userId,
+    mode,
   };
 }
 

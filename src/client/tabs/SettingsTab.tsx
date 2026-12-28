@@ -419,10 +419,16 @@ function SystemSettingsPanel({
       const res = await api.exchangeShortThreadsToken(shortTokenInput.trim());
       setExchangedLongToken(res.accessToken);
       setShortTokenInput("");
-      notify("success", `已換取 60 天長效憑證（至 ${formatVancouverTime(res.expiresAt)}）`);
+      const accountLabel = res.username ? ` @${res.username}` : "";
+      notify(
+        "success",
+        res.mode === "direct_long_lived"
+          ? `已驗證${accountLabel}並套用 60 天用戶憑證（至 ${formatVancouverTime(res.expiresAt)}）`
+          : `已換取${accountLabel} 60 天長效憑證（至 ${formatVancouverTime(res.expiresAt)}）`
+      );
       await onRefresh();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "換取失敗");
+      notify("error", err instanceof Error ? err.message : "驗證或套用憑證失敗");
     } finally {
       setExchangingToken(false);
     }
@@ -759,15 +765,15 @@ function SystemSettingsPanel({
                 type="password"
                 value={shortTokenInput}
                 onChange={(e) => setShortTokenInput(e.target.value)}
-                placeholder="貼上短期 Token 換取 60 天..."
+                placeholder="貼上用戶憑證（60 天）或短期 Token..."
                 className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs focus:border-slate-900 focus:outline-none"
               />
               <button
                 type="button"
                 disabled={exchangingToken || !shortTokenInput.trim()}
                 onClick={() => void handleExchangeShortToken()}
-                title="換取 60 天長效憑證"
-                aria-label="換取 60 天長效憑證"
+                title="驗證並套用 60 天憑證（自動支援用戶憑證／短期 Token）"
+                aria-label="驗證並套用 60 天憑證"
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 {exchangingToken ? (

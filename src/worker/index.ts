@@ -957,7 +957,7 @@ app.post("/api/threads/refresh-token", async (c) => {
 app.post("/api/threads/exchange-short-token", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as { shortLivedToken?: string };
   if (!body.shortLivedToken?.trim()) {
-    return c.json({ ok: false, error: "請輸入短期 Token" }, 400);
+    return c.json({ ok: false, error: "請輸入 Threads 用戶憑證或短期 Token" }, 400);
   }
   try {
     const res = await exchangeShortLivedThreadsToken(
