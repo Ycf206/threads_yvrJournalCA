@@ -1,6 +1,6 @@
 import { EVENT_SOURCE_IDS, type DataSource, type SourceConfig } from "../../shared/types";
 import { writeLog } from "../lib/logger";
-import { getAllSettings } from "../lib/settings";
+import { getAllSettings, parseFeedFilterKeywords } from "../lib/settings";
 import {
   getVancouverDateString,
   getVancouverDayStartUtcIso,
@@ -2463,14 +2463,35 @@ export interface CrawlSourceResult {
   insertedCount: number;
   skippedDuplicates: number;
   skippedOutdated?: number;
+  skippedFiltered?: number;
   error?: string;
+}
+
+function matchesFeedFilterKeywords(
+  candidate: CrawledItemCandidate,
+  lowerKeywords: string[]
+): boolean {
+  if (lowerKeywords.length === 0) return false;
+  const parts: string[] = [candidate.title || "", candidate.summary || ""];
+  const meta = candidate.metadata;
+  if (meta) {
+    if (typeof meta.articleText === "string" && meta.articleText) {
+      parts.push(meta.articleText);
+    }
+    if (typeof meta.description === "string" && meta.description) {
+      parts.push(meta.description);
+    }
+  }
+  const haystack = parts.join("\n").toLowerCase();
+  if (!haystack) return false;
+  return lowerKeywords.some((kw) => haystack.includes(kw));
 }
 
 export async function crawlSingleSource(
   db: D1Database,
   env: WorkerEnv,
   source: DataSource,
-  options?: { manual?: boolean; staggerSlots?: number }
+  options?: { manual?: boolean; staggerSlots?: number; filterKeywords?: string[] }
 ): Promise<CrawlSourceResult> {
   let config: SourceConfig = {};
   try {
@@ -2525,7 +2546,24 @@ export async function crawlSingleSource(
     // while allowing today's, ongoing, and upcoming events (excluding events ended before today)
     const todayDateStr = getVancouverDateString(now);
     const isDedicatedEventSource = (EVENT_SOURCE_IDS as readonly string[]).includes(source.id);
+
+    // Load Feed tab keyword filter list for non-event sources so matched items are never saved
+    let lowerFilterKeywords: string[] = [];
+    if (!isDedicatedEventSource && candidates.length > 0) {
+      let rawKeywords = options?.filterKeywords;
+      if (rawKeywords === undefined) {
+        const settingRow = await db
+          .prepare(`SELECT value FROM settings WHERE key = 'feed_filter_keywords'`)
+          .first<{ value: string }>();
+        rawKeywords = parseFeedFilterKeywords(settingRow?.value);
+      }
+      lowerFilterKeywords = rawKeywords
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+    }
+
     let skippedOutdated = 0;
+    let skippedFiltered = 0;
     const freshCandidates: CrawledItemCandidate[] = [];
     for (const candidate of candidates) {
       if (isDedicatedEventSource && !candidate.isEvent) {
@@ -2552,6 +2590,18 @@ export async function crawlSingleSource(
           candidate.publishedAt = nowIso;
         }
       }
+
+      if (
+        !isDedicatedEventSource &&
+        !isEvent &&
+        !isFlyer &&
+        lowerFilterKeywords.length > 0 &&
+        matchesFeedFilterKeywords(candidate, lowerFilterKeywords)
+      ) {
+        skippedFiltered++;
+        continue;
+      }
+
       freshCandidates.push(candidate);
     }
 
@@ -2769,13 +2819,15 @@ export async function crawlSingleSource(
     }
 
     const skippedDuplicates = freshCandidates.length - toInsert.length;
-    const logMessage = `抓取「${source.name}」完成：新增 ${toInsert.length} 則（重複 ${skippedDuplicates}、過期略過 ${skippedOutdated}）`;
+    const filteredNote = skippedFiltered > 0 ? `、關鍵字過濾 ${skippedFiltered}` : "";
+    const logMessage = `抓取「${source.name}」完成：新增 ${toInsert.length} 則（重複 ${skippedDuplicates}、過期略過 ${skippedOutdated}${filteredNote}）`;
     const logMeta = {
       sourceId: source.id,
       fetchedCount: candidates.length,
       insertedCount: toInsert.length,
       skippedDuplicates,
       skippedOutdated,
+      skippedFiltered,
     };
 
     // Combine inserts, source schedule update, and system log into ONE D1 batch call
@@ -2882,6 +2934,7 @@ export async function crawlSingleSource(
       insertedCount: toInsert.length,
       skippedDuplicates,
       skippedOutdated,
+      skippedFiltered,
     };
   } catch (err) {
     const errMessage = err instanceof Error ? err.message : String(err);
@@ -3133,6 +3186,7 @@ export async function runScheduledCrawl(
       results[idx] = await crawlSingleSource(db, env, task.source, {
         manual: options?.manual,
         staggerSlots: task.staggerSlots,
+        filterKeywords: settings.feed_filter_keywords,
       });
     }
   });

@@ -666,6 +666,7 @@ export interface AmazonCreatorsSearchResponse {
 export interface SystemStatus {
   crawlerEnabled: boolean;
   feedClusterEnabled: boolean;
+  feedFilterKeywords: string[];
   logRetentionDays: number;
   feedRetentionDays: number;
   threadsSyncLimit: number;

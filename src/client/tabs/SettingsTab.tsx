@@ -10,6 +10,7 @@ import {
   Database,
   Edit3,
   Eraser,
+  Filter,
   Gauge,
   KeyRound,
   Layers,
@@ -191,6 +192,7 @@ export function SettingsTab({
           sources={sources}
           crawlerEnabled={status.crawlerEnabled}
           feedClusterEnabled={status.feedClusterEnabled}
+          initialFilterKeywords={status.feedFilterKeywords}
           initialWritingRules={status.geminiWritingRules}
           onFeedStyleSaved={onFeedStyleSaved}
           onRefreshSources={async () => {
@@ -886,6 +888,7 @@ function FeedSettingsPanel({
   sources,
   crawlerEnabled,
   feedClusterEnabled,
+  initialFilterKeywords,
   initialWritingRules,
   onFeedStyleSaved,
   onRefreshSources,
@@ -895,6 +898,7 @@ function FeedSettingsPanel({
   sources: DataSource[];
   crawlerEnabled: boolean;
   feedClusterEnabled: boolean;
+  initialFilterKeywords: string[];
   initialWritingRules: string[];
   onFeedStyleSaved: (next: { writingRules: string[] }) => void;
   onRefreshSources: () => Promise<void>;
@@ -903,6 +907,9 @@ function FeedSettingsPanel({
 }) {
   const [clusterEnabled, setClusterEnabled] = useState<boolean>(feedClusterEnabled);
   const [savingCluster, setSavingCluster] = useState(false);
+  const [filterKeywords, setFilterKeywords] = useState<string[]>(initialFilterKeywords);
+  const [filterInput, setFilterInput] = useState("");
+  const [savingFilter, setSavingFilter] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
 
   useEffect(() => {
@@ -910,8 +917,61 @@ function FeedSettingsPanel({
   }, [feedClusterEnabled]);
 
   useEffect(() => {
+    setFilterKeywords(initialFilterKeywords);
+  }, [initialFilterKeywords]);
+
+  useEffect(() => {
     setRulesDraft(initialWritingRules);
   }, [initialWritingRules]);
+
+  async function persistFilterKeywords(nextList: string[]) {
+    const prev = filterKeywords;
+    setFilterKeywords(nextList);
+    setSavingFilter(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ feedFilterKeywords: nextList });
+      await onRefreshSources();
+      markAutoSave("saved");
+    } catch (err) {
+      setFilterKeywords(prev);
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "自動儲存過濾清單失敗");
+    } finally {
+      setSavingFilter(false);
+    }
+  }
+
+  function handleAddFilterKeyword() {
+    const rawParts = filterInput
+      .split(/[,，、\n]+/)
+      .map((part) => part.trim().slice(0, 120))
+      .filter(Boolean);
+    if (rawParts.length === 0) return;
+
+    const existingLower = new Set(filterKeywords.map((k) => k.toLowerCase()));
+    const next = [...filterKeywords];
+    let added = 0;
+    for (const part of rawParts) {
+      const lower = part.toLowerCase();
+      if (existingLower.has(lower)) continue;
+      if (next.length >= 100) break;
+      existingLower.add(lower);
+      next.push(part);
+      added++;
+    }
+    setFilterInput("");
+    if (added === 0) {
+      notify("info", "該關鍵字已在過濾清單中");
+      return;
+    }
+    void persistFilterKeywords(next);
+  }
+
+  function handleRemoveFilterKeyword(keyword: string) {
+    const next = filterKeywords.filter((k) => k !== keyword);
+    void persistFilterKeywords(next);
+  }
 
   async function handleToggleCluster(next: boolean) {
     setClusterEnabled(next);
@@ -974,6 +1034,86 @@ function FeedSettingsPanel({
             />
           </button>
         </div>
+      </section>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-rose-50 p-1.5 text-rose-600">
+              <Filter className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">
+              過濾清單 ({filterKeywords.length})
+            </h3>
+          </div>
+          {filterKeywords.length > 0 && (
+            <button
+              type="button"
+              disabled={savingFilter}
+              onClick={() => void persistFilterKeywords([])}
+              title="清空所有過濾關鍵字"
+              className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+            >
+              清空
+            </button>
+          )}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleAddFilterKeyword();
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <input
+            type="text"
+            value={filterInput}
+            onChange={(e) => setFilterInput(e.target.value)}
+            placeholder="輸入標題或內文過濾字詞（可用逗號分隔）..."
+            className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={savingFilter || !filterInput.trim()}
+            title="新增過濾字詞"
+            aria-label="新增過濾字詞"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 active:scale-95 transition disabled:opacity-40"
+          >
+            {savingFilter ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Plus className="h-4 w-4" />
+            )}
+          </button>
+        </form>
+
+        {filterKeywords.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 text-center text-xs text-slate-400">
+            尚未設定過濾字詞（命中標題或內文的資訊將自動略過不抓取）
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-1.5">
+            {filterKeywords.map((kw) => (
+              <span
+                key={kw}
+                className="inline-flex max-w-full items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-800"
+              >
+                <span className="truncate">{kw}</span>
+                <button
+                  type="button"
+                  disabled={savingFilter}
+                  onClick={() => handleRemoveFilterKeyword(kw)}
+                  title={`移除「${kw}」`}
+                  aria-label={`移除「${kw}」`}
+                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-rose-500 hover:bg-rose-200/70 hover:text-rose-800 disabled:opacity-40"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">

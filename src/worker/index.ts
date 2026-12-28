@@ -387,6 +387,7 @@ async function buildSystemStatusFromData(
   return {
     crawlerEnabled: settings.crawler_enabled,
     feedClusterEnabled: settings.feed_cluster_enabled,
+    feedFilterKeywords: settings.feed_filter_keywords,
     logRetentionDays: settings.log_retention_days,
     feedRetentionDays: settings.feed_retention_days,
     threadsSyncLimit: settings.threads_sync_limit,
@@ -691,6 +692,7 @@ app.put("/api/settings", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Partial<{
     crawlerEnabled: boolean;
     feedClusterEnabled: boolean;
+    feedFilterKeywords: string[];
     logRetentionDays: number;
     feedRetentionDays: number;
     threadsSyncLimit: number;
@@ -724,6 +726,20 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.feedClusterEnabled === "boolean") {
     updates.push(["feed_cluster_enabled", String(body.feedClusterEnabled)]);
+  }
+  if (Array.isArray(body.feedFilterKeywords)) {
+    const seen = new Set<string>();
+    const cleaned: string[] = [];
+    for (const item of body.feedFilterKeywords) {
+      const kw = String(item ?? "").trim().slice(0, 120);
+      if (!kw) continue;
+      const lower = kw.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      cleaned.push(kw);
+      if (cleaned.length >= 100) break;
+    }
+    updates.push(["feed_filter_keywords", JSON.stringify(cleaned)]);
   }
   if (typeof body.logRetentionDays === "number") {
     const raw = Math.floor(body.logRetentionDays);

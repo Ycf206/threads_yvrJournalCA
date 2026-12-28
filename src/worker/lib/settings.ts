@@ -13,6 +13,7 @@ import type { WorkerEnv } from "../types";
 export interface SettingsMap {
   crawler_enabled: boolean;
   feed_cluster_enabled: boolean;
+  feed_filter_keywords: string[];
   log_retention_days: number;
   feed_retention_days: number;
   threads_sync_limit: number;
@@ -63,6 +64,28 @@ const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
 function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
   const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
   return VALID_THINKING_LEVELS.includes(lower) ? lower : fallback;
+}
+
+export function parseFeedFilterKeywords(rawJson: string | undefined): string[] {
+  if (!rawJson) return [];
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      const clean = String(item ?? "").trim().slice(0, 120);
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clean);
+      if (out.length >= 100) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function parseWritingRules(rawJson: string | undefined, legacyInstruction: string | undefined): string[] {
@@ -143,6 +166,7 @@ export function parseSettingsRows(
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
     feed_cluster_enabled: (raw.get("feed_cluster_enabled") ?? "true") !== "false",
+    feed_filter_keywords: parseFeedFilterKeywords(raw.get("feed_filter_keywords")),
     log_retention_days: logRetentionDays,
     feed_retention_days: feedRetentionDays,
     threads_sync_limit: raw.get("threads_sync_limit") === "0" ? 0 : 100,
