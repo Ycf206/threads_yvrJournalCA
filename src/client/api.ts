@@ -779,6 +779,8 @@ export const api = {
       accountSynced: boolean;
       nextMetricsOffset?: number;
       hasMoreMetrics?: boolean;
+      nextPostsCursor?: string | null;
+      hasMorePosts?: boolean;
       cooldown?: boolean;
       cooldownRemainingSeconds?: number;
       errors: string[];

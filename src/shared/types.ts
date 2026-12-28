@@ -34,7 +34,8 @@ export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string
   { days: 3, label: "最近 3 天" },
 ];
 
-export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [20, 50, 100];
+export const THREADS_SYNC_ALL = 0;
+export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [100, THREADS_SYNC_ALL];
 
 export const DEFAULT_WRITING_RULES: readonly string[] = [
   "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",

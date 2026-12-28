@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
+  THREADS_SYNC_ALL,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
   type Post,
@@ -63,8 +64,9 @@ function detectChannelIdFromContent(content: string, channels: Channel[]): strin
 }
 
 function normalizeSyncLimit(val: number | undefined): number {
-  if (val && THREADS_SYNC_LIMIT_OPTIONS.includes(val)) return val;
-  return 50;
+  if (val === THREADS_SYNC_ALL) return THREADS_SYNC_ALL;
+  if (typeof val === "number" && THREADS_SYNC_LIMIT_OPTIONS.includes(val)) return val;
+  return 100;
 }
 
 export function PostsTab({
@@ -134,7 +136,9 @@ export function PostsTab({
   );
 
   useEffect(() => {
-    if (defaultSyncLimit) setSyncLimit(normalizeSyncLimit(defaultSyncLimit));
+    if (typeof defaultSyncLimit === "number") {
+      setSyncLimit(normalizeSyncLimit(defaultSyncLimit));
+    }
   }, [defaultSyncLimit]);
 
   const loadPosts = useCallback(async () => {
@@ -184,6 +188,7 @@ export function PostsTab({
 
   async function handleSync(overrideLimit?: number) {
     const targetLimit = normalizeSyncLimit(overrideLimit ?? syncLimit);
+    const isSyncAll = targetLimit === THREADS_SYNC_ALL;
     setSyncing(true);
     try {
       const res = await api.syncAnalytics({ limit: targetLimit });
@@ -195,20 +200,49 @@ export function PostsTab({
         return;
       }
 
+      let totalImportedPosts = res.importedPosts;
       let totalSyncedMetrics = res.syncedPosts;
       const allErrors = [...res.errors];
-      let nextOffset = res.nextMetricsOffset ?? res.syncedPosts;
-      let hasMore = Boolean(res.hasMoreMetrics);
 
-      // For 50 / 100 post syncs, automatically chain lightweight per-post metrics batches
-      // so ALL newest targetLimit posts get fresh likes/views/replies without hitting Worker subrequest limits
+      // When syncing ALL posts, paginate remaining Threads history pages (100 posts/page) safely
+      if (isSyncAll) {
+        let cursor = res.nextPostsCursor ?? null;
+        let hasMoreHistory = Boolean(res.hasMorePosts && cursor);
+        let historyPages = 0;
+        while (hasMoreHistory && cursor && historyPages < 50) {
+          historyPages++;
+          try {
+            const pageRes = await api.syncPostsHistoryPage({ after: cursor, limit: 100 });
+            totalImportedPosts += pageRes.importedPosts;
+            cursor = pageRes.nextCursor;
+            hasMoreHistory = Boolean(pageRes.hasMore && cursor);
+            if (pageRes.fetchedCount === 0) break;
+          } catch (histErr) {
+            allErrors.push(
+              histErr instanceof Error ? histErr.message : "同步歷史帖文分頁失敗"
+            );
+            break;
+          }
+        }
+      }
+
+      let nextOffset = res.nextMetricsOffset ?? res.syncedPosts;
+      let hasMoreMetrics = Boolean(res.hasMoreMetrics);
+
+      // Automatically chain lightweight per-post metrics batches without hitting Worker subrequest limits
+      const maxMetricsBatches = isSyncAll ? 40 : 6;
       let batchCount = 0;
-      while (hasMore && nextOffset < targetLimit && batchCount < 6) {
+      while (
+        hasMoreMetrics &&
+        (isSyncAll || nextOffset < targetLimit) &&
+        batchCount < maxMetricsBatches
+      ) {
         batchCount++;
-        const remaining = targetLimit - nextOffset;
+        const batchSize = isSyncAll ? 25 : Math.min(25, targetLimit - nextOffset);
+        if (batchSize <= 0) break;
         const batch = await api.syncPostMetrics({
           offset: nextOffset,
-          limit: Math.min(25, remaining),
+          limit: batchSize,
         });
         totalSyncedMetrics += batch.syncedPosts;
         if (batch.errors.length > 0) {
@@ -216,22 +250,23 @@ export function PostsTab({
         }
         if (batch.processedPosts === 0) break;
         nextOffset = batch.nextOffset;
-        hasMore = batch.hasMore;
+        hasMoreMetrics = batch.hasMore;
       }
 
       const deletedNote =
         typeof res.deletedPosts === "number" && res.deletedPosts > 0
           ? `、移除 ${res.deletedPosts} 篇已刪除帖文`
           : "";
+      const scopeLabel = isSyncAll ? "全部同步" : `最新 ${targetLimit} 篇`;
       if (allErrors.length > 0) {
         notify(
           "info",
-          `同步完成（更新 ${res.importedPosts} 篇${deletedNote}、同步 ${totalSyncedMetrics} 篇數據），有 ${allErrors.length} 項提醒`
+          `同步完成（${scopeLabel}：更新 ${totalImportedPosts} 篇${deletedNote}、同步 ${totalSyncedMetrics} 篇數據），有 ${allErrors.length} 項提醒`
         );
       } else {
         notify(
           "success",
-          `已同步 Threads（最新 ${targetLimit} 篇）：更新 ${res.importedPosts} 篇${deletedNote}、同步 ${totalSyncedMetrics} 篇數據`
+          `已同步 Threads（${scopeLabel}）：更新 ${totalImportedPosts} 篇${deletedNote}、同步 ${totalSyncedMetrics} 篇數據`
         );
       }
       setPage(1);
@@ -678,7 +713,7 @@ export function PostsTab({
             >
               {THREADS_SYNC_LIMIT_OPTIONS.map((n) => (
                 <option key={n} value={n}>
-                  {n} 篇
+                  {n === THREADS_SYNC_ALL ? "全部同步" : `${n} 篇`}
                 </option>
               ))}
             </select>

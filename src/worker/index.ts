@@ -735,8 +735,8 @@ app.put("/api/settings", async (c) => {
     updates.push(["feed_retention_days", "1"]);
   }
   if (typeof body.threadsSyncLimit === "number") {
-    const capped = Math.max(10, Math.min(100, Math.floor(body.threadsSyncLimit)));
-    updates.push(["threads_sync_limit", String(capped)]);
+    const normalized = body.threadsSyncLimit === 0 ? 0 : 100;
+    updates.push(["threads_sync_limit", String(normalized)]);
   }
   if (typeof body.geminiModel === "string" && body.geminiModel.trim()) {
     const requestedModel = body.geminiModel.trim();
@@ -4269,7 +4269,7 @@ app.post("/api/analytics/sync", async (c) => {
   };
   let syncLimit: number | undefined;
   if (typeof body.limit === "number" && Number.isFinite(body.limit)) {
-    syncLimit = Math.max(10, Math.min(100, Math.floor(body.limit)));
+    syncLimit = body.limit === 0 ? 0 : 100;
     await upsertSetting(c.env.DB, "threads_sync_limit", String(syncLimit));
   }
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;

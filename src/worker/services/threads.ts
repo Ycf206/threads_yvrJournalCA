@@ -1646,6 +1646,8 @@ export async function syncThreadsAnalytics(
   accountSynced: boolean;
   nextMetricsOffset: number;
   hasMoreMetrics: boolean;
+  nextPostsCursor: string | null;
+  hasMorePosts: boolean;
   cooldown?: boolean;
   cooldownRemainingSeconds?: number;
   errors: string[];
@@ -1678,6 +1680,8 @@ export async function syncThreadsAnalytics(
         accountSynced: false,
         nextMetricsOffset: 0,
         hasMoreMetrics: false,
+        nextPostsCursor: null,
+        hasMorePosts: false,
         cooldown: true,
         cooldownRemainingSeconds: remaining,
         errors: [],
@@ -1686,13 +1690,14 @@ export async function syncThreadsAnalytics(
   }
 
   const settings = await getAllSettings(db, env);
-  const syncLimit = Math.max(
-    10,
-    Math.min(100, Math.floor(options?.limit ?? settings.threads_sync_limit ?? 50))
-  );
+  const requestedLimit = options?.limit ?? settings.threads_sync_limit ?? 100;
+  const isSyncAll = requestedLimit === 0;
+  const syncLimit = 100;
   const errors: string[] = [];
   let importedPosts = 0;
   let deletedPosts = 0;
+  let nextPostsCursor: string | null = null;
+  let hasMorePosts = false;
 
   const userId = await resolveThreadsUserId(db, env, tokenInfo.token);
 
@@ -1727,6 +1732,8 @@ export async function syncThreadsAnalytics(
     const remotePosts = remoteRes.posts;
     const channels = channelsRes.results;
     const localPosts = localPostsRes.results ?? [];
+    nextPostsCursor = remoteRes.nextCursor;
+    hasMorePosts = !remoteRes.reachedEnd && Boolean(remoteRes.nextCursor);
 
     const upsertPostStmt = db.prepare(
       `INSERT INTO posts (
@@ -1862,9 +1869,10 @@ export async function syncThreadsAnalytics(
     db,
     errors.length > 0 ? "warn" : "success",
     "threads",
-    `已同步 Threads（上限 ${syncLimit} 篇）：更新 ${importedPosts} 篇帖文${deletedNote}、同步 ${metricsBatch.syncedPosts} 篇最新數據${accountSynced ? "及帳號分析" : ""}`,
+    `已同步 Threads（${isSyncAll ? "全部同步" : `上限 ${syncLimit} 篇`}）：更新 ${importedPosts} 篇帖文${deletedNote}、同步 ${metricsBatch.syncedPosts} 篇最新數據${accountSynced ? "及帳號分析" : ""}`,
     {
-      syncLimit,
+      syncLimit: isSyncAll ? 0 : syncLimit,
+      isSyncAll,
       fromDate,
       toDate,
       importedPosts,
@@ -1884,7 +1892,11 @@ export async function syncThreadsAnalytics(
     syncedPosts: metricsBatch.syncedPosts,
     accountSynced,
     nextMetricsOffset: metricsBatch.nextOffset,
-    hasMoreMetrics: metricsBatch.hasMore && metricsBatch.nextOffset < syncLimit,
+    hasMoreMetrics: isSyncAll
+      ? metricsBatch.hasMore
+      : metricsBatch.hasMore && metricsBatch.nextOffset < syncLimit,
+    nextPostsCursor,
+    hasMorePosts,
     errors,
   };
 }

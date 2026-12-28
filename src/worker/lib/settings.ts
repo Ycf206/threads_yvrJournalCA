@@ -145,7 +145,7 @@ export function parseSettingsRows(
     feed_cluster_enabled: (raw.get("feed_cluster_enabled") ?? "true") !== "false",
     log_retention_days: logRetentionDays,
     feed_retention_days: feedRetentionDays,
-    threads_sync_limit: Math.max(10, Math.min(100, Number(raw.get("threads_sync_limit") ?? "50") || 50)),
+    threads_sync_limit: raw.get("threads_sync_limit") === "0" ? 0 : 100,
     gemini_model: raw.get("gemini_model") || env.GEMINI_DEFAULT_MODEL || "gemini-4-hydrogen",
     gemini_thinking_level: parseThinkingLevel(
       raw.get("gemini_thinking_level") || env.GEMINI_DEFAULT_THINKING_LEVEL,
