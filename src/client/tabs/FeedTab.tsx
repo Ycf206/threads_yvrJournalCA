@@ -762,6 +762,26 @@ export const FeedTab = memo(function FeedTab({
 
           <button
             type="button"
+            onClick={() => {
+              setBatchMode((prev) => {
+                if (prev) setSelectedIds(new Set());
+                return !prev;
+              });
+            }}
+            title={batchMode ? "退出批次選取刪除模式" : "批次選取刪除資訊"}
+            aria-label={batchMode ? "退出批次選取刪除模式" : "批次選取刪除資訊"}
+            aria-pressed={batchMode}
+            className={`inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
+              batchMode
+                ? "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <ListChecks className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             disabled={crawlingAll}
             onClick={handleCrawlNow}
             title="立即手動抓取"
@@ -844,7 +864,7 @@ export const FeedTab = memo(function FeedTab({
             title={batchMode ? "退出批次選取刪除模式" : "批次選取刪除資訊"}
             aria-label={batchMode ? "退出批次選取刪除模式" : "批次選取刪除資訊"}
             aria-pressed={batchMode}
-            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
+            className={`hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
               batchMode
                 ? "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100"
                 : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"

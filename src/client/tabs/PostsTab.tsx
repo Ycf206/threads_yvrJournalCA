@@ -843,7 +843,15 @@ export function PostsTab({
               return (
               <article
                 key={post.id}
+                onClick={(e) => {
+                  if (!batchMode || deletingPost) return;
+                  const target = e.target as HTMLElement | null;
+                  if (target?.closest("button, a, input, select, textarea, label")) return;
+                  toggleSelectPost(post);
+                }}
                 className={`p-3.5 transition space-y-2 ${
+                  batchMode ? "cursor-pointer select-none" : ""
+                } ${
                   isSelected ? "bg-rose-50/45" : "hover:bg-slate-50/60"
                 }`}
               >
