@@ -1092,160 +1092,168 @@ function FeedSettingsPanel({
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
-              <Layers className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-slate-900">相同資訊跨來源整合</h3>
-          </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+        {/* Left column: Grouped Feed Controls + Filter Keywords */}
+        <div className="space-y-4 lg:col-span-5">
+          <section className="rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100">
+            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600 shrink-0">
+                  <Layers className="h-4 w-4" />
+                </div>
+                <h3 className="text-sm font-semibold text-slate-900 truncate">
+                  相同資訊跨來源整合
+                </h3>
+              </div>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={clusterEnabled}
-            aria-label="切換相同資訊跨來源整合"
-            disabled={savingCluster}
-            onClick={() => void handleToggleCluster(!clusterEnabled)}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
-              clusterEnabled ? "bg-indigo-600" : "bg-slate-300"
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                clusterEnabled ? "translate-x-6" : "translate-x-1"
-              }`}
-            />
-          </button>
-        </section>
-
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600">
-              <CalendarDays className="h-4 w-4" />
-            </div>
-            <h3
-              className="text-sm font-semibold text-slate-900 truncate"
-              title="0 天 = 每天清除昨天及更早的資訊（僅保留當日）；N 天 = 保留當日及過去 N 天"
-            >
-              刪除過去項目天數
-            </h3>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              title="0 = 僅保留當日（清除昨日資訊）；上限 30 天"
-              aria-label="刪除過去項目天數"
-              disabled={savingRetention}
-              value={retentionPastDaysInput}
-              onChange={(e) => handleRetentionInputChange(e.target.value)}
-              onBlur={() => commitRetentionInput(retentionPastDaysInput)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitRetentionInput(retentionPastDaysInput);
-                }
-              }}
-              className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-center font-mono text-base sm:text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-            />
-            <span className="text-xs text-slate-500">天</span>
-          </div>
-        </section>
-      </div>
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-rose-50 p-1.5 text-rose-600">
-              <Filter className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              過濾清單 ({filterKeywords.length})
-            </h3>
-          </div>
-          {filterKeywords.length > 0 && (
-            <button
-              type="button"
-              disabled={savingFilter}
-              onClick={() => void persistFilterKeywords([])}
-              title="清空所有過濾關鍵字"
-              className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40"
-            >
-              清空
-            </button>
-          )}
-        </div>
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleAddFilterKeyword();
-          }}
-          className="flex items-center gap-1.5"
-        >
-          <input
-            type="text"
-            value={filterInput}
-            onChange={(e) => setFilterInput(e.target.value)}
-            placeholder="輸入標題或內文過濾字詞（可用逗號分隔）..."
-            className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={savingFilter || !filterInput.trim()}
-            title="新增過濾字詞"
-            aria-label="新增過濾字詞"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 active:scale-95 transition disabled:opacity-40"
-          >
-            {savingFilter ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Plus className="h-4 w-4" />
-            )}
-          </button>
-        </form>
-
-        {filterKeywords.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 text-center text-xs text-slate-400">
-            尚未設定過濾字詞（命中標題或內文的資訊將自動略過不抓取）
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-1.5">
-            {filterKeywords.map((kw) => (
-              <span
-                key={kw}
-                className="inline-flex max-w-full items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-800"
+              <button
+                type="button"
+                role="switch"
+                aria-checked={clusterEnabled}
+                aria-label="切換相同資訊跨來源整合"
+                disabled={savingCluster}
+                onClick={() => void handleToggleCluster(!clusterEnabled)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+                  clusterEnabled ? "bg-indigo-600" : "bg-slate-300"
+                }`}
               >
-                <span className="truncate">{kw}</span>
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    clusterEnabled ? "translate-x-6" : "translate-x-1"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600 shrink-0">
+                  <CalendarDays className="h-4 w-4" />
+                </div>
+                <h3
+                  className="text-sm font-semibold text-slate-900 truncate"
+                  title="0 天 = 每天清除昨天及更早的資訊（僅保留當日）；N 天 = 保留當日及過去 N 天"
+                >
+                  刪除過去項目天數
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  title="0 = 僅保留當日（清除昨日資訊）；上限 30 天"
+                  aria-label="刪除過去項目天數"
+                  disabled={savingRetention}
+                  value={retentionPastDaysInput}
+                  onChange={(e) => handleRetentionInputChange(e.target.value)}
+                  onBlur={() => commitRetentionInput(retentionPastDaysInput)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      commitRetentionInput(retentionPastDaysInput);
+                    }
+                  }}
+                  className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-center font-mono text-base sm:text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                />
+                <span className="text-xs text-slate-500">天</span>
+              </div>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="rounded-lg bg-rose-50 p-1.5 text-rose-600 shrink-0">
+                  <Filter className="h-4 w-4" />
+                </div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  過濾清單 ({filterKeywords.length})
+                </h3>
+              </div>
+              {filterKeywords.length > 0 && (
                 <button
                   type="button"
                   disabled={savingFilter}
-                  onClick={() => handleRemoveFilterKeyword(kw)}
-                  title={`移除「${kw}」`}
-                  aria-label={`移除「${kw}」`}
-                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-rose-500 hover:bg-rose-200/70 hover:text-rose-800 disabled:opacity-40"
+                  onClick={() => void persistFilterKeywords([])}
+                  title="清空所有過濾關鍵字"
+                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40"
                 >
-                  <X className="h-3 w-3" />
+                  清空
                 </button>
-              </span>
-            ))}
-          </div>
-        )}
-      </section>
+              )}
+            </div>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
-        <WritingRulesListEditor
-          label={`資訊帖文風格設定 (${rulesDraft.length})`}
-          rules={rulesDraft}
-          placeholder="新增資訊風格規則..."
-          emptyText="尚未加入風格規則"
-          onChange={(next) => void handleRulesChange(next)}
-        />
-      </section>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleAddFilterKeyword();
+              }}
+              className="flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                value={filterInput}
+                onChange={(e) => setFilterInput(e.target.value)}
+                placeholder="輸入過濾字詞（可用逗號分隔）..."
+                className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={savingFilter || !filterInput.trim()}
+                title="新增過濾字詞"
+                aria-label="新增過濾字詞"
+                className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 active:scale-95 transition disabled:opacity-40"
+              >
+                {savingFilter ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </form>
+
+            {filterKeywords.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 text-center text-xs text-slate-400">
+                尚未設定過濾字詞
+              </p>
+            ) : (
+              <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto overscroll-contain">
+                {filterKeywords.map((kw) => (
+                  <span
+                    key={kw}
+                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-800"
+                  >
+                    <span className="truncate">{kw}</span>
+                    <button
+                      type="button"
+                      disabled={savingFilter}
+                      onClick={() => handleRemoveFilterKeyword(kw)}
+                      title={`移除「${kw}」`}
+                      aria-label={`移除「${kw}」`}
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-rose-500 hover:bg-rose-200/70 hover:text-rose-800 disabled:opacity-40"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Right column: Feed Writing Rules */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:col-span-7">
+          <WritingRulesListEditor
+            label={`資訊帖文風格設定 (${rulesDraft.length})`}
+            rules={rulesDraft}
+            placeholder="新增資訊風格規則..."
+            emptyText="尚未加入風格規則"
+            onChange={(next) => void handleRulesChange(next)}
+          />
+        </section>
+      </div>
 
       <div className="space-y-2.5">
         <div className="flex items-center gap-2 px-1">
@@ -1530,185 +1538,189 @@ function AmazonSettingsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Section 1: CamelCamelCamel RSS Schedule Toggle */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-2.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-orange-50 p-1.5 text-orange-600">
-              <Rss className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-slate-900">
-              CamelCamelCamel 優惠清單（RSS 排程）
-            </h3>
-            {camelEnabled ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                排程運行中
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                <PauseCircle className="h-3 w-3" /> 已暫停排程
-              </span>
-            )}
-          </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
+        {/* Left column: Amazon Creators API + CamelCamelCamel RSS */}
+        <div className="space-y-4 lg:col-span-6">
+          <AmazonCreatorsCard
+            secrets={status.secrets}
+            creatorsState={creatorsState}
+            onToggleEnabled={(enabled) => {
+              void handleToggleCreatorsEnabled(enabled);
+            }}
+            onRefresh={onRefresh}
+            notify={notify}
+          />
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={camelEnabled}
-            aria-label="切換 CamelCamelCamel 排程同步"
-            disabled={savingCamelToggle}
-            onClick={() => void handleToggleCamelEnabled(!camelEnabled)}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
-              camelEnabled ? "bg-emerald-600" : "bg-slate-300"
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                camelEnabled ? "translate-x-6" : "translate-x-1"
-              }`}
-            />
-          </button>
-        </div>
-      </section>
+          <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <div className="rounded-lg bg-orange-50 p-1.5 text-orange-600 shrink-0">
+                  <Rss className="h-4 w-4" />
+                </div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  CamelCamelCamel 排程
+                </h3>
+                {camelEnabled ? (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
+                    運行中
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                    <PauseCircle className="h-3 w-3" /> 已暫停
+                  </span>
+                )}
+              </div>
 
-      {/* Section 2: Amazon Creators API */}
-      <AmazonCreatorsCard
-        secrets={status.secrets}
-        creatorsState={creatorsState}
-        onToggleEnabled={(enabled) => {
-          void handleToggleCreatorsEnabled(enabled);
-        }}
-        onRefresh={onRefresh}
-        notify={notify}
-      />
-
-      {/* Section 3: Product Search Defaults */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
-              <Search className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-slate-900">產品搜尋預設設定</h3>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
-              <span>預設分頁</span>
-              <select
-                aria-label="產品搜尋預設分頁"
-                disabled={savingDefaultCategory}
-                value={searchDefaultCategory}
-                onChange={(e) =>
-                  void handleChangeSearchDefaultCategory(e.target.value as AmazonCaSearchIndex)
-                }
-                className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+              <button
+                type="button"
+                role="switch"
+                aria-checked={camelEnabled}
+                aria-label="切換 CamelCamelCamel 排程同步"
+                disabled={savingCamelToggle}
+                onClick={() => void handleToggleCamelEnabled(!camelEnabled)}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+                  camelEnabled ? "bg-emerald-600" : "bg-slate-300"
+                }`}
               >
-                {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => (
-                  <option key={cat.value} value={cat.value}>
-                    {cat.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                    camelEnabled ? "translate-x-6" : "translate-x-1"
+                  }`}
+                />
+              </button>
+            </div>
+          </section>
+        </div>
 
-            <div className="inline-flex items-center gap-1.5 text-xs text-slate-600">
-              <span>預設折扣</span>
+        {/* Right column: Grouped Search, Retention & Auto-Generate Preferences */}
+        <section className="rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100 lg:col-span-6">
+          {/* Product Search Defaults */}
+          <div className="px-4 py-3.5 space-y-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600 shrink-0">
+                <Search className="h-4 w-4" />
+              </div>
+              <h3 className="text-sm font-semibold text-slate-900">產品搜尋預設設定</h3>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <label className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                <span className="shrink-0">預設分頁</span>
+                <select
+                  aria-label="產品搜尋預設分頁"
+                  disabled={savingDefaultCategory}
+                  value={searchDefaultCategory}
+                  onChange={(e) =>
+                    void handleChangeSearchDefaultCategory(e.target.value as AmazonCaSearchIndex)
+                  }
+                  className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                >
+                  {AMAZON_CREATORS_SEARCH_CATEGORIES.map((cat) => (
+                    <option key={cat.value} value={cat.value}>
+                      {cat.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="flex items-center justify-between sm:justify-end gap-2 text-xs text-slate-600">
+                <span className="shrink-0">預設折扣</span>
+                <div className="inline-flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    title="0 = 不限"
+                    aria-label="產品搜尋預設最低折扣百分比"
+                    disabled={savingDefaultDiscount}
+                    value={searchDefaultDiscountInput}
+                    onChange={(e) => handleSearchDefaultDiscountInputChange(e.target.value)}
+                    onBlur={() => commitSearchDefaultDiscountInput(searchDefaultDiscountInput)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        commitSearchDefaultDiscountInput(searchDefaultDiscountInput);
+                      }
+                    }}
+                    placeholder="0"
+                    className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                  />
+                  <span className="font-medium text-slate-600">%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Publish History Retention */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600 shrink-0">
+                <ClipboardList className="h-4 w-4" />
+              </div>
+              <h3 className="text-sm font-semibold text-slate-900 truncate">發佈記錄保存期限</h3>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
               <input
                 type="text"
                 inputMode="numeric"
                 pattern="[0-9]*"
-                title="0 = 不限"
-                aria-label="產品搜尋預設最低折扣百分比"
-                disabled={savingDefaultDiscount}
-                value={searchDefaultDiscountInput}
-                onChange={(e) => handleSearchDefaultDiscountInputChange(e.target.value)}
-                onBlur={() => commitSearchDefaultDiscountInput(searchDefaultDiscountInput)}
+                title="0 = 永久"
+                aria-label="發佈記錄保存天數"
+                disabled={savingHistoryRetention}
+                value={historyRetentionInput}
+                onChange={(e) => handleHistoryRetentionInputChange(e.target.value)}
+                onBlur={() => commitHistoryRetentionInput(historyRetentionInput)}
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
                     e.preventDefault();
-                    commitSearchDefaultDiscountInput(searchDefaultDiscountInput);
+                    commitHistoryRetentionInput(historyRetentionInput);
                   }
                 }}
-                placeholder="0"
-                className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+                placeholder="90"
+                className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
               />
-              <span className="font-medium text-slate-600">%</span>
+              <span className="text-xs font-medium text-slate-600">天</span>
             </div>
           </div>
-        </div>
-      </section>
 
-      {/* Section 4: Publish History Retention */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600">
-              <ClipboardList className="h-4 w-4" />
+          {/* Auto-Generate Post When Opening Amazon Editor */}
+          <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="rounded-lg bg-violet-50 p-1.5 text-violet-600 shrink-0">
+                <Sparkles className="h-4 w-4" />
+              </div>
+              <h3 className="text-sm font-semibold text-slate-900 truncate">
+                開啟編輯器時自動生成帖文
+              </h3>
             </div>
-            <h3 className="text-sm font-semibold text-slate-900">發佈記錄保存期限</h3>
-          </div>
 
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              title="0 = 永久"
-              aria-label="發佈記錄保存天數"
-              disabled={savingHistoryRetention}
-              value={historyRetentionInput}
-              onChange={(e) => handleHistoryRetentionInputChange(e.target.value)}
-              onBlur={() => commitHistoryRetentionInput(historyRetentionInput)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  commitHistoryRetentionInput(historyRetentionInput);
-                }
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoGenerateOnOpen}
+              aria-label="切換開啟 Amazon 編輯器時自動生成帖文"
+              onClick={() => {
+                const next = !autoGenerateOnOpen;
+                setAutoGenerateOnOpen(next);
+                writeAmazonAutoGeneratePref(next);
+                notify("success", next ? "已開啟自動生成帖文" : "已關閉自動生成帖文");
               }}
-              placeholder="90"
-              className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-            />
-            <span className="text-xs font-medium text-slate-600">天</span>
-          </div>
-        </div>
-      </section>
-
-      {/* Section 5: Auto-Generate Post When Opening Amazon Editor */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-violet-50 p-1.5 text-violet-600">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-slate-900">開啟編輯器時自動生成帖文</h3>
-          </div>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={autoGenerateOnOpen}
-            aria-label="切換開啟 Amazon 編輯器時自動生成帖文"
-            onClick={() => {
-              const next = !autoGenerateOnOpen;
-              setAutoGenerateOnOpen(next);
-              writeAmazonAutoGeneratePref(next);
-              notify("success", next ? "已開啟自動生成帖文" : "已關閉自動生成帖文");
-            }}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none ${
-              autoGenerateOnOpen ? "bg-indigo-600" : "bg-slate-300"
-            }`}
-          >
-            <span
-              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                autoGenerateOnOpen ? "translate-x-6" : "translate-x-1"
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none ${
+                autoGenerateOnOpen ? "bg-indigo-600" : "bg-slate-300"
               }`}
-            />
-          </button>
-        </div>
-      </section>
+            >
+              <span
+                className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                  autoGenerateOnOpen ? "translate-x-6" : "translate-x-1"
+                }`}
+              />
+            </button>
+          </div>
+        </section>
+      </div>
 
-      {/* Section 6: Amazon Post Style Reference & Writing Rules */}
+      {/* Section: Amazon Post Style Reference & Writing Rules (2-column on desktop) */}
       <StyleSettingsPanel
         title="Amazon 帖文風格設定"
         styleKey="amazonStyleReference"
@@ -1935,7 +1947,7 @@ function WritingRulesListEditor({
 
       <div
         ref={rulesListRef}
-        className="max-h-64 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
+        className="max-h-64 lg:max-h-72 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
       >
         {rules.length === 0 ? (
           <div className="py-6 text-center text-[11px] text-slate-400">{emptyText}</div>
