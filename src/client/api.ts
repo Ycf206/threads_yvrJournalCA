@@ -84,16 +84,6 @@ export interface EventsResponse {
   lastSyncedAt: string | null;
 }
 
-export interface AmazonDealsResponse {
-  popular: AmazonDeal[];
-  recent: AmazonDeal[];
-  daily: AmazonDeal[];
-  todayDate: string;
-  lastSyncedAt: string | null;
-  camelEnabled?: boolean;
-  creatorsState?: AmazonCreatorsRuntimeState;
-}
-
 export interface FlyersResponse {
   flyers: FlippFlyer[];
   ongoingFlyers: FlippFlyer[];
@@ -422,7 +412,6 @@ export const api = {
     channel_id: string | null;
     feed_item_id: string | null;
     flipp_flyer_id?: string | null;
-    amazon_deal_id?: string | null;
     amazon_publish?: {
       source_type: AmazonPublishSourceType;
       product_title: string;
@@ -450,7 +439,6 @@ export const api = {
       post: Post;
       publishedFeedItemIds?: string[];
       publishedFlyerIds?: string[];
-      publishedAmazonDealIds?: string[];
       publishedRepliesCount?: number;
       replyIds?: string[];
       replyErrors?: string[];
@@ -583,30 +571,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  // Amazon Deals RSS & Generator
-  getAmazonDeals: (params?: { search?: string }) => {
-    const qs = new URLSearchParams();
-    if (params?.search) qs.set("search", params.search);
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<AmazonDealsResponse>(`/api/amazon/deals${suffix}`);
-  },
-  syncAmazonDeals: () =>
-    request<{
-      ok: boolean;
-      todayDate: string;
-      syncedAt: string;
-      prunedExpired: number;
-      enrichedCount?: number;
-      creatorsFallback?: boolean;
-      creatorsState?: AmazonCreatorsRuntimeState;
-      feeds: Record<
-        "popular" | "recent" | "daily",
-        { ok: boolean; fetched: number; inserted: number; error?: string }
-      >;
-    }>("/api/amazon/deals/sync", { method: "POST" }),
+  // Amazon Creators API, Publish History & Generator
   lookupAmazonCreators: (payload: {
     query: string;
-    dealId?: string;
     fallbackPriceSummary?: string;
   }) =>
     request<AmazonCreatorsLookupResponse>("/api/amazon/creators/lookup", {
@@ -630,25 +597,6 @@ export const api = {
   resetAmazonCreatorsCooldown: () =>
     request<{ ok: boolean; creatorsState: AmazonCreatorsRuntimeState }>(
       "/api/amazon/creators/reset-cooldown",
-      { method: "POST" }
-    ),
-  deleteAmazonDeal: (id: string) =>
-    request<{ ok: boolean; deletedIds?: string[] }>(`/api/amazon/deals/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      keepalive: true,
-    }),
-  getArchivedAmazonDeals: (params?: { search?: string; limit?: number }) => {
-    const qs = new URLSearchParams();
-    if (params?.search) qs.set("search", params.search);
-    if (params?.limit) qs.set("limit", String(params.limit));
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<{ deals: AmazonDeal[]; total: number; todayDate: string }>(
-      `/api/amazon/deals/archived${suffix}`
-    );
-  },
-  restoreAmazonDeal: (id: string) =>
-    request<{ ok: boolean; deal: AmazonDeal; restoredIds: string[] }>(
-      `/api/amazon/deals/${encodeURIComponent(id)}/restore`,
       { method: "POST" }
     ),
   getAmazonPublishHistory: (params?: {

@@ -79,12 +79,8 @@ export const EVENT_SOURCE_IDS = [
   "src_active_vancouver_events",
 ] as const;
 
-export type AmazonDealFeedKey = "popular" | "recent" | "daily";
-
 export interface AmazonDeal {
   id: string;
-  feed_key: AmazonDealFeedKey;
-  guid: string;
   asin: string | null;
   title: string;
   price_summary: string;
@@ -92,10 +88,8 @@ export interface AmazonDeal {
   current_price: string | null;
   original_price: string | null;
   deal_badge: string | null;
-  camel_url: string;
   amazon_url: string | null;
   pub_date: string;
-  pub_date_vancouver: string;
   fetched_date: string;
   fetched_at: string;
   status: "new" | "published";
@@ -110,7 +104,7 @@ export interface AmazonDeal {
   features_json?: string | null;
   affiliate_url?: string | null;
   api_enriched_at?: string | null;
-  // Client-only transient Creators API payload when launched directly from Official Search
+  // Client-only transient Creators API payload when launched directly from Product Search
   creators_item?: AmazonCreatorsItemSummary | null;
 }
 
@@ -599,7 +593,7 @@ export const AMAZON_SEARCH_MIN_DISCOUNT_MAX = 99;
 
 export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
 
-export type AmazonPublishSourceType = "camel" | "search" | "manual";
+export type AmazonPublishSourceType = "search" | "manual";
 
 export interface AmazonPublishHistoryItem {
   id: string;
@@ -681,7 +675,6 @@ export interface SystemStatus {
   publishedPostsCount: number;
   amazonStyleReference: string;
   amazonWritingRules: string[];
-  amazonCamelEnabled: boolean;
   amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
   amazonHistoryRetentionDays: number;

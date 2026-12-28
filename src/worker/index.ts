@@ -57,20 +57,13 @@ import {
   runScheduledCrawl,
 } from "./services/crawler";
 import {
-  AMAZON_DEAL_FEEDS,
   getAmazonPublishCountsByAsin,
-  getAmazonTombstoneCutoffDate,
-  isAmazonFeedDue,
   listAmazonPublishHistory,
-  listTodayAmazonDeals,
   pruneExpiredAmazonPublishHistory,
-  syncAmazonDeals,
-} from "./services/amazonDeals";
+} from "./services/amazonHistory";
 import {
-  buildCreatorsPriceSummary,
   computeAmazonCreatorsRuntimeState,
   getAmazonCreatorsRuntimeState,
-  isCreatorsItemOutOfStock,
   lookupAmazonCreatorsItem,
   prewarmAmazonCreatorsFavoriteCategories,
   pruneExpiredAmazonSearchCache,
@@ -410,7 +403,6 @@ async function buildSystemStatusFromData(
     publishedPostsCount,
     amazonStyleReference: settings.amazon_style_reference,
     amazonWritingRules: settings.amazon_writing_rules,
-    amazonCamelEnabled: settings.amazon_camel_enabled,
     amazonSearchDefaultCategory: settings.amazon_search_default_category,
     amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
     amazonHistoryRetentionDays: settings.amazon_history_retention_days,
@@ -747,7 +739,6 @@ app.put("/api/settings", async (c) => {
     geminiWritingRules: string[];
     amazonStyleReference: string;
     amazonWritingRules: string[];
-    amazonCamelEnabled: boolean;
     amazonSearchDefaultCategory: string;
     amazonSearchDefaultMinDiscount: number;
     amazonHistoryRetentionDays: number;
@@ -843,9 +834,6 @@ app.put("/api/settings", async (c) => {
       .filter(Boolean)
       .slice(0, 30);
     updates.push(["amazon_writing_rules", JSON.stringify(cleaned)]);
-  }
-  if (typeof body.amazonCamelEnabled === "boolean") {
-    updates.push(["amazon_camel_enabled", String(body.amazonCamelEnabled)]);
   }
   if (typeof body.amazonSearchDefaultCategory === "string") {
     const cat = body.amazonSearchDefaultCategory.trim();
@@ -2883,39 +2871,40 @@ app.post("/api/posts/:id/restore-source", async (c) => {
     }
   }
 
-  // 3. Match Amazon deal by ASIN in source_url or content
+  // 3. Match Amazon product by ASIN in source_url or content (opens Amazon editor with live Creators API lookup)
   const asinMatch = (trimmedUrl || post.content).match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
   if (asinMatch?.[1]) {
     const asin = asinMatch[1].toUpperCase();
-    const dealRow = await c.env.DB.prepare(
-      `SELECT * FROM amazon_deals WHERE UPPER(asin) = ? ORDER BY fetched_date DESC, fetched_at DESC LIMIT 1`
+    const histRow = await c.env.DB.prepare(
+      `SELECT product_title, product_url FROM amazon_publish_history WHERE UPPER(asin) = ? ORDER BY published_at DESC LIMIT 1`
     )
       .bind(asin)
-      .first<AmazonDeal>();
-    if (dealRow) {
-      const [matchingBatch] = await c.env.DB.batch([
-        c.env.DB.prepare(
-          `SELECT id FROM amazon_deals WHERE fetched_date = ? AND UPPER(asin) = ?`
-        ).bind(dealRow.fetched_date, asin),
-        c.env.DB.prepare(
-          `UPDATE amazon_deals SET is_deleted = 0, deleted_at = NULL, status = 'new' WHERE fetched_date = ? AND UPPER(asin) = ?`
-        ).bind(dealRow.fetched_date, asin),
-      ]);
-      const restoredIds = [
-        ...new Set([
-          dealRow.id,
-          ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
-            .map((r) => r.id)
-            .filter((v): v is string => Boolean(v))),
-        ]),
-      ];
-      return c.json({
-        ok: true,
-        kind: "amazon" as const,
-        deal: { ...dealRow, is_deleted: 0, deleted_at: null, status: "new" },
-        restoredIds,
-      });
-    }
+      .first<{ product_title: string; product_url: string | null }>();
+    const nowIso = new Date().toISOString();
+    const todayDate = getVancouverDateString();
+    const syntheticDeal: AmazonDeal = {
+      id: `creators_${asin}`,
+      asin,
+      title: histRow?.product_title || `Amazon 商品 (${asin})`,
+      price_summary: "",
+      discount_pct: null,
+      current_price: null,
+      original_price: null,
+      deal_badge: null,
+      amazon_url: histRow?.product_url || trimmedUrl || `https://www.amazon.ca/dp/${asin}`,
+      image_url: null,
+      pub_date: nowIso,
+      fetched_date: todayDate,
+      fetched_at: nowIso,
+      status: "new",
+      is_deleted: 0,
+      deleted_at: null,
+    };
+    return c.json({
+      ok: true,
+      kind: "amazon" as const,
+      deal: syntheticDeal,
+    });
   }
 
   // 4. Fallback match feed_items by source_url / canonical dedupe_hash
@@ -3159,82 +3148,9 @@ app.post("/api/gemini/file-search/sync", async (c) => {
 // Amazon Deals RSS (/api/amazon/deals) & Post Generator (/api/amazon/generate)
 // ========================
 
-app.get("/api/amazon/deals", async (c) => {
-  const search = c.req.query("search")?.trim() || "";
-  const now = new Date();
-  const nowMs = now.getTime();
-  const todayDate = getVancouverDateString(now);
-
-  const metaRows = await c.env.DB.prepare(
-    `SELECT key, value FROM system_settings
-     WHERE key IN (
-       'amazon_camel_enabled',
-       'amazon_deals_last_synced_at',
-       'amazon_deals_last_sync_date',
-       'amazon_deals_sync_at_popular',
-       'amazon_deals_sync_at_recent',
-       'amazon_deals_sync_at_daily'
-     )`
-  ).all<{ key: string; value: string }>();
-  const metaMap = new Map(metaRows.results.map((r) => [r.key, r.value]));
-  const camelEnabled = (metaMap.get("amazon_camel_enabled") ?? "false") === "true";
-  let lastSyncedAt = metaMap.get("amazon_deals_last_synced_at") ?? null;
-  const lastSyncDate = metaMap.get("amazon_deals_last_sync_date") ?? null;
-
-  const anyFeedDue =
-    lastSyncDate !== todayDate ||
-    AMAZON_DEAL_FEEDS.some((feed) =>
-      isAmazonFeedDue(metaMap.get(feed.syncSettingKey), feed.syncIntervalMinutes, nowMs)
-    );
-
-  if (camelEnabled && anyFeedDue) {
-    try {
-      const synced = await syncAmazonDeals(c.env.DB, { env: c.env, now, manual: false });
-      lastSyncedAt = synced.syncedAt;
-    } catch (err) {
-      await writeLog(
-        c.env.DB,
-        "warn",
-        "amazon",
-        `自動同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  }
-
-  const [listed, creatorsState] = await Promise.all([
-    listTodayAmazonDeals(c.env.DB, { now, search }),
-    getAmazonCreatorsRuntimeState(c.env.DB, c.env, nowMs),
-  ]);
-  return c.json({
-    ...listed,
-    lastSyncedAt,
-    camelEnabled,
-    creatorsState,
-  });
-});
-
-app.post("/api/amazon/deals/sync", async (c) => {
-  try {
-    const result = await syncAmazonDeals(c.env.DB, { env: c.env, manual: true });
-    if (result.skippedDisabled) {
-      return c.json(
-        { ok: false, error: "CamelCamelCamel 同步目前已暫停，請先於右上角 Amazon 設定開啟後再手動同步" },
-        400
-      );
-    }
-    const creatorsState = await getAmazonCreatorsRuntimeState(c.env.DB, c.env);
-    return c.json({ ok: true, ...result, creatorsState });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    await writeLog(c.env.DB, "error", "amazon", `手動同步 Amazon Deals RSS 失敗：${msg}`);
-    return c.json({ ok: false, error: msg }, 400);
-  }
-});
-
 app.post("/api/amazon/creators/lookup", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     query?: string;
-    dealId?: string;
     fallbackPriceSummary?: string;
   };
   const query = typeof body.query === "string" ? body.query.trim() : "";
@@ -3246,67 +3162,6 @@ app.post("/api/amazon/creators/lookup", async (c) => {
     fallbackPriceSummary:
       typeof body.fallbackPriceSummary === "string" ? body.fallbackPriceSummary : undefined,
   });
-
-  // Best-effort persist fresh price/stock/features/affiliate URL back to today's amazon_deals row
-  if (result.ok && result.item) {
-    try {
-      const item = result.item;
-      const nowIso = new Date().toISOString();
-      const todayDate = getVancouverDateString();
-      const liveSummary = buildCreatorsPriceSummary(item);
-      const outOfStock = isCreatorsItemOutOfStock(item) ? 1 : 0;
-      const featuresJson = item.features.length > 0 ? JSON.stringify(item.features) : null;
-      const discountPct =
-        typeof item.savingsPercent === "number" && item.savingsPercent > 0
-          ? item.savingsPercent
-          : null;
-      const officialTitle = (item.title ?? "").trim().slice(0, 500);
-
-      await c.env.DB.prepare(
-        `UPDATE amazon_deals
-         SET title = CASE WHEN ? != '' AND UPPER(?) != UPPER(COALESCE(asin, '')) THEN ? ELSE title END,
-             image_url = COALESCE(?, image_url),
-             brand = COALESCE(?, brand),
-             availability = ?,
-             is_out_of_stock = ?,
-             merchant_name = COALESCE(?, merchant_name),
-             features_json = COALESCE(?, features_json),
-             affiliate_url = COALESCE(?, affiliate_url),
-             current_price = COALESCE(?, current_price),
-             original_price = COALESCE(?, original_price),
-             discount_pct = COALESCE(?, discount_pct),
-             deal_badge = COALESCE(?, deal_badge),
-             price_summary = CASE WHEN ? != '' THEN ? ELSE price_summary END,
-             api_enriched_at = ?
-         WHERE fetched_date = ? AND (UPPER(asin) = UPPER(?) OR id = ?)`
-      )
-        .bind(
-          officialTitle,
-          officialTitle,
-          officialTitle,
-          item.imageUrl,
-          item.brand,
-          item.availability,
-          outOfStock,
-          item.merchantName,
-          featuresJson,
-          item.detailPageUrl,
-          item.priceDisplay,
-          item.savingBasisDisplay,
-          discountPct,
-          item.dealBadge,
-          liveSummary,
-          liveSummary,
-          nowIso,
-          todayDate,
-          item.asin,
-          typeof body.dealId === "string" ? body.dealId : ""
-        )
-        .run();
-    } catch {
-      // Non-critical D1 cache update; never fail lookup response
-    }
-  }
 
   return c.json(result, 200);
 });
@@ -3345,144 +3200,11 @@ app.post("/api/amazon/creators/reset-cooldown", async (c) => {
   return c.json({ ok: true, creatorsState });
 });
 
-app.delete("/api/amazon/deals/:id", async (c) => {
-  const id = c.req.param("id");
-  const now = new Date().toISOString();
-  const existing = await c.env.DB.prepare(
-    `SELECT id, asin, title, fetched_date FROM amazon_deals WHERE id = ?`
-  )
-    .bind(id)
-    .first<{ id: string; asin: string | null; title: string; fetched_date: string }>();
-
-  if (!existing) {
-    return c.json({ error: "找不到該 Amazon 優惠項目" }, 404);
-  }
-
-  const hasAsin = Boolean(existing.asin?.trim());
-  const matchSql = hasAsin ? `id = ? OR (fetched_date = ? AND asin = ?)` : `id = ?`;
-  const matchParams: unknown[] = hasAsin
-    ? [existing.id, existing.fetched_date, existing.asin]
-    : [existing.id];
-
-  const [matchingBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT id FROM amazon_deals WHERE ${matchSql}`).bind(...matchParams),
-    c.env.DB.prepare(
-      `UPDATE amazon_deals
-       SET is_deleted = 1, deleted_at = COALESCE(deleted_at, ?)
-       WHERE ${matchSql}`
-    ).bind(now, ...matchParams),
-  ]);
-
-  const deletedIds = [
-    ...new Set([
-      existing.id,
-      ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
-        .map((r) => r.id)
-        .filter((v): v is string => Boolean(v))),
-    ]),
-  ];
-
-  return c.json({ ok: true, deletedIds });
-});
-
-app.get("/api/amazon/deals/archived", async (c) => {
-  const search = c.req.query("search")?.trim() || "";
-  const limit = Math.min(60, Math.max(5, Number(c.req.query("limit") ?? 30) || 30));
-  const todayDate = getVancouverDateString();
-
-  const where: string[] = [
-    "(is_deleted = 1 OR status = 'published')",
-    "fetched_date = ?",
-  ];
-  const params: unknown[] = [todayDate];
-
-  if (search) {
-    where.push("(title LIKE ? OR COALESCE(asin, '') LIKE ? OR COALESCE(price_summary, '') LIKE ?)");
-    const pattern = `%${search}%`;
-    params.push(pattern, pattern, pattern);
-  }
-
-  const { results } = await c.env.DB.prepare(
-    `SELECT *
-     FROM amazon_deals
-     WHERE ${where.join(" AND ")}
-     ORDER BY COALESCE(deleted_at, fetched_at) DESC, pub_date DESC
-     LIMIT ?`
-  )
-    .bind(...params, limit * 2)
-    .all<AmazonDeal>();
-
-  const seenKeys = new Set<string>();
-  const deals: AmazonDeal[] = [];
-  for (const row of results ?? []) {
-    const key = row.asin?.trim().toUpperCase() || row.id;
-    if (seenKeys.has(key)) continue;
-    seenKeys.add(key);
-    deals.push(row);
-    if (deals.length >= limit) break;
-  }
-
-  return c.json({ deals, total: deals.length, todayDate });
-});
-
-app.post("/api/amazon/deals/:id/restore", async (c) => {
-  const id = c.req.param("id");
-  const existing = await c.env.DB.prepare(
-    `SELECT * FROM amazon_deals WHERE id = ?`
-  )
-    .bind(id)
-    .first<AmazonDeal>();
-
-  if (!existing) {
-    return c.json({ error: "找不到該 Amazon 優惠項目" }, 404);
-  }
-
-  const hasAsin = Boolean(existing.asin?.trim());
-  const matchSql = hasAsin ? `id = ? OR (fetched_date = ? AND UPPER(asin) = UPPER(?))` : `id = ?`;
-  const matchParams: unknown[] = hasAsin
-    ? [existing.id, existing.fetched_date, existing.asin]
-    : [existing.id];
-
-  const [matchingBatch] = await c.env.DB.batch([
-    c.env.DB.prepare(`SELECT id FROM amazon_deals WHERE ${matchSql}`).bind(...matchParams),
-    c.env.DB.prepare(
-      `UPDATE amazon_deals
-       SET is_deleted = 0, deleted_at = NULL, status = 'new'
-       WHERE ${matchSql}`
-    ).bind(...matchParams),
-  ]);
-
-  const restoredIds = [
-    ...new Set([
-      existing.id,
-      ...(((matchingBatch?.results as Array<{ id?: string }> | undefined) ?? [])
-        .map((r) => r.id)
-        .filter((v): v is string => Boolean(v))),
-    ]),
-  ];
-
-  const restored = await c.env.DB.prepare(`SELECT * FROM amazon_deals WHERE id = ?`)
-    .bind(existing.id)
-    .first<AmazonDeal>();
-
-  await writeLog(
-    c.env.DB,
-    "info",
-    "amazon",
-    `已還原 Amazon 優惠項目以便重新生成：${existing.title.slice(0, 60)}`,
-    { dealId: id, restoredCount: restoredIds.length }
-  );
-
-  return c.json({ ok: true, deal: restored ?? existing, restoredIds });
-});
-
 app.get("/api/amazon/history", async (c) => {
   const search = c.req.query("search")?.trim() || "";
   const rawSourceType = c.req.query("sourceType")?.trim() || "";
   const sourceType: "" | AmazonPublishSourceType =
-    rawSourceType === "camel" || rawSourceType === "search" || rawSourceType === "manual"
-      ? rawSourceType
-      : "";
+    rawSourceType === "search" || rawSourceType === "manual" ? rawSourceType : "";
   const rawSortBy = c.req.query("sortBy")?.trim() || "";
   const sortBy =
     rawSortBy === "oldest" ||
@@ -4176,7 +3898,6 @@ app.post("/api/posts/publish", async (c) => {
       post: res.post,
       publishedFeedItemIds: res.publishedFeedItemIds,
       publishedFlyerIds: res.publishedFlyerIds,
-      publishedAmazonDealIds: res.publishedAmazonDealIds,
       publishedRepliesCount: res.publishedRepliesCount,
       replyIds: res.replyIds,
       replyErrors: res.replyErrors,
@@ -4615,27 +4336,20 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   try {
     const now = new Date();
     const todayDate = getVancouverDateString(now);
-    const amazonTombstoneCutoff = getAmazonTombstoneCutoffDate(now);
-    const [flyerArchivedRes, amazonArchivedRes] = await env.DB.batch([
-      env.DB.prepare(
-        `DELETE FROM flipp_flyers
-         WHERE (is_deleted = 1 OR status = 'published')
-           AND valid_to < ?`
-      ).bind(todayDate),
-      env.DB.prepare(
-        `DELETE FROM amazon_deals
-         WHERE (is_deleted = 1 OR status = 'published')
-           AND fetched_date < ?`
-      ).bind(amazonTombstoneCutoff),
-    ]);
+    const flyerArchivedRes = await env.DB.prepare(
+      `DELETE FROM flipp_flyers
+       WHERE (is_deleted = 1 OR status = 'published')
+         AND valid_to < ?`
+    )
+      .bind(todayDate)
+      .run();
     const purgedFlyers = Number(flyerArchivedRes?.meta?.changes ?? 0);
-    const purgedDeals = Number(amazonArchivedRes?.meta?.changes ?? 0);
-    if (purgedFlyers > 0 || purgedDeals > 0) {
+    if (purgedFlyers > 0) {
       await writeLog(
         env.DB,
         "info",
         "system",
-        `每日排程永久刪除已過期防重複紀錄：Flipp 過期傳單 ${purgedFlyers} 筆、Amazon 超過 7 天歷史優惠 ${purgedDeals} 筆`
+        `每日排程永久刪除已過期防重複紀錄：Flipp 過期傳單 ${purgedFlyers} 筆`
       );
     }
   } catch (err) {
@@ -4659,19 +4373,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
-  // 1.6 Ensure Amazon Deals RSS daily rollover purge & refresh (only when Camel is enabled) + prune expired Amazon publish history
-  if (settings.amazon_camel_enabled) {
-    try {
-      await syncAmazonDeals(env.DB, { env, manual: false });
-    } catch (err) {
-      await writeLog(
-        env.DB,
-        "warn",
-        "amazon",
-        `每日排程同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  }
+  // 1.6 Prune expired Amazon publish history
   if (settings.amazon_history_retention_days > 0) {
     try {
       const prunedHistory = await pruneExpiredAmazonPublishHistory(
@@ -4854,35 +4556,14 @@ export default {
     }
 
     ctx.waitUntil(
-      (async () => {
-        const settings = await getAllSettings(env.DB, env).catch(() => null);
-        const tasks: Array<Promise<unknown>> = [
-          runScheduledCrawl(env.DB, env).catch((err) =>
-            writeLog(
-              env.DB,
-              "error",
-              "crawler",
-              `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
-            )
-          ),
-        ];
-
-        // Skip CamelCamelCamel RSS sync completely when paused to save D1 & Worker subrequests
-        if (settings?.amazon_camel_enabled) {
-          tasks.push(
-            syncAmazonDeals(env.DB, { env, manual: false }).catch((err) =>
-              writeLog(
-                env.DB,
-                "warn",
-                "amazon",
-                `每 10 分鐘同步 Amazon Deals RSS 失敗：${err instanceof Error ? err.message : String(err)}`
-              )
-            )
-          );
-        }
-
-        await Promise.allSettled(tasks);
-      })()
+      runScheduledCrawl(env.DB, env).catch((err) =>
+        writeLog(
+          env.DB,
+          "error",
+          "crawler",
+          `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+        )
+      )
     );
   },
 } satisfies ExportedHandler<WorkerEnv>;

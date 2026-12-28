@@ -32,7 +32,6 @@ export interface SettingsMap {
   gemini_file_search_last_error: string | null;
   amazon_style_reference: string;
   amazon_writing_rules: string[];
-  amazon_camel_enabled: boolean;
   amazon_search_default_category: AmazonCaSearchIndex;
   amazon_search_default_min_discount: number;
   amazon_history_retention_days: number;
@@ -208,7 +207,6 @@ export function parseSettingsRows(
     gemini_file_search_last_error: raw.get("gemini_file_search_last_error")?.trim() || null,
     amazon_style_reference: raw.get("amazon_style_reference") ?? "",
     amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
-    amazon_camel_enabled: (raw.get("amazon_camel_enabled") ?? "false") === "true",
     amazon_search_default_category: (() => {
       const cat = raw.get("amazon_search_default_category")?.trim() || "All";
       const match = AMAZON_CREATORS_SEARCH_CATEGORIES.find((c) => c.value === cat);

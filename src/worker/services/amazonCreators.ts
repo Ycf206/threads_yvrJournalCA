@@ -183,7 +183,7 @@ function isStrictAsin(token: string): boolean {
 /**
  * Extracts one or more ASINs from user input:
  * - Direct ASIN (e.g. "B09B2SBHQK") or comma/whitespace-separated ASINs (up to 10)
- * - Amazon / CamelCamelCamel product URLs containing /dp/ASIN, /gp/product/ASIN, /gp/aw/d/ASIN, /product/ASIN
+ * - Amazon product URLs containing /dp/ASIN, /gp/product/ASIN, /gp/aw/d/ASIN, /product/ASIN
  */
 export function extractAmazonAsinsFromInput(input: string): string[] {
   const trimmed = input.trim();
@@ -907,9 +907,9 @@ export async function recordAmazonCreatorsFailure(
 
   const notice =
     reason === "ineligible"
-      ? `Amazon Creators API 權限／資格異常（${safeMsg}），已自動切換回 CamelCamelCamel 基礎模式 24 小時（可隨時於設定頁重新檢測恢復）`
+      ? `Amazon Creators API 權限／資格異常（${safeMsg}），已暫停呼叫 24 小時（可隨時於設定頁重新檢測恢復）`
       : reason === "rate_limit"
-        ? `Amazon Creators API 觸發速率上限（${safeMsg}），暫停呼叫 2 分鐘並維持基礎模式運作`
+        ? `Amazon Creators API 觸發速率上限（${safeMsg}），暫停呼叫 2 分鐘後自動重試`
         : `Amazon Creators API 暫時異常（${safeMsg}），暫緩 2 分鐘後自動重試`;
 
   await writeLog(db, "warn", "amazon", notice, {
@@ -924,18 +924,18 @@ export async function recordAmazonCreatorsFailure(
 export function describeCreatorsFallbackReason(state: AmazonCreatorsRuntimeState): string | null {
   if (state.status === "active") return null;
   if (state.status === "unconfigured") {
-    return "尚未設定 Amazon Creators API 金鑰，目前以 CamelCamelCamel 基礎模式運作。";
+    return "尚未設定 Amazon Creators API 金鑰，請先於 Cloudflare Secrets 完成設定。";
   }
   if (state.status === "disabled") {
-    return "已在設定頁手動停用 Amazon Creators API，目前以 CamelCamelCamel 基礎模式運作。";
+    return "已在設定頁手動停用 Amazon Creators API，可於「設定 → Amazon」隨時重新啟用。";
   }
   if (state.cooldownReason === "ineligible") {
-    return "Amazon Creators API 目前未符使用資格或權限驗證失敗，已自動降級為 CamelCamelCamel 基礎模式（可於設定頁重新檢測恢復）。";
+    return "Amazon Creators API 目前未符使用資格或權限驗證失敗，已暫時進入冷卻（可於設定頁重新檢測恢復）。";
   }
   if (state.cooldownReason === "rate_limit") {
-    return "Amazon Creators API 暫時達到速率上限，已自動暫緩 2 分鐘並維持基礎模式運作。";
+    return "Amazon Creators API 暫時達到速率上限，已自動暫緩 2 分鐘後恢復。";
   }
-  return "Amazon Creators API 暫時無法連線，已自動切換為 CamelCamelCamel 基礎模式。";
+  return "Amazon Creators API 暫時無法連線，請稍後重試或於設定頁解除冷卻。";
 }
 
 // ========================
@@ -1128,7 +1128,7 @@ function sleepMs(ms: number): Promise<void> {
 /**
  * Batch-enriches up to 30 ASINs (3 batches x 10 ASINs) via Amazon Creators API `getItems`.
  * Respects circuit breaker, 1 TPS rate limit, and Cloudflare Workers Free Tier subrequest caps.
- * Never throws; failures gracefully trigger cooldown so CamelCamelCamel RSS keeps working.
+ * Never throws; failures gracefully trigger cooldown to avoid hitting API rate limits.
  */
 export async function getAmazonCreatorsItemsBatch(
   env: WorkerEnv,

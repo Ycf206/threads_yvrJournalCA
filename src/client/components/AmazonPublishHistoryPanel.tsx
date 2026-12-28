@@ -26,10 +26,6 @@ const SOURCE_META: Record<
   AmazonPublishSourceType,
   { label: string; badgeClass: string }
 > = {
-  camel: {
-    label: "Camel",
-    badgeClass: "bg-orange-100 text-orange-800 border-orange-200/80",
-  },
   search: {
     label: "產品搜尋",
     badgeClass: "bg-indigo-100 text-indigo-800 border-indigo-200/80",
@@ -40,12 +36,16 @@ const SOURCE_META: Record<
   },
 };
 
+const LEGACY_SOURCE_META = {
+  label: "舊記錄",
+  badgeClass: "bg-slate-100 text-slate-600 border-slate-200/80",
+};
+
 const SOURCE_FILTER_OPTIONS: ReadonlyArray<{
   value: "" | AmazonPublishSourceType;
   label: string;
 }> = [
   { value: "", label: "全部來源" },
-  { value: "camel", label: "Camel" },
   { value: "search", label: "產品搜尋" },
   { value: "manual", label: "手動新增" },
 ];
@@ -271,7 +271,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
                 : "尚未有 Amazon 發佈記錄"}
             </p>
             <p className="text-[11px] text-slate-400">
-              從「優惠清單（Camel）」、「產品搜尋」或「手動新增」發佈到 Threads 後，會自動記錄於此清單。
+              從「產品搜尋」或「手動新增」發佈到 Threads 後，會自動記錄於此清單。
             </p>
           </div>
         ) : (
@@ -290,7 +290,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-xs">
                   {items.map((item) => {
-                    const sourceMeta = SOURCE_META[item.source_type] ?? SOURCE_META.manual;
+                    const sourceMeta = SOURCE_META[item.source_type] ?? LEGACY_SOURCE_META;
                     const isDeleting = Boolean(deletingIds[item.id]);
                     return (
                       <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
@@ -374,7 +374,7 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
             {/* Mobile Stacked List */}
             <div className="divide-y divide-slate-100 md:hidden">
               {items.map((item) => {
-                const sourceMeta = SOURCE_META[item.source_type] ?? SOURCE_META.manual;
+                const sourceMeta = SOURCE_META[item.source_type] ?? LEGACY_SOURCE_META;
                 const isDeleting = Boolean(deletingIds[item.id]);
                 return (
                   <article key={item.id} className="p-3.5 space-y-2">

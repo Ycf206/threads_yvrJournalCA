@@ -99,13 +99,6 @@ export function App() {
     seq: 0,
     ids: [],
   });
-  const [removedAmazonDealNotice, setRemovedAmazonDealNotice] = useState<{
-    seq: number;
-    ids: string[];
-  }>({
-    seq: 0,
-    ids: [],
-  });
 
   const handleInitialFeedConsumed = useCallback(() => {
     setInitialFeed(null);
@@ -650,8 +643,8 @@ export function App() {
       id: "tab-settings-amazon",
       group: "前往分頁",
       label: "設定：Amazon",
-      hint: "Camel 排程、Creators API、預設篩選與風格",
-      keywords: "amazon settings creators camel 設定",
+      hint: "Creators API、產品搜尋預設篩選與帖文風格",
+      keywords: "amazon settings creators 設定",
       icon: <ShoppingBag className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("amazon"),
     },
@@ -882,14 +875,11 @@ export function App() {
                 <div className={activeTab === "amazon" ? undefined : "hidden"}>
                   <Suspense fallback={<TabSkeleton />}>
                     <AmazonTab
-                      isActive={activeTab === "amazon"}
-                      initialCamelEnabled={status.amazonCamelEnabled}
                       initialSearchDefaultCategory={status.amazonSearchDefaultCategory}
                       initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
                       initialHistoryRetentionDays={status.amazonHistoryRetentionDays}
                       initialCreatorsState={status.amazonCreators}
                       refreshSignal={refreshSignal}
-                      removedDealNotice={removedAmazonDealNotice}
                       onOpenAmazonEditor={handleOpenAmazonEditor}
                       onOpenPostComposer={openPostComposer}
                       onOpenSettings={openAmazonSettings}
@@ -1089,13 +1079,7 @@ export function App() {
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             amazonCreatorsState={status.amazonCreators}
             onClose={() => setAmazonEditorState({ open: false, deal: null })}
-            onPublished={({ publishedAmazonDealIds }) => {
-              if (publishedAmazonDealIds.length > 0) {
-                setRemovedAmazonDealNotice((prev) => ({
-                  seq: prev.seq + 1,
-                  ids: publishedAmazonDealIds,
-                }));
-              }
+            onPublished={() => {
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);
             }}

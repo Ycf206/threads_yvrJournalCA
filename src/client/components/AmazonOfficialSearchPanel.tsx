@@ -39,7 +39,6 @@ interface AmazonOfficialSearchPanelProps {
   onSelectItemForEditor: (syntheticDeal: AmazonDeal) => void;
   onOpenRoundupComposer?: (draft: PostComposeDraft) => void;
   onStateChange: (nextState: AmazonCreatorsRuntimeState) => void;
-  onSwitchToDeals: () => void;
   onOpenSettings?: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -359,8 +358,6 @@ function toSyntheticDeal(item: AmazonCreatorsItemSummary): AmazonDeal {
   const todayStr = nowIso.slice(0, 10);
   return {
     id: "",
-    feed_key: "popular",
-    guid: item.asin,
     asin: item.asin,
     title: item.title,
     price_summary: buildPriceSummaryFromSummaryItem(item),
@@ -371,10 +368,8 @@ function toSyntheticDeal(item: AmazonCreatorsItemSummary): AmazonDeal {
     current_price: item.priceDisplay,
     original_price: item.savingBasisDisplay,
     deal_badge: item.dealBadge,
-    camel_url: `https://ca.camelcamelcamel.com/product/${item.asin}`,
     amazon_url: `https://www.amazon.ca/dp/${item.asin}`,
     pub_date: nowIso,
-    pub_date_vancouver: todayStr,
     fetched_date: todayStr,
     fetched_at: nowIso,
     status: "new",
@@ -399,7 +394,6 @@ export function AmazonOfficialSearchPanel({
   onSelectItemForEditor,
   onOpenRoundupComposer,
   onStateChange,
-  onSwitchToDeals,
   onOpenSettings,
   notify,
 }: AmazonOfficialSearchPanelProps) {
@@ -1316,8 +1310,8 @@ export function AmazonOfficialSearchPanel({
             )}
           </div>
         </div>
-        <div className="flex flex-wrap justify-end gap-2">
-          {onOpenSettings && (
+        {onOpenSettings && (
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               onClick={onOpenSettings}
@@ -1325,15 +1319,8 @@ export function AmazonOfficialSearchPanel({
             >
               開啟 Amazon 設定
             </button>
-          )}
-          <button
-            type="button"
-            onClick={onSwitchToDeals}
-            className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-          >
-            返回優惠清單
-          </button>
-        </div>
+          </div>
+        )}
       </section>
     );
   }

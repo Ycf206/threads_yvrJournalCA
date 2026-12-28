@@ -13,7 +13,6 @@ import {
   Send,
   ShoppingBag,
   Sparkles,
-  TrendingDown,
   X,
 } from "lucide-react";
 import {
@@ -22,6 +21,7 @@ import {
   type AmazonCreatorsRuntimeState,
   type AmazonDeal,
   type AmazonDealOptions,
+  type AmazonPublishSourceType,
   type AmazonStructuredFields,
   type Channel,
 } from "../../shared/types";
@@ -52,7 +52,7 @@ interface AmazonEditorModalProps {
   r2UploadsConfigured: boolean;
   amazonCreatorsState: AmazonCreatorsRuntimeState;
   onClose: () => void;
-  onPublished: (info: { publishedAmazonDealIds: string[] }) => void;
+  onPublished: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -355,7 +355,6 @@ export function AmazonEditorModal({
       try {
         const res = await api.lookupAmazonCreators({
           query: asinOrUrl,
-          dealId: deal?.id || undefined,
           fallbackPriceSummary: deal?.price_summary || undefined,
         });
         setCreatorsState(res.creatorsState);
@@ -411,7 +410,6 @@ export function AmazonEditorModal({
       }
     },
     [
-      deal?.id,
       deal?.price_summary,
       deal?.current_price,
       deal?.is_out_of_stock,
@@ -431,7 +429,7 @@ export function AmazonEditorModal({
         featuresText: extractFeaturesOnlyFromDeal(deal),
         isOutOfStock: deal.is_out_of_stock === 1,
         priceStatus: "loaded",
-        message: "目前使用 CamelCamelCamel 基礎資料（不影響生成與發佈）",
+        message: "目前使用既有商品資料（不影響生成與發佈）",
       });
       return;
     }
@@ -633,12 +631,7 @@ export function AmazonEditorModal({
     try {
       const finalMediaType = media.images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
-      const persistedDealId = deal?.id?.trim() ? deal.id : null;
-      const amazonSourceType: "camel" | "search" | "manual" = persistedDealId
-        ? "camel"
-        : deal
-          ? "search"
-          : "manual";
+      const amazonSourceType: AmazonPublishSourceType = deal ? "search" : "manual";
       const resolvedAsin =
         liveVerify.item?.asin?.trim() || deal?.asin?.trim() || null;
       const resolvedProductTitle =
@@ -662,7 +655,6 @@ export function AmazonEditorModal({
         content,
         channel_id: selectedChannel?.id ?? null,
         feed_item_id: null,
-        amazon_deal_id: persistedDealId,
         amazon_publish: {
           source_type: amazonSourceType,
           product_title: resolvedProductTitle,
@@ -699,9 +691,7 @@ export function AmazonEditorModal({
             : "已發佈 Amazon 帖文至 Threads！"
         );
       }
-      const publishedIds =
-        res.publishedAmazonDealIds ?? (persistedDealId ? [persistedDealId] : []);
-      onPublished({ publishedAmazonDealIds: publishedIds });
+      onPublished();
       onClose();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "發佈至 Threads 失敗");
@@ -1003,16 +993,6 @@ export function AmazonEditorModal({
                         <ExternalLink className="h-3.5 w-3.5" />
                       </a>
                     )}
-                    <a
-                      href={deal.camel_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      title="查看 CamelCamelCamel 歷史價格走勢"
-                      aria-label="查看 CamelCamelCamel 歷史價格走勢"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-300 bg-white text-amber-900 hover:bg-amber-100/70"
-                    >
-                      <TrendingDown className="h-3.5 w-3.5" />
-                    </a>
                   </div>
                 </div>
               )}

@@ -16,7 +16,6 @@ import {
   Layers,
   Loader2,
   Newspaper,
-  PauseCircle,
   Plus,
   RefreshCw,
   Rss,
@@ -1298,8 +1297,6 @@ function AmazonSettingsPanel({
   markAutoSave: (state: "idle" | "saving" | "saved") => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }) {
-  const [camelEnabled, setCamelEnabled] = useState<boolean>(status.amazonCamelEnabled);
-  const [savingCamelToggle, setSavingCamelToggle] = useState(false);
   const [creatorsState, setCreatorsState] = useState<AmazonCreatorsRuntimeState>(
     status.amazonCreators
   );
@@ -1329,7 +1326,6 @@ function AmazonSettingsPanel({
   const historyRetentionDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setCamelEnabled(status.amazonCamelEnabled);
     setCreatorsState(status.amazonCreators);
     setSearchDefaultCategory(status.amazonSearchDefaultCategory);
     setSearchDefaultMinDiscount(status.amazonSearchDefaultMinDiscount);
@@ -1348,27 +1344,6 @@ function AmazonSettingsPanel({
       }
     };
   }, []);
-
-  async function handleToggleCamelEnabled(next: boolean) {
-    setCamelEnabled(next);
-    setSavingCamelToggle(true);
-    markAutoSave("saving");
-    try {
-      await api.updateSettings({ amazonCamelEnabled: next });
-      await onRefresh();
-      markAutoSave("saved");
-      notify(
-        "success",
-        next ? "已開啟 CamelCamelCamel 排程同步" : "已暫停 CamelCamelCamel 排程同步"
-      );
-    } catch (err) {
-      setCamelEnabled(!next);
-      markAutoSave("idle");
-      notify("error", err instanceof Error ? err.message : "更新 CamelCamelCamel 設定失敗");
-    } finally {
-      setSavingCamelToggle(false);
-    }
-  }
 
   async function handleToggleCreatorsEnabled(next: boolean) {
     const prev = creatorsState;
@@ -1539,7 +1514,7 @@ function AmazonSettingsPanel({
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
-        {/* Left column: Amazon Creators API + CamelCamelCamel RSS */}
+        {/* Left column: Amazon Creators API */}
         <div className="space-y-4 lg:col-span-6">
           <AmazonCreatorsCard
             secrets={status.secrets}
@@ -1550,46 +1525,6 @@ function AmazonSettingsPanel({
             onRefresh={onRefresh}
             notify={notify}
           />
-
-          <section className="rounded-2xl border border-slate-200 bg-white px-4 py-3.5 shadow-xs">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <div className="rounded-lg bg-orange-50 p-1.5 text-orange-600 shrink-0">
-                  <Rss className="h-4 w-4" />
-                </div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  CamelCamelCamel 排程
-                </h3>
-                {camelEnabled ? (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                    運行中
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                    <PauseCircle className="h-3 w-3" /> 已暫停
-                  </span>
-                )}
-              </div>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={camelEnabled}
-                aria-label="切換 CamelCamelCamel 排程同步"
-                disabled={savingCamelToggle}
-                onClick={() => void handleToggleCamelEnabled(!camelEnabled)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
-                  camelEnabled ? "bg-emerald-600" : "bg-slate-300"
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                    camelEnabled ? "translate-x-6" : "translate-x-1"
-                  }`}
-                />
-              </button>
-            </div>
-          </section>
         </div>
 
         {/* Right column: Grouped Search, Retention & Auto-Generate Preferences */}

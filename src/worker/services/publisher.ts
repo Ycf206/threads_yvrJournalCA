@@ -23,7 +23,6 @@ export interface DirectPublishPayload {
   channel_id?: string | null;
   feed_item_id?: string | null;
   flipp_flyer_id?: string | null;
-  amazon_deal_id?: string | null;
   amazon_publish?: {
     source_type?: AmazonPublishSourceType;
     product_title?: string | null;
@@ -55,7 +54,6 @@ export interface DirectPublishResult {
   permalink: string | null;
   publishedFeedItemIds: string[];
   publishedFlyerIds: string[];
-  publishedAmazonDealIds: string[];
   publishedRepliesCount: number;
   replyIds: string[];
   replyErrors: string[];
@@ -251,7 +249,6 @@ export async function executeDirectPublish(
     const now = new Date().toISOString();
     const requestedFeedItemId = body.feed_item_id?.trim() || null;
     const requestedFlyerId = body.flipp_flyer_id?.trim() || null;
-    const requestedAmazonDealId = body.amazon_deal_id?.trim() || null;
 
     let validFeedItemId: string | null = null;
     const matchedFeedIds = new Set<string>();
@@ -347,40 +344,13 @@ export async function executeDirectPublish(
     }
     const publishedFlyerIds = [...matchedFlyerIds];
 
-    const matchedAmazonDealIds = new Set<string>();
     const amazonAsinHints = new Set<string>();
-    if (requestedAmazonDealId) {
-      const targetDeal = await db
-        .prepare(`SELECT id, asin, fetched_date FROM amazon_deals WHERE id = ?`)
-        .bind(requestedAmazonDealId)
-        .first<{ id: string; asin: string | null; fetched_date: string }>();
-      if (targetDeal) {
-        matchedAmazonDealIds.add(targetDeal.id);
-        if (targetDeal.asin) amazonAsinHints.add(targetDeal.asin.toUpperCase());
-      } else {
-        matchedAmazonDealIds.add(requestedAmazonDealId);
-      }
-    }
     if (trimmedSourceUrl) {
       const asinMatch = trimmedSourceUrl.match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
       if (asinMatch?.[1]) {
         amazonAsinHints.add(asinMatch[1].toUpperCase());
       }
     }
-    if (amazonAsinHints.size > 0) {
-      const asinList = [...amazonAsinHints];
-      const asinPlaceholders = asinList.map(() => "?").join(",");
-      const { results: dealMatches } = await db
-        .prepare(
-          `SELECT id FROM amazon_deals WHERE fetched_date = ? AND UPPER(asin) IN (${asinPlaceholders})`
-        )
-        .bind(getVancouverDateString(), ...asinList)
-        .all<{ id: string }>();
-      for (const row of dealMatches) {
-        if (row.id) matchedAmazonDealIds.add(row.id);
-      }
-    }
-    const publishedAmazonDealIds = [...matchedAmazonDealIds];
 
     const batch: D1PreparedStatement[] = [
       db
@@ -443,36 +413,19 @@ export async function executeDirectPublish(
       );
     }
 
-    if (publishedAmazonDealIds.length > 0) {
-      const dealPlaceholders = publishedAmazonDealIds.map(() => "?").join(",");
-      batch.push(
-        db
-          .prepare(
-            `UPDATE amazon_deals
-             SET status = 'published', deleted_at = COALESCE(deleted_at, ?)
-             WHERE id IN (${dealPlaceholders})`
-          )
-          .bind(now, ...publishedAmazonDealIds)
-      );
-    }
-
     await db.batch(batch);
 
     // Record published Amazon item(s) into amazon_publish_history (supports single item or multi-item roundup)
     const amazonPublishMeta =
       body.amazon_publish && typeof body.amazon_publish === "object" ? body.amazon_publish : null;
-    if (amazonPublishMeta || requestedAmazonDealId) {
+    if (amazonPublishMeta) {
       try {
-        const rawSource = amazonPublishMeta?.source_type;
+        const rawSource = amazonPublishMeta.source_type;
         const sourceType: AmazonPublishSourceType =
-          rawSource === "camel" || rawSource === "search" || rawSource === "manual"
-            ? rawSource
-            : requestedAmazonDealId
-              ? "camel"
-              : "manual";
+          rawSource === "search" || rawSource === "manual" ? rawSource : "manual";
 
-        const extraItems = Array.isArray(amazonPublishMeta?.extra_items)
-          ? amazonPublishMeta!.extra_items.filter(
+        const extraItems = Array.isArray(amazonPublishMeta.extra_items)
+          ? amazonPublishMeta.extra_items.filter(
               (item) => item && (item.asin?.trim() || item.product_title?.trim())
             )
           : [];
@@ -493,9 +446,9 @@ export async function executeDirectPublish(
           }
         } else {
           const firstAsin =
-            amazonPublishMeta?.asin?.trim()?.toUpperCase() || [...amazonAsinHints][0] || null;
+            amazonPublishMeta.asin?.trim()?.toUpperCase() || [...amazonAsinHints][0] || null;
           const productTitle =
-            amazonPublishMeta?.product_title?.trim().slice(0, 300) ||
+            amazonPublishMeta.product_title?.trim().slice(0, 300) ||
             rawBody
               .split("\n")
               .map((line) => line.trim())
@@ -503,7 +456,7 @@ export async function executeDirectPublish(
               ?.slice(0, 200) ||
             "Amazon 商品";
           const productUrl =
-            amazonPublishMeta?.product_url?.trim() ||
+            amazonPublishMeta.product_url?.trim() ||
             trimmedSourceUrl ||
             (firstAsin ? `https://www.amazon.ca/dp/${firstAsin}` : null);
           historyRowsToInsert.push({ asin: firstAsin, title: productTitle, url: productUrl });
@@ -573,7 +526,6 @@ export async function executeDirectPublish(
         linkReplyPublished: chainResult.linkReplyPublished,
         cleanedTempCount,
         publishedFeedItemIds,
-        publishedAmazonDealIds,
       }
     );
 
@@ -595,7 +547,6 @@ export async function executeDirectPublish(
       permalink: published.permalink,
       publishedFeedItemIds,
       publishedFlyerIds,
-      publishedAmazonDealIds,
       publishedRepliesCount,
       replyIds: chainResult.replyIds,
       replyErrors: chainResult.replyErrors,
