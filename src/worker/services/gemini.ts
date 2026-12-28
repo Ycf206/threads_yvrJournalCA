@@ -8,6 +8,7 @@ import {
   type FlippFlyerItem,
   type ThinkingLevel,
 } from "../../shared/types";
+import { computeAmazonDealMetrics, formatDollarAmount } from "../../shared/amazonPromo";
 import { FREE_TIER_LIMITS } from "../../shared/quota";
 import { writeLog } from "../lib/logger";
 import { getAllSettings, type SettingsMap } from "../lib/settings";
@@ -978,7 +979,7 @@ export function buildAmazonGeminiSystemInstruction(params: {
       params.maxBodyLength,
       "系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元"
     ),
-    "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及優惠百分比；若下方有提供【目前價格紀錄】（例如近 30 天最低價／歷史最低價）或【額外優惠選項】（例如頁面優惠券、結帳優惠碼或其他優惠），務必一併清楚寫出低價紀錄、優惠碼、額外折扣、優惠券節省金額與使用方式，切勿遺漏（若下方風格清單對標題或價格格式另有要求，請優先依風格清單執行）。",
+    "【價格與優惠標示】：請保留並清楚呈現商品原有的原價、現價及原本的優惠百分比；若下方有提供【目前價格紀錄】（例如近 30 天最低價／歷史最低價）或【額外優惠選項】（例如頁面優惠券的折後價格與額外 $xx OFF、結帳優惠碼與額外 % OFF，或其他優惠），務必依帖文風格一併清楚寫出低價紀錄、原價、原本商品折扣、折後價格、優惠碼、額外節省金額／額外折扣百分比與使用方式，切勿遺漏（若下方風格清單對標題或價格格式另有要求，請優先依風格清單執行）。",
     "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
   );
 
@@ -1033,11 +1034,21 @@ export function buildAmazonUserPrompt(params: {
     }
   }
 
+  const dealMetrics = computeAmazonDealMetrics(sf, params.dealOptions);
   const dealLines: string[] = [];
+
   if (params.dealOptions?.useCoupon) {
-    const savings = params.dealOptions.couponSavings?.trim() ?? "";
-    if (savings) {
-      dealLines.push(`- 頁面優惠券（Coupon）：勾選商品頁面優惠券可再節省 ${savings}`);
+    const rawFinal = params.dealOptions.couponFinalPrice?.trim() ?? "";
+    const finalDisplay = dealMetrics.coupon.finalPriceDisplay ?? rawFinal;
+    const extraOff = dealMetrics.coupon.extraOffDisplay;
+    if (finalDisplay && extraOff && dealMetrics.currentPriceNum !== null) {
+      dealLines.push(
+        `- 頁面優惠券（Coupon）：勾選商品頁面優惠券後折後價格為 ${finalDisplay}，使用優惠券額外節省 ${extraOff}（計算：商品現價 ${formatDollarAmount(dealMetrics.currentPriceNum)} − 優惠券折後價格 ${finalDisplay} = 額外 ${extraOff}）。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）、折後價格 ${finalDisplay}，以及使用優惠券額外節省的「${extraOff}」，並提醒讀者記得勾選頁面優惠券。`
+      );
+    } else if (finalDisplay) {
+      dealLines.push(
+        `- 頁面優惠券（Coupon）：勾選商品頁面優惠券後折後價格為 ${finalDisplay}。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）與優惠券折後價格 ${finalDisplay}，並提醒讀者記得勾選頁面優惠券。`
+      );
     } else {
       dealLines.push("- 頁面優惠券（Coupon）：請提醒讀者記得勾選商品頁面的優惠券");
     }
@@ -1045,13 +1056,27 @@ export function buildAmazonUserPrompt(params: {
 
   if (params.dealOptions?.usePromoCode) {
     const code = params.dealOptions.promoCode?.trim() ?? "";
-    const discount = params.dealOptions.promoDiscount?.trim() ?? "";
-    if (code && discount) {
-      dealLines.push(`- 結帳輸入優惠碼：輸入優惠碼「${code}」可享額外優惠 ${discount}`);
+    const rawDiscount = params.dealOptions.promoDiscountAmount?.trim() ?? "";
+    const discountDisplay = dealMetrics.promoCode.discountAmountDisplay ?? rawDiscount;
+    const extraPctOff = dealMetrics.promoCode.extraPctOffDisplay;
+    const afterPromoDisplay =
+      !params.dealOptions.useCoupon ? dealMetrics.promoCode.afterPromoPriceDisplay : null;
+    const afterPromoNote = afterPromoDisplay ? `，折後價格約 ${afterPromoDisplay}` : "";
+
+    if (code && extraPctOff && discountDisplay) {
+      dealLines.push(
+        `- 結帳輸入優惠碼：輸入優惠碼「${code}」可再減 ${discountDisplay}，相當於額外節省 ${extraPctOff}${afterPromoNote}。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）、優惠碼「${code}」與額外節省的「${extraPctOff}」。`
+      );
+    } else if (!code && extraPctOff && discountDisplay) {
+      dealLines.push(
+        `- 結帳輸入優惠碼：結帳套用優惠碼可再減 ${discountDisplay}，相當於額外節省 ${extraPctOff}${afterPromoNote}。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）與額外節省的「${extraPctOff}」。`
+      );
+    } else if (code && discountDisplay) {
+      dealLines.push(`- 結帳輸入優惠碼：輸入優惠碼「${code}」可享額外再減 ${discountDisplay}`);
     } else if (code) {
       dealLines.push(`- 結帳輸入優惠碼：結帳時輸入優惠碼「${code}」`);
-    } else if (discount) {
-      dealLines.push(`- 結帳輸入優惠碼：可享額外優惠 ${discount}`);
+    } else if (discountDisplay) {
+      dealLines.push(`- 結帳輸入優惠碼：結帳套用優惠碼可享額外再減 ${discountDisplay}`);
     } else {
       dealLines.push("- 結帳輸入優惠碼（請提醒讀者結帳時套用商品頁面顯示的優惠碼）");
     }

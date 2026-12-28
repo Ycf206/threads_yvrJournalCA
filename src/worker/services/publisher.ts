@@ -121,8 +121,7 @@ export async function findCrossSourceEventSiblingsInDb(
 }
 
 /**
- * Shared Threads publishing execution used by both direct publishing (`POST /api/posts/publish`)
- * and scheduled queue execution (`processDueScheduledPosts` / `publish-now`).
+ * Direct Threads publishing execution used by `POST /api/posts/publish`.
  */
 export async function executeDirectPublish(
   db: D1Database,

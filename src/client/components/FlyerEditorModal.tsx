@@ -3,8 +3,6 @@ import {
   ArrowUpDown,
   Award,
   Calendar,
-  CalendarClock,
-  Check,
   ChevronDown,
   DollarSign,
   Eraser,
@@ -30,8 +28,6 @@ import { api } from "../api";
 import {
   buildPreviewContent,
   extractFirstHttpUrl,
-  formatVancouverTime,
-  toDateTimeLocalValue,
 } from "../utils";
 import { CharCapacityBar } from "./composer/CharCapacityBar";
 import { ComposerLinkBar } from "./composer/ComposerLinkBar";
@@ -259,9 +255,6 @@ export function FlyerEditorModal({
 
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [scheduling, setScheduling] = useState(false);
-  const [schedulePickerOpen, setSchedulePickerOpen] = useState(false);
-  const [scheduleDateTime, setScheduleDateTime] = useState(() => toDateTimeLocalValue(undefined, 30));
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
   const quickPickMenuRef = useRef<HTMLDivElement | null>(null);
@@ -610,70 +603,6 @@ export function FlyerEditorModal({
     onClose,
   ]);
 
-  const handleSchedulePublish = useCallback(async () => {
-    if (scheduling || publishing || generating) return;
-    if (!content.trim()) {
-      notify("error", "請先生成或輸入帖文內容");
-      return;
-    }
-    if (isOverLimit) {
-      notify("error", `最終帖文長度 ${charCount} 字元，不可超過 500 字元`);
-      return;
-    }
-    const parsedMs = Date.parse(scheduleDateTime);
-    if (!Number.isFinite(parsedMs)) {
-      notify("error", "請選擇有效的排程發佈時間");
-      return;
-    }
-    setScheduling(true);
-    try {
-      const scheduledForIso = new Date(parsedMs).toISOString();
-      await api.createScheduledPost({
-        scheduled_for: scheduledForIso,
-        content,
-        channel_id: shoppingChannel?.id ?? null,
-        feed_item_id: null,
-        flipp_flyer_id: flyer.id,
-        media_type: "TEXT",
-        image_url: null,
-        image_urls: [],
-        link_attachment: linkPreview.activeLinkAttachment,
-        topic_tag: topicTag.trim() || DEFAULT_TOPIC_TAG,
-        source_url: trimmedSourceUrl || null,
-        include_source_url: appendLinkToMainBody,
-        link_in_first_reply: effectiveLinkInFirstReply,
-      });
-      notify(
-        "success",
-        `已將 Flyer 帖文加入排程佇列（預計 ${formatVancouverTime(scheduledForIso)} 溫哥華時間）`
-      );
-      onPublished({ publishedFlyerIds: [] });
-      onClose();
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "加入排程發佈失敗");
-    } finally {
-      setScheduling(false);
-    }
-  }, [
-    scheduling,
-    publishing,
-    generating,
-    content,
-    isOverLimit,
-    charCount,
-    scheduleDateTime,
-    shoppingChannel?.id,
-    flyer.id,
-    linkPreview.activeLinkAttachment,
-    topicTag,
-    trimmedSourceUrl,
-    appendLinkToMainBody,
-    effectiveLinkInFirstReply,
-    notify,
-    onPublished,
-    onClose,
-  ]);
-
   // Keyboard shortcuts: Esc to close, Cmd/Ctrl+Enter to publish
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -682,7 +611,7 @@ export function FlyerEditorModal({
           setQuickPickOpen(false);
           return;
         }
-        if (!publishing && !scheduling && !generating) {
+        if (!publishing && !generating) {
           onClose();
         }
         return;
@@ -694,7 +623,7 @@ export function FlyerEditorModal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [quickPickOpen, publishing, scheduling, generating, onClose, handlePublish]);
+  }, [quickPickOpen, publishing, generating, onClose, handlePublish]);
 
   const shouldRenderPreview = isDesktop || mobilePane === "preview";
 
@@ -1238,34 +1167,9 @@ export function FlyerEditorModal({
             Cmd/Ctrl+Enter 快速發佈
           </span>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            {schedulePickerOpen && (
-              <div className="flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2 py-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
-                <input
-                  type="datetime-local"
-                  value={scheduleDateTime}
-                  onChange={(e) => setScheduleDateTime(e.target.value)}
-                  className="min-w-0 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-800"
-                />
-                <button
-                  type="button"
-                  disabled={scheduling || publishing || generating || isOverLimit || !content.trim()}
-                  onClick={() => void handleSchedulePublish()}
-                  title={scheduling ? "排程中..." : "確認排程"}
-                  aria-label={scheduling ? "排程中..." : "確認排程"}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white transition hover:bg-indigo-700 active:scale-95 disabled:opacity-50"
-                >
-                  {scheduling ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Check className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            )}
             <button
               type="button"
-              disabled={publishing || scheduling}
+              disabled={publishing}
               onClick={onClose}
               title="取消"
               aria-label="取消"
@@ -1275,27 +1179,7 @@ export function FlyerEditorModal({
             </button>
             <button
               type="button"
-              disabled={publishing || scheduling || generating || isOverLimit || !content.trim()}
-              onClick={() => {
-                if (!schedulePickerOpen) {
-                  setScheduleDateTime(toDateTimeLocalValue(undefined, 30));
-                }
-                setSchedulePickerOpen((v) => !v);
-              }}
-              title="排程發佈"
-              aria-label="排程發佈"
-              aria-expanded={schedulePickerOpen}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition active:scale-95 disabled:opacity-50 ${
-                schedulePickerOpen
-                  ? "border-indigo-500 bg-indigo-600 text-white"
-                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              <CalendarClock className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              disabled={publishing || scheduling || generating || isOverLimit || !content.trim()}
+              disabled={publishing || generating || isOverLimit || !content.trim()}
               onClick={() => void handlePublish()}
               title={
                 publishing

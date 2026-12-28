@@ -1,9 +1,15 @@
 import { CheckCircle2, AlertCircle, Info, X } from "lucide-react";
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastMessage {
   id: string;
   type: "success" | "error" | "info";
   text: string;
+  action?: ToastAction;
 }
 
 export function ToastContainer({
@@ -32,18 +38,30 @@ export function ToastContainer({
         return (
           <div
             key={toast.id}
-            className={`pointer-events-auto animate-yvr-toast flex items-start gap-2.5 rounded-2xl border px-3.5 py-3 text-xs sm:text-sm shadow-xl backdrop-blur-md ${style}`}
+            className={`pointer-events-auto animate-yvr-toast flex items-center gap-2.5 rounded-2xl border px-3.5 py-3 text-xs sm:text-sm shadow-xl backdrop-blur-md ${style}`}
           >
             {toast.type === "success" && (
-              <CheckCircle2 className="h-4 w-4 mt-0.5 shrink-0 text-emerald-400" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
             )}
             {toast.type === "error" && (
-              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0 text-rose-400" />
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
             )}
             {toast.type === "info" && (
-              <Info className="h-4 w-4 mt-0.5 shrink-0 text-sky-400" />
+              <Info className="h-4 w-4 shrink-0 text-sky-400" />
             )}
             <span className="flex-1 leading-relaxed break-words">{toast.text}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.action?.onClick();
+                  onDismiss(toast.id);
+                }}
+                className="shrink-0 rounded-lg bg-white/15 px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/25 active:scale-95 transition"
+              >
+                {toast.action.label}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}

@@ -5,6 +5,7 @@ import {
   Filter,
   History,
   Layers,
+  ListChecks,
   Loader2,
   Plus,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
 import { api, ApiError, type FeedResponse } from "../api";
 import { PaginationBar } from "../components/PaginationBar";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
+import type { ToastAction } from "../components/Toast";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20];
@@ -80,7 +82,11 @@ interface FeedTabProps {
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onStyleSettingsSaved: (next: { writingRules: string[] }) => void;
   onDataMutated: () => void;
-  notify: (type: "success" | "error" | "info", text: string) => void;
+  notify: (
+    type: "success" | "error" | "info",
+    text: string,
+    options?: { action?: ToastAction; durationMs?: number }
+  ) => void;
 }
 
 export const FeedTab = memo(function FeedTab({
@@ -139,6 +145,13 @@ export const FeedTab = memo(function FeedTab({
 
   const [generatingId, setGeneratingId] = useState<string | null>(null);
   const [deletingIds, setDeletingIds] = useState<Record<string, boolean>>({});
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchDeleting, setBatchDeleting] = useState(false);
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [page, sourceId, search, pageSize]);
 
   // Dedicated Feed Style Settings modal
   const [styleModalOpen, setStyleModalOpen] = useState(false);
@@ -455,6 +468,52 @@ export const FeedTab = memo(function FeedTab({
     }
   }
 
+  async function handleUndoDelete(ids: string[]) {
+    const uniqueIds = [...new Set(ids)].filter(Boolean);
+    if (uniqueIds.length === 0) return;
+    for (const id of uniqueIds) {
+      hiddenIdsRef.current.delete(id);
+    }
+    try {
+      const results = await Promise.allSettled(uniqueIds.map((id) => api.restoreFeedItem(id)));
+      const restoredCount = results.filter((r) => r.status === "fulfilled").length;
+      await loadFeed();
+      if (restoredCount > 0) {
+        notify("success", `已復原 ${restoredCount} 則資訊`);
+      } else {
+        notify("error", "復原失敗");
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "復原失敗");
+    }
+  }
+
+  function applyLocalFeedRemovals(removedIds: Set<string>) {
+    const removedFromMain = itemsRef.current.filter((it) => removedIds.has(it.id)).length;
+    const remainingMainCount = itemsRef.current.length - removedFromMain;
+
+    setItems((prev) => prev.filter((it) => !removedIds.has(it.id)));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(prev);
+      for (const id of removedIds) next.delete(id);
+      return next;
+    });
+
+    if (removedFromMain > 0) {
+      const nextTotal = Math.max(0, totalRef.current - removedFromMain);
+      const nextTotalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
+      setTotal(nextTotal);
+      if (pageRef.current > nextTotalPages) {
+        setLoading(true);
+        setPage(nextTotalPages);
+      } else if (remainingMainCount <= 0 && nextTotal > 0) {
+        setLoading(true);
+        void loadFeed();
+      }
+    }
+  }
+
   async function handleDeleteItem(item: FeedItem) {
     setDeletingIds((prev) => ({ ...prev, [item.id]: true }));
     // Invalidate any in-flight GET /api/feed so it cannot resurrect this deleted item
@@ -466,24 +525,18 @@ export const FeedTab = memo(function FeedTab({
       for (const id of removedIds) {
         hiddenIdsRef.current.add(id);
       }
-
-      const removedFromMain = itemsRef.current.filter((it) => removedIds.has(it.id)).length;
-      const remainingMainCount = itemsRef.current.length - removedFromMain;
-
-      setItems((prev) => prev.filter((it) => !removedIds.has(it.id)));
-
-      if (removedFromMain > 0) {
-        const nextTotal = Math.max(0, totalRef.current - removedFromMain);
-        const nextTotalPages = Math.max(1, Math.ceil(nextTotal / pageSize));
-        setTotal(nextTotal);
-        if (pageRef.current > nextTotalPages) {
-          setLoading(true);
-          setPage(nextTotalPages);
-        } else if (remainingMainCount <= 0 && nextTotal > 0) {
-          setLoading(true);
-          void loadFeed();
+      applyLocalFeedRemovals(removedIds);
+      const undoList = [...removedIds];
+      notify(
+        "info",
+        undoList.length > 1 ? `已刪除 ${undoList.length} 則資訊` : "已刪除 1 則資訊",
+        {
+          action: {
+            label: "復原",
+            onClick: () => void handleUndoDelete(undoList),
+          },
         }
-      }
+      );
     } catch (err) {
       hiddenIdsRef.current.delete(item.id);
       notify("error", err instanceof Error ? err.message : "刪除失敗");
@@ -493,6 +546,90 @@ export const FeedTab = memo(function FeedTab({
         delete next[item.id];
         return next;
       });
+    }
+  }
+
+  async function handleDeleteMultipleItems(targetIds: string[], label?: string) {
+    const uniqueIds = [...new Set(targetIds)].filter(Boolean);
+    if (uniqueIds.length === 0 || batchDeleting) return;
+
+    setBatchDeleting(true);
+    setDeletingIds((prev) => {
+      const next = { ...prev };
+      for (const id of uniqueIds) next[id] = true;
+      return next;
+    });
+    fetchSeqRef.current++;
+    for (const id of uniqueIds) {
+      hiddenIdsRef.current.add(id);
+    }
+
+    try {
+      const results = await Promise.allSettled(uniqueIds.map((id) => api.deleteFeedItem(id)));
+      const removedIds = new Set<string>();
+      const failedIds: string[] = [];
+
+      results.forEach((r, idx) => {
+        const id = uniqueIds[idx];
+        if (r.status === "fulfilled") {
+          removedIds.add(id);
+          for (const extra of r.value.deletedIds ?? []) {
+            removedIds.add(extra);
+          }
+        } else {
+          failedIds.push(id);
+          hiddenIdsRef.current.delete(id);
+        }
+      });
+
+      for (const id of removedIds) {
+        hiddenIdsRef.current.add(id);
+      }
+      if (removedIds.size > 0) {
+        applyLocalFeedRemovals(removedIds);
+        const undoList = [...removedIds];
+        notify(
+          "info",
+          label
+            ? `${label}（共 ${undoList.length} 則）`
+            : `已批次刪除 ${undoList.length} 則資訊`,
+          {
+            action: {
+              label: "復原",
+              onClick: () => void handleUndoDelete(undoList),
+            },
+          }
+        );
+      }
+      if (failedIds.length > 0) {
+        notify("error", `有 ${failedIds.length} 則資訊刪除失敗`);
+      }
+    } finally {
+      setBatchDeleting(false);
+      setDeletingIds((prev) => {
+        const next = { ...prev };
+        for (const id of uniqueIds) delete next[id];
+        return next;
+      });
+    }
+  }
+
+  function toggleSelectItem(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function toggleSelectAllOnPage() {
+    const pageIds = items.map((it) => it.id);
+    const allSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(pageIds));
     }
   }
 
@@ -544,6 +681,7 @@ export const FeedTab = memo(function FeedTab({
   function renderFeedItemRow(item: FeedItem) {
     const isGenerating = generatingId === item.id;
     const isDeleting = Boolean(deletingIds[item.id]);
+    const isSelected = batchMode && selectedIds.has(item.id);
     const displayTime = item.published_at || item.fetched_at;
     const timeTooltip = item.published_at
       ? `發佈時間：${formatVancouverTime(item.published_at)}｜抓取時間：${formatVancouverTime(item.fetched_at)}`
@@ -552,8 +690,19 @@ export const FeedTab = memo(function FeedTab({
     return (
       <article
         key={item.id}
-        className="flex items-start gap-2.5 px-3 py-2 hover:bg-slate-50/70"
+        className={`flex items-start gap-2.5 px-3 py-2 transition ${
+          isSelected ? "bg-indigo-50/50" : "hover:bg-slate-50/70"
+        }`}
       >
+        {batchMode && (
+          <input
+            type="checkbox"
+            checked={isSelected}
+            onChange={() => toggleSelectItem(item.id)}
+            aria-label={`選取 ${item.title}`}
+            className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+          />
+        )}
         {item.image_url && (
           <div className="h-14 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100 sm:h-15 sm:w-24">
             <img
@@ -788,6 +937,26 @@ export const FeedTab = memo(function FeedTab({
             )}
           </button>
 
+          <button
+            type="button"
+            onClick={() => {
+              setBatchMode((prev) => {
+                if (prev) setSelectedIds(new Set());
+                return !prev;
+              });
+            }}
+            title={batchMode ? "退出批次選取刪除模式" : "批次選取刪除資訊"}
+            aria-label={batchMode ? "退出批次選取刪除模式" : "批次選取刪除資訊"}
+            aria-pressed={batchMode}
+            className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
+              batchMode
+                ? "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100"
+                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <ListChecks className="h-4 w-4" />
+          </button>
+
           <span className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] font-medium text-slate-600">
             共 {total} 則
           </span>
@@ -838,6 +1007,53 @@ export const FeedTab = memo(function FeedTab({
         </div>
       </div>
 
+      {/* Batch Multi-Select Action Bar */}
+      {batchMode && items.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSelectAllOnPage}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
+            >
+              {items.every((it) => selectedIds.has(it.id)) ? "取消全選本頁" : "全選本頁"}
+            </button>
+            <span className="font-mono font-semibold text-rose-900 tabular-nums">
+              已選 {selectedIds.size} / {items.length} 則
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={selectedIds.size === 0 || batchDeleting}
+              onClick={() => void handleDeleteMultipleItems([...selectedIds])}
+              title="刪除已選取的資訊"
+              aria-label="刪除已選取的資訊"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 active:scale-95 transition disabled:opacity-40"
+            >
+              {batchDeleting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              <span>刪除已選 ({selectedIds.size})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBatchMode(false);
+                setSelectedIds(new Set());
+              }}
+              title="結束批次選取"
+              aria-label="結束批次選取"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Today Feed List */}
       {loading ? (
         <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-14 text-xs text-slate-500">
@@ -866,37 +1082,52 @@ export const FeedTab = memo(function FeedTab({
           <div className="divide-y divide-slate-100">
             {clusteredItems.map((cluster) => {
               const isExpanded = Boolean(expandedClusterIds[cluster.primary.id]);
+              const clusterAllIds = [cluster.primary.id, ...cluster.related.map((r) => r.id)];
               return (
                 <div key={cluster.primary.id}>
                   {renderFeedItemRow(cluster.primary)}
                   {cluster.related.length > 0 && (
                     <div className="bg-indigo-50/40 px-3.5 py-1.5 border-t border-indigo-100/70">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedClusterIds((prev) => ({
-                            ...prev,
-                            [cluster.primary.id]: !prev[cluster.primary.id],
-                          }))
-                        }
-                        className="flex w-full items-center justify-between gap-2 text-left text-[11px] font-medium text-indigo-800 hover:text-indigo-950"
-                      >
-                        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                          <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                          <span className="truncate">
-                            同事件跨來源（+{cluster.related.length} 篇相關報導：
-                            {[
-                              ...new Set(
-                                cluster.related.map((r) => r.source_name || "其他來源")
-                              ),
-                            ].join("、")}
-                            ）
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedClusterIds((prev) => ({
+                              ...prev,
+                              [cluster.primary.id]: !prev[cluster.primary.id],
+                            }))
+                          }
+                          className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-[11px] font-medium text-indigo-800 hover:text-indigo-950"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                            <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                            <span className="truncate">
+                              同事件跨來源（+{cluster.related.length} 篇相關報導：
+                              {[
+                                ...new Set(
+                                  cluster.related.map((r) => r.source_name || "其他來源")
+                                ),
+                              ].join("、")}
+                              ）
+                            </span>
                           </span>
-                        </span>
-                        <span className="shrink-0 text-[10px] font-semibold text-indigo-600">
-                          {isExpanded ? "收起 ▲" : "展開 ▼"}
-                        </span>
-                      </button>
+                          <span className="shrink-0 text-[10px] font-semibold text-indigo-600">
+                            {isExpanded ? "收起 ▲" : "展開 ▼"}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={batchDeleting}
+                          onClick={() =>
+                            void handleDeleteMultipleItems(clusterAllIds, "已刪除整組同事件資訊")
+                          }
+                          title={`一鍵刪除整組同事件（共 ${clusterAllIds.length} 則）`}
+                          aria-label={`一鍵刪除整組同事件（共 ${clusterAllIds.length} 則）`}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-indigo-200/80 bg-white text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
 
                       {isExpanded && (
                         <div className="mt-1.5 divide-y divide-indigo-100/80 rounded-xl border border-indigo-100 bg-white overflow-hidden">

@@ -5,6 +5,7 @@ import {
   Check,
   Clock,
   Copy,
+  CopyPlus,
   ExternalLink,
   Eye,
   FileDown,
@@ -22,14 +23,15 @@ import {
   X,
 } from "lucide-react";
 import {
+  DEFAULT_TOPIC_TAG,
   THREADS_SYNC_LIMIT_OPTIONS,
   type Channel,
   type Post,
+  type PostComposeDraft,
 } from "../../shared/types";
 import { api } from "../api";
 import { PaginationBar } from "../components/PaginationBar";
 import { PostsPdfExportModal } from "../components/PostsPdfExportModal";
-import { ScheduledPostsPanel } from "../components/ScheduledPostsPanel";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
 const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
@@ -40,7 +42,7 @@ interface PostsTabProps {
   channels: Channel[];
   defaultSyncLimit: number;
   refreshSignal: number;
-  onOpenComposer: () => void;
+  onOpenComposer: (draft?: PostComposeDraft | null) => void;
   onPostUpdated?: () => void;
   onRestoreSourceForPost?: (post: Post) => Promise<void>;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -239,6 +241,25 @@ export function PostsTab({
     setShowEditInfo(false);
   }
 
+  function handleDuplicatePostAsDraft(post: Post) {
+    const detectedChannelId = detectChannelIdFromContent(post.content, channels);
+    const resolvedChannelId = detectedChannelId ?? post.channel_id ?? null;
+    const cleanedBody = resolvedChannelId
+      ? post.content.trimStart().replace(/^【[^】]{1,20}】\s*/, "")
+      : post.content;
+    onOpenComposer({
+      feed_item_id: null,
+      feed_title: null,
+      content: cleanedBody,
+      channel_id: resolvedChannelId,
+      topic_tag: post.topic_tag || DEFAULT_TOPIC_TAG,
+      media_type: "TEXT",
+      image_url: null,
+      source_url: post.source_url ?? null,
+      include_source_url: false,
+    });
+  }
+
   function closeEditModal() {
     setEditingPost(null);
     setShowEditInfo(false);
@@ -306,16 +327,6 @@ export function PostsTab({
 
   return (
     <div className="space-y-4">
-      {/* Scheduled Publishing Queue */}
-      <ScheduledPostsPanel
-        refreshSignal={refreshSignal}
-        onPostPublished={() => {
-          void loadPosts();
-          onPostUpdated?.();
-        }}
-        notify={notify}
-      />
-
       {/* Search, Filter, Sort & Sync Toolbar */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
         <div className="flex items-center gap-2 lg:flex-1">
@@ -356,7 +367,7 @@ export function PostsTab({
 
           <button
             type="button"
-            onClick={onOpenComposer}
+            onClick={() => onOpenComposer(null)}
             title="手動撰寫新帖文"
             aria-label="手動撰寫新帖文"
             className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
@@ -501,7 +512,7 @@ export function PostsTab({
 
           <button
             type="button"
-            onClick={onOpenComposer}
+            onClick={() => onOpenComposer(null)}
             title="手動撰寫新帖文"
             aria-label="手動撰寫新帖文"
             className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800"
@@ -633,6 +644,15 @@ export function PostsTab({
                         )}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicatePostAsDraft(post)}
+                      title="複製為新草稿／以此改寫再發"
+                      aria-label="複製為新草稿／以此改寫再發"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-200 bg-indigo-50/70 text-indigo-700 transition hover:bg-indigo-100 active:scale-95"
+                    >
+                      <CopyPlus className="h-3.5 w-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => openEditModal(post)}

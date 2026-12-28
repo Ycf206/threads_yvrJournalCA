@@ -67,8 +67,7 @@ export type CustomParserType =
   | "vancity_events"
   | "active_vancouver_events"
   | "whats_on_netflix"
-  | "epic_free_games"
-  | "bcferries_notices";
+  | "epic_free_games";
 
 export const EVENT_SOURCE_IDS = [
   "src_destination_vancouver",
@@ -362,10 +361,12 @@ export interface FlippFlyer {
 /** Optional extra discount options for Amazon deal post generation */
 export interface AmazonDealOptions {
   useCoupon?: boolean;
-  couponSavings?: string;
+  /** Final price after applying the page coupon (numeric string, e.g. "148.16") */
+  couponFinalPrice?: string;
   usePromoCode?: boolean;
   promoCode?: string;
-  promoDiscount?: string;
+  /** Discount dollar amount from the checkout promo code (numeric string, e.g. "20") */
+  promoDiscountAmount?: string;
   useOtherPromo?: boolean;
   otherPromoText?: string;
 }
@@ -667,7 +668,6 @@ export interface SystemStatus {
   eventWritingRules: string[];
   flyerStyleReference: string;
   flyerWritingRules: string[];
-  pendingScheduledPostsCount?: number;
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;
@@ -692,36 +692,6 @@ export interface SystemStatus {
     daysRemaining: number | null;
   };
   quota: QuotaEstimate;
-}
-
-export type ScheduledPostStatus = "pending" | "publishing" | "published" | "failed" | "cancelled";
-
-export interface ScheduledPostItem {
-  id: string;
-  status: ScheduledPostStatus;
-  scheduled_for: string;
-  content: string;
-  channel_id: string | null;
-  channel_name?: string | null;
-  media_type: "TEXT" | "IMAGE";
-  image_urls: string[];
-  link_attachment: string | null;
-  topic_tag: string | null;
-  source_url: string | null;
-  include_source_url: number;
-  link_in_first_reply: number;
-  source_url_prefix: string | null;
-  thread_replies: string[];
-  feed_item_id: string | null;
-  flipp_flyer_id: string | null;
-  amazon_deal_id: string | null;
-  published_post_id: string | null;
-  threads_permalink: string | null;
-  error_message: string | null;
-  attempts: number;
-  created_at: string;
-  updated_at: string;
-  published_at: string | null;
 }
 
 export interface AnalyticsHourStat {

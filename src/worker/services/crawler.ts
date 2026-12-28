@@ -2280,114 +2280,6 @@ export function parseEpicFreeGamesJson(
   return candidates;
 }
 
-export function parseBcFerriesServiceNoticesHtml(
-  html: string,
-  baseUrl: string,
-  maxItems = 25,
-  now: Date = new Date()
-): CrawledItemCandidate[] {
-  if (!html) return [];
-  const nowIso = now.toISOString();
-
-  // Track <h3 class="service-region" ...> headings and <a href="?serviceNoticeCode=..."> links in document order
-  const tokenRegex =
-    /<h3\b[^>]*class=["'][^"']*service-region[^"']*["'][^>]*>([\s\S]*?)<\/h3>|<a\b[^>]*href=["']([^"']*serviceNoticeCode=[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
-
-  let currentRegion = "";
-  const groupedByCode = new Map<
-    string,
-    {
-      code: string;
-      firstTitle: string;
-      url: string;
-      regions: Set<string>;
-      routes: Set<string>;
-      titles: Set<string>;
-    }
-  >();
-
-  let match: RegExpExecArray | null;
-  while ((match = tokenRegex.exec(html)) !== null) {
-    if (match[1] !== undefined) {
-      currentRegion = cleanText(decodeHtmlEntities(stripHtmlTags(match[1])));
-      continue;
-    }
-
-    const rawHref = decodeHtmlEntities(match[2] ?? "").trim();
-    const linkText = cleanText(decodeHtmlEntities(stripHtmlTags(match[3] ?? "")));
-    if (!rawHref || !linkText) continue;
-
-    const absUrl = resolveUrl(rawHref, baseUrl);
-    if (!absUrl) continue;
-
-    let code = "";
-    let routeCode = "";
-    try {
-      const parsed = new URL(absUrl);
-      code = parsed.searchParams.get("serviceNoticeCode")?.trim() || "";
-      routeCode = parsed.searchParams.get("subscriptionRoute")?.trim() || "";
-    } catch {
-      continue;
-    }
-    if (!code) continue;
-
-    const existing = groupedByCode.get(code);
-    if (existing) {
-      if (currentRegion) existing.regions.add(currentRegion);
-      if (routeCode) existing.routes.add(routeCode);
-      existing.titles.add(linkText);
-    } else {
-      const regions = new Set<string>();
-      const routes = new Set<string>();
-      const titles = new Set<string>([linkText]);
-      if (currentRegion) regions.add(currentRegion);
-      if (routeCode) routes.add(routeCode);
-      groupedByCode.set(code, {
-        code,
-        firstTitle: linkText,
-        url: absUrl,
-        regions,
-        routes,
-        titles,
-      });
-    }
-  }
-
-  const candidates: CrawledItemCandidate[] = [];
-  for (const entry of groupedByCode.values()) {
-    if (candidates.length >= maxItems) break;
-    const regionList = [...entry.regions];
-    const routeList = [...entry.routes];
-    const extraTitles = [...entry.titles].filter((t) => t !== entry.firstTitle);
-
-    const summaryParts = [
-      regionList.length > 0 ? `影響區域：${regionList.join("、")}` : null,
-      routeList.length > 0 ? `航線代碼：${routeList.join(", ")}` : null,
-      extraTitles.length > 0 ? `相關航線通告：${extraTitles.slice(0, 3).join(" / ")}` : null,
-    ].filter(Boolean);
-
-    candidates.push({
-      externalId: `bcferries:${entry.code}`,
-      title: `BC Ferries：${entry.firstTitle}`,
-      summary: summaryParts.join(" · ") || "BC Ferries 即時航線服務通告",
-      url: entry.url,
-      affiliateUrl: null,
-      imageUrl: null,
-      author: "BC Ferries",
-      priceText: null,
-      publishedAt: nowIso,
-      metadata: {
-        parser: "bcferries_notices",
-        serviceNoticeCode: entry.code,
-        regions: regionList,
-        routes: routeList,
-      },
-    });
-  }
-
-  return candidates;
-}
-
 async function fetchUrlCandidates(
   url: string,
   type: "rss" | "html",
@@ -2420,8 +2312,7 @@ async function fetchUrlCandidates(
     parser === "six04now_events" ||
     parser === "vancity_events" ||
     parser === "active_vancouver_events" ||
-    parser === "whats_on_netflix" ||
-    parser === "bcferries_notices";
+    parser === "whats_on_netflix";
 
   const requestHeaders: Record<string, string> = {
     "User-Agent": USER_AGENT,
@@ -2504,9 +2395,6 @@ async function fetchUrlCandidates(
   }
   if (parser === "epic_free_games") {
     return parseEpicFreeGamesJson(bodyText, maxItems);
-  }
-  if (parser === "bcferries_notices") {
-    return parseBcFerriesServiceNoticesHtml(bodyText, url, maxItems);
   }
 
   const looksLikeFeed =

@@ -269,6 +269,7 @@ function aggregateFilteredEntries(
   let oldestFetchedAt = Number.POSITIVE_INFINITY;
   let oosCount = 0;
   let belowCount = 0;
+  let publishedCount = 0;
 
   for (const entry of entries) {
     if (typeof entry.totalResultCount === "number") {
@@ -288,11 +289,12 @@ function aggregateFilteredEntries(
         !opts.isDirectAsin &&
         getEffectiveDiscountPercent(item) < opts.minDiscount;
       if (isBelow) belowCount++;
-      const isPublished =
-        Boolean(opts.hidePublished) &&
-        !opts.isDirectAsin &&
+      const hasBeenPublished =
         (opts.publishCounts?.[item.asin.trim().toUpperCase()] ?? 0) > 0;
-      if (!isBelow && !(opts.hideOutOfStock && isOos) && !isPublished) {
+      if (hasBeenPublished) publishedCount++;
+      const isHiddenPublished =
+        Boolean(opts.hidePublished) && !opts.isDirectAsin && hasBeenPublished;
+      if (!isBelow && !(opts.hideOutOfStock && isOos) && !isHiddenPublished) {
         qualifying.push(item);
       }
     }
@@ -307,6 +309,7 @@ function aggregateFilteredEntries(
     oldestFetchedAt,
     oosCount,
     belowCount,
+    publishedCount,
     exhausted,
   };
 }
@@ -392,6 +395,7 @@ export function AmazonOfficialSearchPanel({
     rawCount: number;
     outOfStockCount: number;
     belowDiscountCount: number;
+    publishedCount: number;
     discoveredPages: number;
     discoveredCount: number;
     knownMaxPages: number | null;
@@ -400,6 +404,7 @@ export function AmazonOfficialSearchPanel({
     rawCount: 0,
     outOfStockCount: 0,
     belowDiscountCount: 0,
+    publishedCount: 0,
     discoveredPages: 1,
     discoveredCount: 0,
     knownMaxPages: null,
@@ -607,6 +612,7 @@ export function AmazonOfficialSearchPanel({
 
   const outOfStockCount = filteredStats.outOfStockCount;
   const belowDiscountCount = filteredStats.belowDiscountCount;
+  const publishedMatchCount = filteredStats.publishedCount;
   const visibleItems = items;
 
   const cancelBackgroundPrefetch = useCallback(() => {
@@ -740,6 +746,7 @@ export function AmazonOfficialSearchPanel({
             rawCount: agg.allRaw.length,
             outOfStockCount: agg.oosCount,
             belowDiscountCount: agg.belowCount,
+            publishedCount: agg.publishedCount,
             discoveredPages,
             discoveredCount,
             knownMaxPages,
@@ -835,6 +842,7 @@ export function AmazonOfficialSearchPanel({
           rawCount: agg.allRaw.length,
           outOfStockCount: agg.oosCount,
           belowDiscountCount: agg.belowCount,
+          publishedCount: agg.publishedCount,
           discoveredPages,
           discoveredCount,
           knownMaxPages,
@@ -1023,6 +1031,7 @@ export function AmazonOfficialSearchPanel({
               rawCount: 0,
               outOfStockCount: 0,
               belowDiscountCount: 0,
+              publishedCount: 0,
               discoveredPages: 1,
               discoveredCount: 0,
               knownMaxPages: null,
@@ -1480,6 +1489,7 @@ export function AmazonOfficialSearchPanel({
               }`}
             >
               {hidePublished ? "已隱藏已發佈" : "隱藏已發佈"}
+              {publishedMatchCount > 0 ? ` (${publishedMatchCount})` : ""}
             </button>
 
             {/* Desktop-only manual refresh button */}

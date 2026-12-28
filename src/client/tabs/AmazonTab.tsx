@@ -40,7 +40,13 @@ import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
 import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
 import { AmazonPublishHistoryPanel } from "../components/AmazonPublishHistoryPanel";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
-import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../utils";
+import {
+  formatVancouverTime,
+  getVisiblePageNumbers,
+  readAmazonAutoGeneratePref,
+  scrollToListTop,
+  writeAmazonAutoGeneratePref,
+} from "../utils";
 
 type AmazonSortKey =
   | "newest"
@@ -222,6 +228,9 @@ export const AmazonTab = memo(function AmazonTab({
     !initialCamelEnabled && initialCreatorsState.status === "active" ? "search" : "deals"
   );
   const [hideOutOfStock, setHideOutOfStock] = useState<boolean>(() => readPersistedHideOutOfStock());
+  const [autoGenerateOnOpen, setAutoGenerateOnOpen] = useState<boolean>(() =>
+    readAmazonAutoGeneratePref()
+  );
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -1533,6 +1542,47 @@ export const AmazonTab = memo(function AmazonTab({
                     <span className="text-xs font-medium text-slate-600">天</span>
                     <span className="text-[11px] text-slate-400">（0 = 永久）</span>
                   </div>
+                </div>
+              </section>
+
+              {/* Section 2.85: Auto-Generate Post When Opening Amazon Editor */}
+              <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="rounded-lg bg-violet-50 p-1.5 text-violet-600">
+                      <Sparkles className="h-4 w-4" />
+                    </div>
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      開啟編輯器時自動生成帖文
+                    </h4>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoGenerateOnOpen}
+                    aria-label="切換開啟 Amazon 編輯器時自動生成帖文"
+                    onClick={() => {
+                      const next = !autoGenerateOnOpen;
+                      setAutoGenerateOnOpen(next);
+                      writeAmazonAutoGeneratePref(next);
+                      notify(
+                        "success",
+                        next
+                          ? "已開啟：從商品清單進入編輯器時會自動生成帖文"
+                          : "已關閉：進入編輯器後需手動點擊 ✨ 生成帖文"
+                      );
+                    }}
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none ${
+                      autoGenerateOnOpen ? "bg-indigo-600" : "bg-slate-300"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                        autoGenerateOnOpen ? "translate-x-6" : "translate-x-1"
+                      }`}
+                    />
+                  </button>
                 </div>
               </section>
 

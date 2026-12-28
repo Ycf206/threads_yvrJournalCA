@@ -1,7 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   BarChart3,
-  CalendarClock,
   CalendarDays,
   FileText,
   Loader2,
@@ -125,13 +124,21 @@ export function App() {
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const notify = useCallback((type: ToastMessage["type"], text: string) => {
-    const id = crypto.randomUUID();
-    setToasts((prev) => [...prev.slice(-3), { id, type, text }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
-  }, []);
+  const notify = useCallback(
+    (
+      type: ToastMessage["type"],
+      text: string,
+      options?: { action?: ToastMessage["action"]; durationMs?: number }
+    ) => {
+      const id = crypto.randomUUID();
+      setToasts((prev) => [...prev.slice(-3), { id, type, text, action: options?.action }]);
+      const ttl = options?.durationMs ?? (options?.action ? 5500 : 4500);
+      setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, ttl);
+    },
+    []
+  );
 
   const lastBootstrapAtRef = useRef(0);
 
@@ -438,8 +445,6 @@ export function App() {
     );
   }
 
-  const pendingScheduled = status?.pendingScheduledPostsCount ?? 0;
-
   const primaryDesktopTabs: Array<{
     id: TabId;
     label: string;
@@ -451,13 +456,7 @@ export function App() {
     { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
-    {
-      id: "posts",
-      label: "帖文",
-      icon: <FileText className="h-4 w-4" />,
-      badge: pendingScheduled,
-      badgeTone: "sky",
-    },
+    { id: "posts", label: "帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
   ];
 
@@ -478,13 +477,7 @@ export function App() {
     { id: "events", label: "活動", icon: <CalendarDays className="h-5 w-5" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-5 w-5" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-5 w-5" /> },
-    {
-      id: "posts",
-      label: "帖文",
-      icon: <FileText className="h-5 w-5" />,
-      badge: pendingScheduled,
-      badgeTone: "sky",
-    },
+    { id: "posts", label: "帖文", icon: <FileText className="h-5 w-5" /> },
     { id: "analytics", label: "數據", icon: <BarChart3 className="h-5 w-5" /> },
     { id: "sources", label: "來源", icon: <Rss className="h-5 w-5" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-5 w-5" /> },
@@ -562,10 +555,9 @@ export function App() {
     {
       id: "tab-posts",
       group: "前往分頁",
-      label: "帖文與排程佇列",
-      hint: "管理已發佈帖文與未來排程",
-      keywords: "posts schedule queue 帖文 排程",
-      badge: pendingScheduled,
+      label: "已發佈帖文",
+      hint: "管理已發佈帖文、同步數據與匯出",
+      keywords: "posts threads 帖文 歷史",
       icon: <FileText className="h-4 w-4" />,
       onSelect: () => handleSelectTab("posts"),
     },
@@ -638,22 +630,12 @@ export function App() {
                   type="button"
                   onClick={() => handleSelectTab("sources")}
                   title="排程爬蟲已暫停，點擊前往資料來源設定"
-                  className="hidden lg:inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 transition"
+                  aria-label="排程爬蟲已暫停，點擊前往資料來源設定"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] sm:text-[11px] font-medium text-amber-800 hover:bg-amber-100 transition active:scale-95"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                  爬蟲已暫停
-                </button>
-              )}
-
-              {pendingScheduled > 0 && (
-                <button
-                  type="button"
-                  onClick={() => handleSelectTab("posts")}
-                  title="查看排程發佈佇列"
-                  className="hidden lg:inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-sky-800 hover:bg-sky-100 transition tabular-nums"
-                >
-                  <CalendarClock className="h-3 w-3 text-sky-600" />
-                  待排程 {pendingScheduled}
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                  <span className="sm:hidden">暫停</span>
+                  <span className="hidden sm:inline">爬蟲已暫停</span>
                 </button>
               )}
             </div>
@@ -863,7 +845,7 @@ export function App() {
                     channels={channels}
                     defaultSyncLimit={status.threadsSyncLimit}
                     refreshSignal={refreshSignal}
-                    onOpenComposer={() => openPostComposer(null)}
+                    onOpenComposer={(draft) => openPostComposer(draft ?? null)}
                     onPostUpdated={() => {
                       void loadBootstrap({ silent: true });
                     }}

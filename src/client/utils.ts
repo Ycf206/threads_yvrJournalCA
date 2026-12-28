@@ -237,15 +237,21 @@ export function getVisiblePageNumbers(current: number, total: number): Array<num
   return pages;
 }
 
-/**
- * Formats a Date (default: now + offsetMinutes rounded up to the next 10-minute mark)
- * as a local `YYYY-MM-DDTHH:mm` string for `<input type="datetime-local">`.
- */
-export function toDateTimeLocalValue(date?: Date, offsetMinutes = 0): string {
-  const baseMs = (date ? date.getTime() : Date.now()) + offsetMinutes * 60_000;
-  const roundedMs = date ? baseMs : Math.ceil(baseMs / (10 * 60_000)) * (10 * 60_000);
-  const d = new Date(roundedMs);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const AMAZON_AUTO_GENERATE_STORAGE_KEY = "yvr_amazon_editor_auto_generate_v1";
+
+export function readAmazonAutoGeneratePref(): boolean {
+  try {
+    return window.localStorage.getItem(AMAZON_AUTO_GENERATE_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeAmazonAutoGeneratePref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(AMAZON_AUTO_GENERATE_STORAGE_KEY, enabled ? "1" : "0");
+  } catch {
+    // Ignore storage quota / private-mode errors
+  }
 }
 

@@ -117,12 +117,7 @@ import {
   findCrossSourceEventSiblingsInDb,
   type DirectPublishPayload,
 } from "./services/publisher";
-import {
-  computeHourlyAnalytics,
-  getProtectedScheduledR2Keys,
-  processDueScheduledPosts,
-} from "./services/scheduler";
-import { scheduledRoutes } from "./routes/scheduled";
+import { computeHourlyAnalytics } from "./lib/time";
 import {
   detectChannelIdFromText,
   exchangeShortLivedThreadsToken,
@@ -372,26 +367,12 @@ function attachParsedSourceConfigs(rows: DataSource[]): DataSource[] {
   });
 }
 
-async function getPendingScheduledPostsCount(db: D1Database): Promise<number> {
-  try {
-    const row = await db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM scheduled_posts WHERE status IN ('pending', 'publishing')`
-      )
-      .first<{ cnt?: number }>();
-    return Number(row?.cnt ?? 0);
-  } catch {
-    return 0;
-  }
-}
-
 async function buildSystemStatusFromData(
   db: D1Database,
   env: WorkerEnv,
   settings: SettingsMap,
   sources: QuotaSourceRow[],
-  publishedPostsCount: number,
-  pendingScheduledPostsCount = 0
+  publishedPostsCount: number
 ): Promise<SystemStatus> {
   const tokenInfo = await getEffectiveThreadsToken(db, env, settings);
   const quota = computeQuotaFromData(settings, sources);
@@ -437,7 +418,6 @@ async function buildSystemStatusFromData(
     eventWritingRules: settings.event_writing_rules,
     flyerStyleReference: settings.flyer_style_reference,
     flyerWritingRules: settings.flyer_writing_rules,
-    pendingScheduledPostsCount,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -653,14 +633,12 @@ app.get("/api/bootstrap", async (c) => {
     (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
   );
 
-  const pendingScheduledPostsCount = await getPendingScheduledPostsCount(c.env.DB);
   const status = await buildSystemStatusFromData(
     c.env.DB,
     c.env,
     settings,
     rawSources,
-    publishedCount,
-    pendingScheduledPostsCount
+    publishedCount
   );
 
   let initialFeed: ReturnType<typeof formatFeedBatchPayload> | undefined;
@@ -697,14 +675,12 @@ app.get("/api/status", async (c) => {
     (publishedBatch.results[0] as { cnt?: number } | undefined)?.cnt ?? 0
   );
 
-  const pendingScheduledPostsCount = await getPendingScheduledPostsCount(c.env.DB);
   const status = await buildSystemStatusFromData(
     c.env.DB,
     c.env,
     settings,
     sources,
-    publishedCount,
-    pendingScheduledPostsCount
+    publishedCount
   );
   return c.json(status);
 });
@@ -3368,10 +3344,10 @@ app.post("/api/amazon/generate", async (c) => {
     body.dealOptions && typeof body.dealOptions === "object"
       ? {
           useCoupon: Boolean(body.dealOptions.useCoupon),
-          couponSavings: String(body.dealOptions.couponSavings ?? "").trim().slice(0, 60),
+          couponFinalPrice: String(body.dealOptions.couponFinalPrice ?? "").trim().slice(0, 40),
           usePromoCode: Boolean(body.dealOptions.usePromoCode),
           promoCode: String(body.dealOptions.promoCode ?? "").trim().slice(0, 80),
-          promoDiscount: String(body.dealOptions.promoDiscount ?? "").trim().slice(0, 60),
+          promoDiscountAmount: String(body.dealOptions.promoDiscountAmount ?? "").trim().slice(0, 40),
           useOtherPromo: Boolean(body.dealOptions.useOtherPromo),
           otherPromoText: String(body.dealOptions.otherPromoText ?? "").trim().slice(0, 240),
         }
@@ -3968,9 +3944,6 @@ app.post("/api/posts/publish", async (c) => {
   );
 });
 
-// Scheduled Publishing Queue (/api/scheduled-posts)
-app.route("/api/scheduled-posts", scheduledRoutes);
-
 // ========================
 // Tab 4: Account & Channel Analytics (/api/analytics)
 // ========================
@@ -4502,10 +4475,8 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     .run();
 
   // 2.5 Prune abandoned R2 temporary image uploads older than 24 hours
-  // (excluding images referenced by pending/publishing scheduled_posts)
   try {
-    const protectedR2Keys = await getProtectedScheduledR2Keys(env.DB, env.R2_PUBLIC_BASE_URL);
-    const deletedMedia = await pruneOrphanedR2Uploads(env.UPLOADS_BUCKET, 24, protectedR2Keys);
+    const deletedMedia = await pruneOrphanedR2Uploads(env.UPLOADS_BUCKET, 24);
     if (deletedMedia > 0) {
       await writeLog(
         env.DB,
@@ -4641,14 +4612,6 @@ export default {
       (async () => {
         const settings = await getAllSettings(env.DB, env).catch(() => null);
         const tasks: Array<Promise<unknown>> = [
-          processDueScheduledPosts(env.DB, env).catch((err) =>
-            writeLog(
-              env.DB,
-              "error",
-              "threads",
-              `排程發佈佇列執行例外：${err instanceof Error ? err.message : String(err)}`
-            )
-          ),
           runScheduledCrawl(env.DB, env).catch((err) =>
             writeLog(
               env.DB,

@@ -20,7 +20,6 @@ import type {
   Post,
   PostComposeDraft,
   QuotaEstimate,
-  ScheduledPostItem,
   SystemLog,
   SystemStatus,
 } from "../shared/types";
@@ -460,65 +459,6 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Scheduled Publishing Queue (/api/scheduled-posts)
-  getScheduledPosts: (status?: string) =>
-    request<{ items: ScheduledPostItem[]; pendingCount: number }>(
-      `/api/scheduled-posts${status ? `?status=${encodeURIComponent(status)}` : ""}`
-    ),
-  createScheduledPost: (payload: {
-    scheduled_for: string;
-    content: string;
-    channel_id?: string | null;
-    feed_item_id?: string | null;
-    flipp_flyer_id?: string | null;
-    amazon_deal_id?: string | null;
-    amazon_publish?: {
-      source_type: AmazonPublishSourceType;
-      product_title: string;
-      product_url?: string | null;
-      asin?: string | null;
-      extra_items?: Array<{
-        asin?: string | null;
-        product_title?: string | null;
-        product_url?: string | null;
-      }>;
-    } | null;
-    media_type: "TEXT" | "IMAGE";
-    image_url?: string | null;
-    image_urls?: string[] | null;
-    link_attachment?: string | null;
-    topic_tag?: string | null;
-    source_url?: string | null;
-    include_source_url?: boolean;
-    link_in_first_reply?: boolean;
-    source_url_prefix?: string | null;
-    thread_replies?: string[];
-  }) =>
-    request<{ ok: boolean; item: ScheduledPostItem | null }>("/api/scheduled-posts", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  updateScheduledPost: (
-    id: string,
-    payload: { scheduled_for?: string; content?: string }
-  ) =>
-    request<{ ok: boolean; item: ScheduledPostItem | null }>(
-      `/api/scheduled-posts/${encodeURIComponent(id)}`,
-      {
-        method: "PATCH",
-        body: JSON.stringify(payload),
-      }
-    ),
-  publishScheduledPostNow: (id: string) =>
-    request<{ ok: boolean; post: Post | null; threadsPostId?: string; permalink?: string | null }>(
-      `/api/scheduled-posts/${encodeURIComponent(id)}/publish-now`,
-      { method: "POST" }
-    ),
-  deleteScheduledPost: (id: string) =>
-    request<{ ok: boolean; deletedId: string }>(
-      `/api/scheduled-posts/${encodeURIComponent(id)}`,
-      { method: "DELETE" }
-    ),
   updatePost: (
     id: string,
     payload: {
