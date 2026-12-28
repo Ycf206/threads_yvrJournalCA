@@ -609,7 +609,7 @@ function scheduleBackgroundPurge(
 // (plus optional Page 1 initialFeed on initial open) into 1 HTTP request and 1 read-only D1 batch.
 app.get("/api/bootstrap", async (c) => {
   const includeFeed = c.req.query("includeFeed") === "1";
-  const feedPlan = includeFeed ? buildFeedQueryPlan(c.env.DB, { limit: 20, offset: 0 }) : null;
+  const feedPlan = includeFeed ? buildFeedQueryPlan(c.env.DB, { limit: 10, offset: 0 }) : null;
 
   const baseStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),

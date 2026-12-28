@@ -1,6 +1,7 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
+  CheckCheck,
   Edit3,
   Filter,
   History,
@@ -9,8 +10,9 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  Rss,
   Search,
-  SlidersHorizontal,
+  Settings,
   Sparkles,
   Trash2,
   X,
@@ -29,7 +31,11 @@ import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import type { ToastAction } from "../components/Toast";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
-const PAGE_SIZE_OPTIONS = [10, 20];
+const SourcesTab = lazy(() =>
+  import("./SourcesTab").then((m) => ({ default: m.SourcesTab }))
+);
+
+const PAGE_SIZE_OPTIONS = [5, 10] as const;
 
 /**
  * Matches a source's category (e.g. 時事 / 餐飲 / 購物 / 活動 / 交通) to the most relevant
@@ -76,11 +82,14 @@ interface FeedTabProps {
   onInitialFeedConsumed?: () => void;
   channels: Channel[];
   sources: DataSource[];
+  crawlerEnabled: boolean;
   initialWritingRules: string[];
   refreshSignal: number;
+  openSettingsSignal?: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onStyleSettingsSaved: (next: { writingRules: string[] }) => void;
+  onRefreshSources: () => Promise<void>;
   onDataMutated: () => void;
   notify: (
     type: "success" | "error" | "info",
@@ -95,11 +104,14 @@ export const FeedTab = memo(function FeedTab({
   onInitialFeedConsumed,
   channels,
   sources,
+  crawlerEnabled,
   initialWritingRules,
   refreshSignal,
+  openSettingsSignal = 0,
   removedFeedNotice,
   onOpenPostComposer,
   onStyleSettingsSaved,
+  onRefreshSources,
   onDataMutated,
   notify,
 }: FeedTabProps) {
@@ -120,7 +132,7 @@ export const FeedTab = memo(function FeedTab({
   const [sourceId, setSourceId] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState<number>(10);
   const [clusterEnabled, setClusterEnabled] = useState(true);
   const [expandedClusterIds, setExpandedClusterIds] = useState<Record<string, boolean>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -193,6 +205,17 @@ export const FeedTab = memo(function FeedTab({
       setRulesDraft(initialWritingRules);
     }
   }, [initialWritingRules, styleModalOpen]);
+
+  const prevOpenSettingsSignalRef = useRef<number>(openSettingsSignal);
+  useEffect(() => {
+    if (openSettingsSignal !== prevOpenSettingsSignalRef.current) {
+      prevOpenSettingsSignalRef.current = openSettingsSignal;
+      setRulesDraft(initialWritingRules);
+      setNewRuleText("");
+      setEditingRuleIdx(null);
+      setStyleModalOpen(true);
+    }
+  }, [openSettingsSignal, initialWritingRules]);
 
   function openStyleModal() {
     setRulesDraft(initialWritingRules);
@@ -867,11 +890,11 @@ export const FeedTab = memo(function FeedTab({
           <button
             type="button"
             onClick={openStyleModal}
-            title="設定資訊帖文生成風格清單"
-            aria-label="設定資訊帖文生成風格清單"
+            title="資訊設定"
+            aria-label="資訊設定"
             className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
-            <SlidersHorizontal className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </button>
         </div>
 
@@ -908,7 +931,7 @@ export const FeedTab = memo(function FeedTab({
           >
             {PAGE_SIZE_OPTIONS.map((sz) => (
               <option key={sz} value={sz}>
-                {sz} 則 / 頁
+                {sz} 項 / 頁
               </option>
             ))}
           </select>
@@ -988,11 +1011,11 @@ export const FeedTab = memo(function FeedTab({
           <button
             type="button"
             onClick={openStyleModal}
-            title="設定資訊帖文生成風格清單"
-            aria-label="設定資訊帖文生成風格清單"
+            title="資訊設定"
+            aria-label="資訊設定"
             className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
-            <SlidersHorizontal className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </button>
 
           <button
@@ -1008,51 +1031,60 @@ export const FeedTab = memo(function FeedTab({
       </div>
 
       {/* Batch Multi-Select Action Bar */}
-      {batchMode && items.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleSelectAllOnPage}
-              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 transition"
-            >
-              {items.every((it) => selectedIds.has(it.id)) ? "取消全選本頁" : "全選本頁"}
-            </button>
-            <span className="font-mono font-semibold text-rose-900 tabular-nums">
-              已選 {selectedIds.size} / {items.length} 則
-            </span>
+      {batchMode && items.length > 0 && (() => {
+        const allPageSelected = items.every((it) => selectedIds.has(it.id));
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleSelectAllOnPage}
+                title={allPageSelected ? "取消全選本頁" : "全選本頁"}
+                aria-label={allPageSelected ? "取消全選本頁" : "全選本頁"}
+                aria-pressed={allPageSelected}
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition active:scale-95 ${
+                  allPageSelected
+                    ? "border-slate-900 bg-slate-900 text-white hover:bg-slate-800"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <CheckCheck className="h-4 w-4" />
+              </button>
+              <span className="font-mono font-semibold text-rose-900 tabular-nums">
+                已選 {selectedIds.size} / {items.length} 則
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={selectedIds.size === 0 || batchDeleting}
+                onClick={() => void handleDeleteMultipleItems([...selectedIds])}
+                title={`刪除已選（${selectedIds.size} 則）`}
+                aria-label={`刪除已選（${selectedIds.size} 則）`}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-rose-600 text-white hover:bg-rose-700 active:scale-95 transition disabled:opacity-40"
+              >
+                {batchDeleting ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setBatchMode(false);
+                  setSelectedIds(new Set());
+                }}
+                title="結束批次選取"
+                aria-label="結束批次選取"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={selectedIds.size === 0 || batchDeleting}
-              onClick={() => void handleDeleteMultipleItems([...selectedIds])}
-              title="刪除已選取的資訊"
-              aria-label="刪除已選取的資訊"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 active:scale-95 transition disabled:opacity-40"
-            >
-              {batchDeleting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" />
-              )}
-              <span>刪除已選 ({selectedIds.size})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setBatchMode(false);
-                setSelectedIds(new Set());
-              }}
-              title="結束批次選取"
-              aria-label="結束批次選取"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Main Today Feed List */}
       {loading ? (
@@ -1155,15 +1187,15 @@ export const FeedTab = memo(function FeedTab({
         </div>
       )}
 
-      {/* Dedicated Feed Style Settings Modal (Rules List Only + Feed Past-Posts Toggle) */}
+      {/* Dedicated Feed Settings Modal (Style Rules + Sources Management) */}
       {styleModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
-          <div className="flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
+          <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-slate-50 shadow-xl">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2">
-                <SlidersHorizontal className="h-4 w-4 shrink-0 text-indigo-600" />
+                <Settings className="h-4 w-4 shrink-0 text-indigo-600" />
                 <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
-                  資訊帖文風格設定
+                  資訊設定
                 </h3>
                 {savingStyle && (
                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
@@ -1182,12 +1214,12 @@ export const FeedTab = memo(function FeedTab({
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3">
-              {/* Dedicated Feed Writing Rules List */}
-              <div className="min-w-0 space-y-2">
+            <div className="flex-1 overflow-y-auto overscroll-contain p-3.5 sm:p-5 space-y-4">
+              {/* Section 1: Dedicated Feed Writing Rules List */}
+              <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-2.5 shadow-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-slate-800">
-                    資訊帖文生成風格清單 ({rulesDraft.length})
+                  <label className="text-xs sm:text-sm font-semibold text-slate-900">
+                    資訊帖文風格設定 ({rulesDraft.length})
                   </label>
                 </div>
 
@@ -1297,6 +1329,30 @@ export const FeedTab = memo(function FeedTab({
                     })
                   )}
                 </div>
+              </div>
+
+              {/* Section 2: Data Sources Management (資訊源) */}
+              <div className="min-w-0 space-y-2.5">
+                <div className="flex items-center gap-2 px-1">
+                  <Rss className="h-4 w-4 shrink-0 text-indigo-600" />
+                  <h4 className="text-xs sm:text-sm font-semibold text-slate-900">
+                    資訊源管理 ({sources.length})
+                  </h4>
+                </div>
+                <Suspense
+                  fallback={
+                    <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-white py-10 text-xs text-slate-500">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" /> 載入資訊源設定中...
+                    </div>
+                  }
+                >
+                  <SourcesTab
+                    sources={sources}
+                    crawlerEnabled={crawlerEnabled}
+                    onRefresh={onRefreshSources}
+                    notify={notify}
+                  />
+                </Suspense>
               </div>
             </div>
           </div>

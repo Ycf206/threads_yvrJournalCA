@@ -66,7 +66,7 @@ const DISCOUNT_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
   { value: 70, label: "折扣 ≥ 70%" },
 ];
 
-const SEARCH_PAGE_SIZE_OPTIONS = [5, 10, 20] as const;
+const SEARCH_PAGE_SIZE_OPTIONS = [5, 10] as const;
 type SearchPageSize = (typeof SEARCH_PAGE_SIZE_OPTIONS)[number];
 
 const HIDE_OOS_SEARCH_STORAGE_KEY = "yvr_amazon_search_hide_out_of_stock_v1";
@@ -137,7 +137,7 @@ function readPersistedSearchHidePublished(): boolean {
 function readPersistedSearchPageSize(): SearchPageSize {
   try {
     const val = Number(window.localStorage.getItem(SEARCH_PAGE_SIZE_STORAGE_KEY));
-    if (val === 5 || val === 10 || val === 20) return val;
+    if (val === 5 || val === 10) return val;
   } catch {
     // Ignore storage quota / private-mode errors
   }

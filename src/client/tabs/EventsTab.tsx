@@ -18,7 +18,7 @@ import {
   Plus,
   RefreshCw,
   Search,
-  SlidersHorizontal,
+  Settings,
   Sparkles,
   Trash2,
   X,
@@ -36,7 +36,7 @@ import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../
 
 const WEEKDAY_LABELS = ["日", "一", "二", "三", "四", "五", "六"] as const;
 const MAX_VISIBLE_BAR_LANES = 4;
-const EVENT_PAGE_SIZE_OPTIONS = [10, 20] as const;
+const EVENT_PAGE_SIZE_OPTIONS = [5, 10] as const;
 
 type EventSortKey = "date_asc" | "date_desc" | "end_asc" | "name_asc" | "name_desc" | "source";
 
@@ -1264,7 +1264,7 @@ export const EventsTab = memo(function EventsTab({
             aria-label="設定活動帖文風格與生成風格清單"
             className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
-            <SlidersHorizontal className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </button>
         </div>
 
@@ -1318,7 +1318,7 @@ export const EventsTab = memo(function EventsTab({
             aria-label="設定活動帖文風格與生成風格清單"
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
-            <SlidersHorizontal className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -1781,7 +1781,7 @@ export const EventsTab = memo(function EventsTab({
           <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2">
-                <SlidersHorizontal className="h-4 w-4 shrink-0 text-indigo-600" />
+                <Settings className="h-4 w-4 shrink-0 text-indigo-600" />
                 <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
                   活動帖文風格設定
                 </h3>

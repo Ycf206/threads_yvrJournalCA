@@ -44,9 +44,6 @@ const AmazonEditorModal = lazy(() =>
 const EventsTab = lazy(() =>
   import("./tabs/EventsTab").then((m) => ({ default: m.EventsTab }))
 );
-const SourcesTab = lazy(() =>
-  import("./tabs/SourcesTab").then((m) => ({ default: m.SourcesTab }))
-);
 const AmazonTab = lazy(() =>
   import("./tabs/AmazonTab").then((m) => ({ default: m.AmazonTab }))
 );
@@ -69,7 +66,6 @@ const LogsTab = lazy(() =>
 type TabId =
   | "feed"
   | "events"
-  | "sources"
   | "amazon"
   | "flyer"
   | "posts"
@@ -79,6 +75,7 @@ type TabId =
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("feed");
+  const [feedSettingsSignal, setFeedSettingsSignal] = useState(0);
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authProtected, setAuthProtected] = useState(false);
@@ -221,13 +218,13 @@ export function App() {
         tabId === "posts"
       ) {
         setRefreshSignal((s) => s + 1);
-      } else if (tabId === "sources" || tabId === "settings") {
+      } else if (tabId === "settings") {
         void loadBootstrap({ silent: true });
       }
       return;
     }
     setActiveTab(tabId);
-    if (tabId === "sources" || tabId === "settings") {
+    if (tabId === "settings") {
       void loadBootstrap({ silent: true });
     }
   }
@@ -460,8 +457,12 @@ export function App() {
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
   ];
 
+  const openFeedSettings = () => {
+    handleSelectTab("feed");
+    setFeedSettingsSignal((s) => s + 1);
+  };
+
   const adminTabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
-    { id: "sources", label: "資料來源", icon: <Rss className="h-4 w-4" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
     { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
   ];
@@ -479,7 +480,6 @@ export function App() {
     { id: "flyer", label: "Flyer", icon: <Tag className="h-5 w-5" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-5 w-5" /> },
     { id: "analytics", label: "數據", icon: <BarChart3 className="h-5 w-5" /> },
-    { id: "sources", label: "來源", icon: <Rss className="h-5 w-5" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-5 w-5" /> },
     { id: "logs", label: "日誌", icon: <ScrollText className="h-5 w-5" /> },
   ];
@@ -573,11 +573,11 @@ export function App() {
     {
       id: "tab-sources",
       group: "前往分頁",
-      label: "資料來源管理",
-      hint: "管理爬蟲來源、頻率與異常降頻",
-      keywords: "sources rss crawler 資料來源 爬蟲",
+      label: "資訊設定與資訊源",
+      hint: "管理資訊風格清單、爬蟲來源與頻率",
+      keywords: "sources rss crawler 資料來源 資訊源 爬蟲 資訊設定",
       icon: <Rss className="h-4 w-4" />,
-      onSelect: () => handleSelectTab("sources"),
+      onSelect: openFeedSettings,
     },
     {
       id: "tab-settings",
@@ -628,9 +628,9 @@ export function App() {
               {status && !status.crawlerEnabled && (
                 <button
                   type="button"
-                  onClick={() => handleSelectTab("sources")}
-                  title="排程爬蟲已暫停，點擊前往資料來源設定"
-                  aria-label="排程爬蟲已暫停，點擊前往資料來源設定"
+                  onClick={openFeedSettings}
+                  title="排程爬蟲已暫停，點擊開啟資訊設定"
+                  aria-label="排程爬蟲已暫停，點擊開啟資訊設定"
                   className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] sm:text-[11px] font-medium text-amber-800 hover:bg-amber-100 transition active:scale-95"
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
@@ -766,11 +766,17 @@ export function App() {
                   onInitialFeedConsumed={handleInitialFeedConsumed}
                   channels={channels}
                   sources={sources}
+                  crawlerEnabled={status.crawlerEnabled}
                   initialWritingRules={status.geminiWritingRules}
                   refreshSignal={refreshSignal}
+                  openSettingsSignal={feedSettingsSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
                   onStyleSettingsSaved={handleFeedStyleSaved}
+                  onRefreshSources={async () => {
+                    await loadBootstrap({ silent: true });
+                    setRefreshSignal((s) => s + 1);
+                  }}
                   onDataMutated={handleDataMutated}
                   notify={notify}
                 />
@@ -790,18 +796,6 @@ export function App() {
                     onOpenPostComposer={openPostComposer}
                     onStyleSettingsSaved={handleEventStyleSaved}
                     onDataMutated={handleDataMutated}
-                    notify={notify}
-                  />
-                )}
-
-                {activeTab === "sources" && (
-                  <SourcesTab
-                    sources={sources}
-                    crawlerEnabled={status.crawlerEnabled}
-                    onRefresh={async () => {
-                      await loadBootstrap({ silent: true });
-                      setRefreshSignal((s) => s + 1);
-                    }}
                     notify={notify}
                   />
                 )}

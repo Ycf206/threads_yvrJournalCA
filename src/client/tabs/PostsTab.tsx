@@ -34,7 +34,7 @@ import { PaginationBar } from "../components/PaginationBar";
 import { PostsPdfExportModal } from "../components/PostsPdfExportModal";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
-const PAGE_SIZE_OPTIONS = [10, 20, 30, 50];
+const PAGE_SIZE_OPTIONS = [10, 30, 50];
 
 type PostSortKey = "newest" | "oldest" | "views" | "likes" | "engagement";
 
@@ -84,7 +84,7 @@ export function PostsTab({
   const [toDate, setToDate] = useState("");
   const [sortBy, setSortBy] = useState<PostSortKey>("newest");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(10);
   const [syncLimit, setSyncLimit] = useState<number>(() => normalizeSyncLimit(defaultSyncLimit));
   const [editingPost, setEditingPost] = useState<Post | null>(null);
   const [editContent, setEditContent] = useState("");

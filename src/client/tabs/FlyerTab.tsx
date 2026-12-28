@@ -13,7 +13,7 @@ import {
   Plus,
   RefreshCw,
   Search,
-  SlidersHorizontal,
+  Settings,
   Sparkles,
   Trash2,
   X,
@@ -23,7 +23,7 @@ import { api } from "../api";
 import { RestoreArchivedModal } from "../components/RestoreArchivedModal";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
-const PAGE_SIZE_OPTIONS = [10, 20];
+const PAGE_SIZE_OPTIONS = [5, 10] as const;
 
 type FlyerSortKey =
   | "merchant_asc"
@@ -92,7 +92,7 @@ export const FlyerTab = memo(function FlyerTab({
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<FlyerSortKey>("merchant_asc");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(10);
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollPrevFlyersRef = useRef<FlippFlyer[] | null>(null);
 
@@ -587,11 +587,11 @@ export const FlyerTab = memo(function FlyerTab({
             aria-label="設定 Flyer 帖文風格與生成風格清單"
             className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
-            <SlidersHorizontal className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
           <div className="flex min-w-0 flex-1 sm:flex-none items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5">
             <ArrowUpDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
             <select
@@ -611,6 +611,22 @@ export const FlyerTab = memo(function FlyerTab({
               <option value="start_asc">開始日：最早優先</option>
             </select>
           </div>
+
+          <select
+            aria-label="每頁顯示數量"
+            value={pageSize}
+            onChange={(e) => {
+              setPageSize(Number(e.target.value));
+              setPage(1);
+            }}
+            className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+          >
+            {PAGE_SIZE_OPTIONS.map((n) => (
+              <option key={n} value={n}>
+                {n} 項 / 頁
+              </option>
+            ))}
+          </select>
 
           <button
             type="button"
@@ -643,7 +659,7 @@ export const FlyerTab = memo(function FlyerTab({
             aria-label="設定 Flyer 帖文風格與生成風格清單"
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
-            <SlidersHorizontal className="h-4 w-4" />
+            <Settings className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -744,69 +760,48 @@ export const FlyerTab = memo(function FlyerTab({
       </div>
 
       {/* Pagination Bar */}
-      {!loading && total > 0 && (
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-xs">
-          <div className="flex items-center justify-between sm:justify-start gap-2">
-            <span>共 {total} 份今日更新傳單</span>
-            <select
-              aria-label="每頁顯示數量"
-              value={pageSize}
-              onChange={(e) => {
-                setPageSize(Number(e.target.value));
-                setPage(1);
-              }}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs focus:border-slate-900 focus:outline-none"
+      {!loading && totalPages > 1 && (
+        <div className="flex items-center justify-center sm:justify-end rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-600 shadow-xs">
+          <div className="flex items-center justify-center sm:justify-end gap-1 overflow-x-auto">
+            <button
+              type="button"
+              disabled={page <= 1}
+              onClick={() => handlePageChange(Math.max(1, page - 1))}
+              aria-label="上一頁"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
             >
-              {PAGE_SIZE_OPTIONS.map((n) => (
-                <option key={n} value={n}>
-                  每頁 {n} 則
-                </option>
-              ))}
-            </select>
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            {pageNumbers.map((p, idx) =>
+              p === "ellipsis" ? (
+                <span key={`e-${idx}`} className="px-1 text-slate-400">
+                  …
+                </span>
+              ) : (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => handlePageChange(p)}
+                  className={`inline-flex h-7 min-w-7 items-center justify-center rounded-lg px-2 text-xs font-medium transition ${
+                    p === page
+                      ? "bg-slate-900 text-white"
+                      : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  {p}
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              disabled={page >= totalPages}
+              onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
+              aria-label="下一頁"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
           </div>
-
-          {totalPages > 1 && (
-            <div className="flex items-center justify-center sm:justify-end gap-1 overflow-x-auto">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => handlePageChange(Math.max(1, page - 1))}
-                aria-label="上一頁"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              {pageNumbers.map((p, idx) =>
-                p === "ellipsis" ? (
-                  <span key={`e-${idx}`} className="px-1 text-slate-400">
-                    …
-                  </span>
-                ) : (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => handlePageChange(p)}
-                    className={`inline-flex h-7 min-w-7 items-center justify-center rounded-lg px-2 text-xs font-medium transition ${
-                      p === page
-                        ? "bg-slate-900 text-white"
-                        : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-                    }`}
-                  >
-                    {p}
-                  </button>
-                )
-              )}
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => handlePageChange(Math.min(totalPages, page + 1))}
-                aria-label="下一頁"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
         </div>
       )}
       {/* Dedicated Flyer Style Reference & Writing Rules Settings Modal */}
@@ -815,7 +810,7 @@ export const FlyerTab = memo(function FlyerTab({
           <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl bg-white shadow-xl">
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2">
-                <SlidersHorizontal className="h-4 w-4 shrink-0 text-indigo-600" />
+                <Settings className="h-4 w-4 shrink-0 text-indigo-600" />
                 <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
                   Flyer 帖文風格設定
                 </h3>
