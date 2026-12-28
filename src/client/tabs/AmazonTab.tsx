@@ -148,6 +148,7 @@ function formatDealTime(iso: string, todayDate: string, pubDateVancouver: string
 }
 
 interface AmazonTabProps {
+  isActive?: boolean;
   initialCamelEnabled: boolean;
   initialSearchDefaultCategory: AmazonCaSearchIndex;
   initialSearchDefaultMinDiscount: number;
@@ -162,6 +163,7 @@ interface AmazonTabProps {
 }
 
 export const AmazonTab = memo(function AmazonTab({
+  isActive = true,
   initialCamelEnabled,
   initialSearchDefaultCategory,
   initialSearchDefaultMinDiscount,
@@ -280,6 +282,10 @@ export const AmazonTab = memo(function AmazonTab({
   );
 
   useEffect(() => {
+    if (viewMode !== "deals") {
+      setLoading(false);
+      return;
+    }
     const delayMs = search.trim() ? 180 : 0;
     if (delayMs === 0) {
       void loadDeals();
@@ -289,7 +295,7 @@ export const AmazonTab = memo(function AmazonTab({
       void loadDeals();
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [loadDeals, refreshSignal, search]);
+  }, [loadDeals, refreshSignal, search, viewMode]);
 
   // Reset pagination to page 1 when search, sort, stock filter, or pageSize changes
   useEffect(() => {
@@ -315,15 +321,16 @@ export const AmazonTab = memo(function AmazonTab({
     };
   }, [dealsByFeed, sortBy, hideOutOfStock]);
 
-  // Auto-refresh every 10 minutes while visible
+  // Auto-refresh Camel deals every 10 minutes only while Camel is enabled and deals view is active
   useEffect(() => {
+    if (!isActive || viewMode !== "deals" || !camelEnabled) return;
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void loadDeals({ silent: true });
       }
     }, 10 * 60 * 1000);
     return () => window.clearInterval(intervalId);
-  }, [loadDeals]);
+  }, [isActive, viewMode, camelEnabled, loadDeals]);
 
   // Immediately hide published deals at 0 ms
   useEffect(() => {

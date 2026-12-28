@@ -15,6 +15,7 @@ export interface SettingsMap {
   feed_cluster_enabled: boolean;
   feed_filter_keywords: string[];
   log_retention_days: number;
+  feed_retention_past_days: number;
   feed_retention_days: number;
   threads_sync_limit: number;
   gemini_model: string;
@@ -64,6 +65,13 @@ const VALID_THINKING_LEVELS: readonly ThinkingLevel[] = [
 function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): ThinkingLevel {
   const lower = (raw ?? "").toLowerCase() as ThinkingLevel;
   return VALID_THINKING_LEVELS.includes(lower) ? lower : fallback;
+}
+
+export function parseFeedRetentionPastDays(rawVal: string | undefined): number {
+  if (rawVal === undefined || rawVal.trim() === "") return 0;
+  const n = Math.floor(Number(rawVal));
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(0, Math.min(30, n));
 }
 
 export function parseFeedFilterKeywords(rawJson: string | undefined): string[] {
@@ -157,8 +165,8 @@ export function parseSettingsRows(
     raw.set(row.key, row.value);
   }
 
-  const rawFeedDays = Number(raw.get("feed_retention_days") ?? "1") || 1;
-  const feedRetentionDays = rawFeedDays >= 3 ? 3 : 1;
+  const feedRetentionPastDays = parseFeedRetentionPastDays(raw.get("feed_retention_past_days"));
+  const feedRetentionDays = feedRetentionPastDays + 1;
 
   const rawLogDays = Number(raw.get("log_retention_days") ?? "3") || 3;
   const logRetentionDays = rawLogDays <= 1 ? 1 : 3;
@@ -168,6 +176,7 @@ export function parseSettingsRows(
     feed_cluster_enabled: (raw.get("feed_cluster_enabled") ?? "true") !== "false",
     feed_filter_keywords: parseFeedFilterKeywords(raw.get("feed_filter_keywords")),
     log_retention_days: logRetentionDays,
+    feed_retention_past_days: feedRetentionPastDays,
     feed_retention_days: feedRetentionDays,
     threads_sync_limit: raw.get("threads_sync_limit") === "0" ? 0 : 100,
     gemini_model: raw.get("gemini_model") || env.GEMINI_DEFAULT_MODEL || "gemini-4-hydrogen",
@@ -261,6 +270,32 @@ export function clearSettingsCache(db?: D1Database): void {
   if (db && typeof db === "object") {
     settingsL1Cache.delete(db);
   }
+}
+
+export function getCachedSettings(
+  db: D1Database,
+  env: Partial<Pick<WorkerEnv, "GEMINI_DEFAULT_MODEL" | "GEMINI_DEFAULT_THINKING_LEVEL">>
+): SettingsMap | null {
+  if (!db || typeof db !== "object") return null;
+  const cached = settingsL1Cache.get(db);
+  if (!cached) return null;
+  if (cached.envKey !== buildSettingsEnvKey(env) || cached.expiresAtMs <= Date.now()) {
+    return null;
+  }
+  return cached.value;
+}
+
+export function primeSettingsCache(
+  db: D1Database,
+  env: Partial<Pick<WorkerEnv, "GEMINI_DEFAULT_MODEL" | "GEMINI_DEFAULT_THINKING_LEVEL">>,
+  value: SettingsMap
+): void {
+  if (!db || typeof db !== "object") return;
+  settingsL1Cache.set(db, {
+    expiresAtMs: Date.now() + SETTINGS_L1_CACHE_TTL_MS,
+    envKey: buildSettingsEnvKey(env),
+    value,
+  });
 }
 
 export async function getAllSettings(

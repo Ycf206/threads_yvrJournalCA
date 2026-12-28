@@ -673,7 +673,7 @@ export function FlyerEditorModal({
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[2px] p-0 sm:p-6"
+      className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-6"
       onPaste={(e) => {
         media.handlePasteImages(e);
       }}

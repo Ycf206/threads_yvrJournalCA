@@ -72,7 +72,7 @@ export function getVancouverRetentionCutoffIso(
   retentionDays = 1,
   now: Date = new Date()
 ): string {
-  const safeDays = Math.max(1, Math.min(30, Math.floor(retentionDays)));
+  const safeDays = Math.max(1, Math.min(31, Math.floor(retentionDays)));
   const todayStr = getVancouverDateString(now);
   const [y, m, d] = todayStr.split("-").map(Number);
   const targetCalendarDate = new Date(Date.UTC(y, m - 1, d - (safeDays - 1), 12, 0, 0));

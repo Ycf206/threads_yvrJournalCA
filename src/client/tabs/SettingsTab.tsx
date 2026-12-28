@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -35,6 +35,7 @@ import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
   AMAZON_HISTORY_RETENTION_MAX_DAYS,
   AMAZON_SEARCH_MIN_DISCOUNT_MAX,
+  FEED_RETENTION_PAST_DAYS_MAX,
   GEMINI_MODELS,
   THINKING_LEVEL_LABELS,
   type AmazonCaSearchIndex,
@@ -92,7 +93,7 @@ interface SettingsTabProps {
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-export function SettingsTab({
+export const SettingsTab = memo(function SettingsTab({
   channels,
   sources,
   status,
@@ -192,6 +193,7 @@ export function SettingsTab({
           sources={sources}
           crawlerEnabled={status.crawlerEnabled}
           feedClusterEnabled={status.feedClusterEnabled}
+          initialRetentionPastDays={status.feedRetentionPastDays}
           initialFilterKeywords={status.feedFilterKeywords}
           initialWritingRules={status.geminiWritingRules}
           onFeedStyleSaved={onFeedStyleSaved}
@@ -254,7 +256,7 @@ export function SettingsTab({
       )}
     </div>
   );
-}
+});
 
 /* -------------------------------------------------------------------------- */
 /* Sub-tab 1: 系統設定                                                          */
@@ -888,6 +890,7 @@ function FeedSettingsPanel({
   sources,
   crawlerEnabled,
   feedClusterEnabled,
+  initialRetentionPastDays,
   initialFilterKeywords,
   initialWritingRules,
   onFeedStyleSaved,
@@ -898,6 +901,7 @@ function FeedSettingsPanel({
   sources: DataSource[];
   crawlerEnabled: boolean;
   feedClusterEnabled: boolean;
+  initialRetentionPastDays: number;
   initialFilterKeywords: string[];
   initialWritingRules: string[];
   onFeedStyleSaved: (next: { writingRules: string[] }) => void;
@@ -907,6 +911,12 @@ function FeedSettingsPanel({
 }) {
   const [clusterEnabled, setClusterEnabled] = useState<boolean>(feedClusterEnabled);
   const [savingCluster, setSavingCluster] = useState(false);
+  const [retentionPastDays, setRetentionPastDays] = useState<number>(initialRetentionPastDays);
+  const [retentionPastDaysInput, setRetentionPastDaysInput] = useState<string>(
+    String(initialRetentionPastDays)
+  );
+  const [savingRetention, setSavingRetention] = useState(false);
+  const retentionDebounceRef = useRef<number | null>(null);
   const [filterKeywords, setFilterKeywords] = useState<string[]>(initialFilterKeywords);
   const [filterInput, setFilterInput] = useState("");
   const [savingFilter, setSavingFilter] = useState(false);
@@ -917,12 +927,87 @@ function FeedSettingsPanel({
   }, [feedClusterEnabled]);
 
   useEffect(() => {
+    setRetentionPastDays(initialRetentionPastDays);
+    setRetentionPastDaysInput(String(initialRetentionPastDays));
+  }, [initialRetentionPastDays]);
+
+  useEffect(() => {
+    return () => {
+      if (retentionDebounceRef.current) {
+        window.clearTimeout(retentionDebounceRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     setFilterKeywords(initialFilterKeywords);
   }, [initialFilterKeywords]);
 
   useEffect(() => {
     setRulesDraft(initialWritingRules);
   }, [initialWritingRules]);
+
+  async function saveRetentionPastDays(nextDays: number) {
+    const normalized = Math.max(
+      0,
+      Math.min(FEED_RETENTION_PAST_DAYS_MAX, Math.floor(Number.isFinite(nextDays) ? nextDays : 0))
+    );
+    const prev = retentionPastDays;
+    setRetentionPastDays(normalized);
+    setRetentionPastDaysInput(String(normalized));
+    if (normalized === prev) return;
+    setSavingRetention(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ feedRetentionPastDays: normalized });
+      await onRefreshSources();
+      markAutoSave("saved");
+      notify(
+        "success",
+        normalized === 0
+          ? "已更新為僅保留當日資訊（每天清除昨日資訊）"
+          : `已更新為保留當日及過去 ${normalized} 天資訊`
+      );
+    } catch (err) {
+      setRetentionPastDays(prev);
+      setRetentionPastDaysInput(String(prev));
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新刪除過去項目天數失敗");
+    } finally {
+      setSavingRetention(false);
+    }
+  }
+
+  function handleRetentionInputChange(raw: string) {
+    const digitsOnly = raw.replace(/[^0-9]/g, "").slice(0, 2);
+    setRetentionPastDaysInput(digitsOnly);
+    if (retentionDebounceRef.current) {
+      window.clearTimeout(retentionDebounceRef.current);
+      retentionDebounceRef.current = null;
+    }
+    if (digitsOnly === "") return;
+    const parsed = Math.max(0, Math.min(FEED_RETENTION_PAST_DAYS_MAX, Number(digitsOnly)));
+    retentionDebounceRef.current = window.setTimeout(() => {
+      retentionDebounceRef.current = null;
+      void saveRetentionPastDays(parsed);
+    }, 550);
+  }
+
+  function commitRetentionInput(raw: string) {
+    if (retentionDebounceRef.current) {
+      window.clearTimeout(retentionDebounceRef.current);
+      retentionDebounceRef.current = null;
+    }
+    const trimmed = raw.trim();
+    const parsed =
+      trimmed === ""
+        ? 0
+        : Math.max(0, Math.min(FEED_RETENTION_PAST_DAYS_MAX, Math.floor(Number(trimmed) || 0)));
+    setRetentionPastDaysInput(String(parsed));
+    if (parsed !== retentionPastDays) {
+      void saveRetentionPastDays(parsed);
+    }
+  }
 
   async function persistFilterKeywords(nextList: string[]) {
     const prev = filterKeywords;
@@ -1007,8 +1092,8 @@ function FeedSettingsPanel({
 
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-        <div className="flex items-center justify-between gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 min-w-0">
             <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600">
               <Layers className="h-4 w-4" />
@@ -1033,8 +1118,44 @@ function FeedSettingsPanel({
               }`}
             />
           </button>
-        </div>
-      </section>
+        </section>
+
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600">
+              <CalendarDays className="h-4 w-4" />
+            </div>
+            <h3
+              className="text-sm font-semibold text-slate-900 truncate"
+              title="0 天 = 每天清除昨天及更早的資訊（僅保留當日）；N 天 = 保留當日及過去 N 天"
+            >
+              刪除過去項目天數
+            </h3>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              title="0 = 僅保留當日（清除昨日資訊）；上限 30 天"
+              aria-label="刪除過去項目天數"
+              disabled={savingRetention}
+              value={retentionPastDaysInput}
+              onChange={(e) => handleRetentionInputChange(e.target.value)}
+              onBlur={() => commitRetentionInput(retentionPastDaysInput)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitRetentionInput(retentionPastDaysInput);
+                }
+              }}
+              className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-center font-mono text-base sm:text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+            />
+            <span className="text-xs text-slate-500">天</span>
+          </div>
+        </section>
+      </div>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
         <div className="flex items-center justify-between gap-2">

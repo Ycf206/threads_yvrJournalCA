@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -69,7 +69,7 @@ function normalizeSyncLimit(val: number | undefined): number {
   return 100;
 }
 
-export function PostsTab({
+export const PostsTab = memo(function PostsTab({
   channels,
   defaultSyncLimit,
   refreshSignal,
@@ -1224,7 +1224,7 @@ export function PostsTab({
         const threadsLinkedCount = deletingTargets.filter((p) => Boolean(p.threads_post_id)).length;
         return (
           <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4 backdrop-blur-[2px]"
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4"
             onClick={(e) => {
               if (e.target === e.currentTarget && !deletingPost) {
                 setDeletingTargets([]);
@@ -1378,5 +1378,5 @@ export function PostsTab({
       />
     </div>
   );
-}
+});
 

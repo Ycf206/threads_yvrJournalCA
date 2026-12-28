@@ -26,7 +26,7 @@
       rgba(99, 102, 241, 0.055),
       transparent 70%
     );
-    background-attachment: fixed;
+    background-repeat: no-repeat;
   }
 
   /* Eliminate 300ms mobile double-tap delay on interactive elements */

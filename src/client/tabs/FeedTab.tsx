@@ -192,7 +192,6 @@ export const FeedTab = memo(function FeedTab({
         const res = await api.getFeed({
           sourceId: sourceId || undefined,
           search: search.trim() || undefined,
-          retentionDays: 1,
           limit: pageSize,
           offset: (page - 1) * pageSize,
         });
@@ -282,22 +281,22 @@ export const FeedTab = memo(function FeedTab({
     return () => clearTimeout(timer);
   }, [loadFeed, refreshSignal, search]);
 
-  // Always fetch live uncached D1 data when switching back to 資訊 from another tab
+  // Sync fresh D1 data when switching back to 資訊 from another tab (skip if fetched within last 15s)
   useEffect(() => {
     const returnedFromOtherTab = isActive && !wasActiveRef.current;
     wasActiveRef.current = isActive;
-    if (returnedFromOtherTab) {
+    if (returnedFromOtherTab && Date.now() - lastFetchedAtRef.current >= 15_000) {
       void loadFeed({ silent: true });
     }
   }, [isActive, loadFeed]);
 
-  // Zero-cache live sync: immediately fetch fresh D1 data on tab wake, window focus, bfcache restore,
-  // and every 60s while 資訊 tab is visible (tiny 1.5s burst guard prevents visibilitychange+focus double fire)
+  // Live sync: fetch fresh D1 data on tab wake, window focus, bfcache restore,
+  // and every 90s while 資訊 tab is visible (15s burst guard avoids redundant fetches on fast app switches)
   useEffect(() => {
     if (!isActive) return;
 
-    const MIN_BURST_MS = 1_500;
-    const POLL_INTERVAL_MS = 60_000;
+    const MIN_BURST_MS = 15_000;
+    const POLL_INTERVAL_MS = 90_000;
 
     const refreshLive = (force = false) => {
       if (document.visibilityState !== "visible") return;

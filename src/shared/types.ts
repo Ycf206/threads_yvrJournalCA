@@ -29,6 +29,8 @@ export const PRESET_SOURCE_CATEGORIES: readonly string[] = [
   "遊戲",
 ];
 
+export const FEED_RETENTION_PAST_DAYS_MAX = 30;
+
 export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string }> = [
   { days: 1, label: "僅當日" },
   { days: 3, label: "最近 3 天" },
@@ -668,6 +670,7 @@ export interface SystemStatus {
   feedClusterEnabled: boolean;
   feedFilterKeywords: string[];
   logRetentionDays: number;
+  feedRetentionPastDays: number;
   feedRetentionDays: number;
   threadsSyncLimit: number;
   geminiModel: string;

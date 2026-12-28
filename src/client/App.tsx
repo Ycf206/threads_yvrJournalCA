@@ -139,6 +139,18 @@ export function App() {
   );
 
   const lastBootstrapAtRef = useRef(0);
+  const prevChannelsJsonRef = useRef("");
+  const prevSourcesJsonRef = useRef("");
+  const [visitedTabs, setVisitedTabs] = useState<Set<TabId>>(() => new Set<TabId>(["feed"]));
+
+  const markTabVisited = useCallback((tabId: TabId) => {
+    setVisitedTabs((prev) => {
+      if (prev.has(tabId)) return prev;
+      const next = new Set(prev);
+      next.add(tabId);
+      return next;
+    });
+  }, []);
 
   const loadBootstrap = useCallback(
     async (options?: { silent?: boolean; includeFeed?: boolean }) => {
@@ -152,8 +164,16 @@ export function App() {
         setAuthProtected(res.protected);
         setAuthenticated(res.authenticated);
         setStatus(res.status);
-        setChannels(res.channels);
-        setSources(res.sources);
+        const channelsJson = JSON.stringify(res.channels);
+        if (channelsJson !== prevChannelsJsonRef.current) {
+          prevChannelsJsonRef.current = channelsJson;
+          setChannels(res.channels);
+        }
+        const sourcesJson = JSON.stringify(res.sources);
+        if (sourcesJson !== prevSourcesJsonRef.current) {
+          prevSourcesJsonRef.current = sourcesJson;
+          setSources(res.sources);
+        }
         if (res.initialFeed) {
           setInitialFeed(res.initialFeed);
         }
@@ -190,13 +210,13 @@ export function App() {
     })();
   }, [loadBootstrap]);
 
-  // Keep shared sources & system status fresh when returning to the browser tab or window
+  // Keep shared sources & system status fresh when returning to the browser tab or window (throttled to 60s)
   useEffect(() => {
     if (!authenticated) return;
     const refreshBootstrapIfVisible = () => {
       if (
         document.visibilityState === "visible" &&
-        Date.now() - lastBootstrapAtRef.current >= 15_000
+        Date.now() - lastBootstrapAtRef.current >= 60_000
       ) {
         void loadBootstrap({ silent: true });
       }
@@ -226,19 +246,30 @@ export function App() {
     }
     if (tabId === "settings") {
       setSettingsSubTab("system");
-      void loadBootstrap({ silent: true });
+      if (Date.now() - lastBootstrapAtRef.current >= 15_000) {
+        void loadBootstrap({ silent: true });
+      }
     }
+    markTabVisited(tabId);
     setActiveTab(tabId);
   }
 
   const openSettingsSubTab = useCallback(
     (subTab: SettingsSubTab = "system") => {
       setSettingsSubTab(subTab);
+      markTabVisited("settings");
       setActiveTab("settings");
-      void loadBootstrap({ silent: true });
+      if (Date.now() - lastBootstrapAtRef.current >= 15_000) {
+        void loadBootstrap({ silent: true });
+      }
     },
-    [loadBootstrap]
+    [loadBootstrap, markTabVisited]
   );
+
+  const openFeedSettings = useCallback(() => openSettingsSubTab("feed"), [openSettingsSubTab]);
+  const openEventsSettings = useCallback(() => openSettingsSubTab("events"), [openSettingsSubTab]);
+  const openAmazonSettings = useCallback(() => openSettingsSubTab("amazon"), [openSettingsSubTab]);
+  const openFlyerSettings = useCallback(() => openSettingsSubTab("flyer"), [openSettingsSubTab]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -262,13 +293,15 @@ export function App() {
     setInitialFeed(null);
   }
 
-  // Preload editor modal chunks silently after auth so clicking Generate / Add opens instantaneously
+  // Preload frequently used editor & tab chunks silently after auth so switching/opening feels instantaneous
   useEffect(() => {
     if (!authenticated) return;
     const timer = window.setTimeout(() => {
       void import("./components/PostEditorModal");
       void import("./components/AmazonEditorModal");
-    }, 800);
+      void import("./tabs/PostsTab");
+      void import("./tabs/AmazonTab");
+    }, 1000);
     return () => window.clearTimeout(timer);
   }, [authenticated]);
 
@@ -277,9 +310,28 @@ export function App() {
     setEditorOpen(true);
   }, []);
 
+  const handleOpenComposerForPosts = useCallback(
+    (draft?: PostComposeDraft | null) => {
+      openPostComposer(draft ?? null);
+    },
+    [openPostComposer]
+  );
+
   const handleOpenAmazonEditor = useCallback((deal: AmazonDeal | null) => {
     setAmazonEditorState({ open: true, deal });
   }, []);
+
+  const handleOpenFlyerEditor = useCallback((flyer: FlippFlyer) => {
+    setActiveFlyerForEditor(flyer);
+  }, []);
+
+  const handlePostUpdated = useCallback(() => {
+    void loadBootstrap({ silent: true });
+  }, [loadBootstrap]);
+
+  const handleSettingsRefresh = useCallback(async () => {
+    await loadBootstrap({ silent: true });
+  }, [loadBootstrap]);
 
   const handleDataMutated = useCallback(() => {
     void loadBootstrap({ silent: true });
@@ -634,7 +686,7 @@ export function App() {
 
   return (
     <div className="min-h-screen text-slate-900">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white">
         <div className="mx-auto max-w-7xl px-3 sm:px-6">
           <div className="flex h-13 sm:h-14 items-center justify-between gap-2">
             {/* Top-left: Threads logo (returns to Feed) + @yvr_journal.ca + subtle live pills */}
@@ -723,7 +775,7 @@ export function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => handleSelectTab(tab.id)}
-                  className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition ${
+                  className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
                     active
                       ? "border-slate-900 text-slate-950 font-semibold"
                       : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
@@ -750,7 +802,7 @@ export function App() {
               );
             })}
 
-            {/* Direct Admin Icon Tabs: 資料來源 / 設定 / 系統日誌 (icon by default, expands label on hover or active) */}
+            {/* Direct Admin Icon Tabs: 設定 / 系統日誌 (icon by default, expands label on hover or active) */}
             <div className="ml-auto flex items-center gap-0.5">
               {adminTabs.map((item) => {
                 const active = activeTab === item.id;
@@ -761,7 +813,7 @@ export function App() {
                     onClick={() => handleSelectTab(item.id)}
                     title={item.label}
                     aria-label={item.label}
-                    className={`group inline-flex shrink-0 items-center whitespace-nowrap border-b-2 px-2.5 py-2.5 text-sm font-medium transition-all ${
+                    className={`group inline-flex shrink-0 items-center whitespace-nowrap border-b-2 px-2.5 py-2.5 text-sm font-medium transition-colors ${
                       active
                         ? "border-slate-900 text-slate-950 font-semibold"
                         : "border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-800"
@@ -769,7 +821,7 @@ export function App() {
                   >
                     <span className="shrink-0">{item.icon}</span>
                     <span
-                      className={`overflow-hidden whitespace-nowrap transition-all duration-200 ease-out ${
+                      className={`overflow-hidden whitespace-nowrap transition-[max-width,opacity,margin] duration-150 ease-out ${
                         active
                           ? "ml-1.5 max-w-[5rem] opacity-100"
                           : "ml-0 max-w-0 opacity-0 group-hover:ml-1.5 group-hover:max-w-[5rem] group-hover:opacity-100 group-focus-visible:ml-1.5 group-focus-visible:max-w-[5rem] group-focus-visible:opacity-100"
@@ -789,9 +841,9 @@ export function App() {
         {loadingBootstrap && !status ? (
           <TabSkeleton />
         ) : (
-          <>
-            {/* Keep FeedTab mounted across tab switches while always syncing live D1 data with zero caching */}
-            {status && (
+          status && (
+            <>
+              {/* Keep visited primary tabs mounted across tab switches for instant 0ms switching */}
               <div className={activeTab === "feed" ? undefined : "hidden"}>
                 <FeedTab
                   isActive={activeTab === "feed"}
@@ -803,100 +855,121 @@ export function App() {
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}
-                  onOpenSettings={() => openSettingsSubTab("feed")}
+                  onOpenSettings={openFeedSettings}
                   onDataMutated={handleDataMutated}
                   notify={notify}
                 />
               </div>
-            )}
 
-            {activeTab !== "feed" && status && (
-              <Suspense fallback={<TabSkeleton />}>
-                {activeTab === "events" && (
-                  <EventsTab
-                    channels={channels}
-                    sources={sources}
-                    refreshSignal={refreshSignal}
-                    removedFeedNotice={removedFeedNotice}
-                    onOpenPostComposer={openPostComposer}
-                    onOpenSettings={() => openSettingsSubTab("events")}
-                    onDataMutated={handleDataMutated}
-                    notify={notify}
-                  />
-                )}
+              {visitedTabs.has("events") && (
+                <div className={activeTab === "events" ? undefined : "hidden"}>
+                  <Suspense fallback={<TabSkeleton />}>
+                    <EventsTab
+                      channels={channels}
+                      sources={sources}
+                      refreshSignal={refreshSignal}
+                      removedFeedNotice={removedFeedNotice}
+                      onOpenPostComposer={openPostComposer}
+                      onOpenSettings={openEventsSettings}
+                      onDataMutated={handleDataMutated}
+                      notify={notify}
+                    />
+                  </Suspense>
+                </div>
+              )}
 
-                {activeTab === "amazon" && (
-                  <AmazonTab
-                    initialCamelEnabled={status.amazonCamelEnabled}
-                    initialSearchDefaultCategory={status.amazonSearchDefaultCategory}
-                    initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
-                    initialHistoryRetentionDays={status.amazonHistoryRetentionDays}
-                    initialCreatorsState={status.amazonCreators}
-                    refreshSignal={refreshSignal}
-                    removedDealNotice={removedAmazonDealNotice}
-                    onOpenAmazonEditor={handleOpenAmazonEditor}
-                    onOpenPostComposer={openPostComposer}
-                    onOpenSettings={() => openSettingsSubTab("amazon")}
-                    notify={notify}
-                  />
-                )}
+              {visitedTabs.has("amazon") && (
+                <div className={activeTab === "amazon" ? undefined : "hidden"}>
+                  <Suspense fallback={<TabSkeleton />}>
+                    <AmazonTab
+                      isActive={activeTab === "amazon"}
+                      initialCamelEnabled={status.amazonCamelEnabled}
+                      initialSearchDefaultCategory={status.amazonSearchDefaultCategory}
+                      initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
+                      initialHistoryRetentionDays={status.amazonHistoryRetentionDays}
+                      initialCreatorsState={status.amazonCreators}
+                      refreshSignal={refreshSignal}
+                      removedDealNotice={removedAmazonDealNotice}
+                      onOpenAmazonEditor={handleOpenAmazonEditor}
+                      onOpenPostComposer={openPostComposer}
+                      onOpenSettings={openAmazonSettings}
+                      notify={notify}
+                    />
+                  </Suspense>
+                </div>
+              )}
 
-                {activeTab === "flyer" && (
-                  <FlyerTab
-                    refreshSignal={refreshSignal}
-                    removedFlyerNotice={removedFlyerNotice}
-                    onOpenFlyerEditor={(flyer) => setActiveFlyerForEditor(flyer)}
-                    onOpenSettings={() => openSettingsSubTab("flyer")}
-                    notify={notify}
-                  />
-                )}
+              {visitedTabs.has("flyer") && (
+                <div className={activeTab === "flyer" ? undefined : "hidden"}>
+                  <Suspense fallback={<TabSkeleton />}>
+                    <FlyerTab
+                      refreshSignal={refreshSignal}
+                      removedFlyerNotice={removedFlyerNotice}
+                      onOpenFlyerEditor={handleOpenFlyerEditor}
+                      onOpenSettings={openFlyerSettings}
+                      notify={notify}
+                    />
+                  </Suspense>
+                </div>
+              )}
 
-                {activeTab === "posts" && (
-                  <PostsTab
-                    channels={channels}
-                    defaultSyncLimit={status.threadsSyncLimit}
-                    refreshSignal={refreshSignal}
-                    onOpenComposer={(draft) => openPostComposer(draft ?? null)}
-                    onPostUpdated={() => {
-                      void loadBootstrap({ silent: true });
-                    }}
-                    onRestoreSourceForPost={handleRestoreSourceForPost}
-                    notify={notify}
-                  />
-                )}
+              {visitedTabs.has("posts") && (
+                <div className={activeTab === "posts" ? undefined : "hidden"}>
+                  <Suspense fallback={<TabSkeleton />}>
+                    <PostsTab
+                      channels={channels}
+                      defaultSyncLimit={status.threadsSyncLimit}
+                      refreshSignal={refreshSignal}
+                      onOpenComposer={handleOpenComposerForPosts}
+                      onPostUpdated={handlePostUpdated}
+                      onRestoreSourceForPost={handleRestoreSourceForPost}
+                      notify={notify}
+                    />
+                  </Suspense>
+                </div>
+              )}
 
-                {activeTab === "analytics" && <AnalyticsTab notify={notify} />}
+              {visitedTabs.has("settings") && (
+                <div className={activeTab === "settings" ? undefined : "hidden"}>
+                  <Suspense fallback={<TabSkeleton />}>
+                    <SettingsTab
+                      channels={channels}
+                      sources={sources}
+                      status={status}
+                      activeSubTab={settingsSubTab}
+                      onSubTabChange={setSettingsSubTab}
+                      onRefresh={handleSettingsRefresh}
+                      onDataMutated={handleDataMutated}
+                      onFeedStyleSaved={handleFeedStyleSaved}
+                      onAmazonStyleSaved={handleAmazonStyleSaved}
+                      onEventStyleSaved={handleEventStyleSaved}
+                      onFlyerStyleSaved={handleFlyerStyleSaved}
+                      notify={notify}
+                    />
+                  </Suspense>
+                </div>
+              )}
 
-                {activeTab === "settings" && (
-                  <SettingsTab
-                    channels={channels}
-                    sources={sources}
-                    status={status}
-                    activeSubTab={settingsSubTab}
-                    onSubTabChange={setSettingsSubTab}
-                    onRefresh={async () => {
-                      await loadBootstrap({ silent: true });
-                    }}
-                    onDataMutated={handleDataMutated}
-                    onFeedStyleSaved={handleFeedStyleSaved}
-                    onAmazonStyleSaved={handleAmazonStyleSaved}
-                    onEventStyleSaved={handleEventStyleSaved}
-                    onFlyerStyleSaved={handleFlyerStyleSaved}
-                    notify={notify}
-                  />
-                )}
+              {activeTab === "analytics" && (
+                <Suspense fallback={<TabSkeleton />}>
+                  <AnalyticsTab notify={notify} />
+                </Suspense>
+              )}
 
-                {activeTab === "logs" && <LogsTab notify={notify} />}
-              </Suspense>
-            )}
-          </>
+              {activeTab === "logs" && (
+                <Suspense fallback={<TabSkeleton />}>
+                  <LogsTab notify={notify} />
+                </Suspense>
+              )}
+            </>
+          )
         )}
       </main>
 
       {/* Mobile Fixed Horizontally Scrollable Bottom Navigation Bar (< md) */}
       <nav
         aria-label="手機底部導覽列"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_-8px_rgba(15,23,42,0.1)] md:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_-8px_rgba(15,23,42,0.08)] md:hidden"
       >
         <div className="flex h-14 items-stretch overflow-x-auto overscroll-x-contain scroll-smooth px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {mobileBottomScrollTabs.map((tab) => {
@@ -909,7 +982,7 @@ export function App() {
                 }}
                 type="button"
                 onClick={() => handleSelectTab(tab.id)}
-                className={`relative flex min-w-[66px] shrink-0 flex-col items-center justify-center gap-0.5 px-2 text-[10px] font-medium transition active:scale-95 ${
+                className={`relative flex min-w-[66px] shrink-0 flex-col items-center justify-center gap-0.5 px-2 text-[10px] font-medium transition-colors active:scale-95 ${
                   active ? "text-slate-950 font-semibold" : "text-slate-500"
                 }`}
               >
@@ -938,7 +1011,7 @@ export function App() {
       {editorOpen && status && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 backdrop-blur-[2px]">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
               <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
                 載入編輯器中...
@@ -969,7 +1042,7 @@ export function App() {
       {activeFlyerForEditor && status && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 backdrop-blur-[2px]">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
               <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
                 載入 Flyer 編輯器中...
@@ -999,7 +1072,7 @@ export function App() {
       {amazonEditorState.open && status && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45 backdrop-blur-[2px]">
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
               <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
                 載入 Amazon 編輯器中...

@@ -1,6 +1,10 @@
 import { EVENT_SOURCE_IDS, type DataSource, type SourceConfig } from "../../shared/types";
 import { writeLog } from "../lib/logger";
-import { getAllSettings, parseFeedFilterKeywords } from "../lib/settings";
+import {
+  getAllSettings,
+  parseFeedFilterKeywords,
+  parseFeedRetentionPastDays,
+} from "../lib/settings";
 import {
   getVancouverDateString,
   getVancouverDayStartUtcIso,
@@ -2491,7 +2495,12 @@ export async function crawlSingleSource(
   db: D1Database,
   env: WorkerEnv,
   source: DataSource,
-  options?: { manual?: boolean; staggerSlots?: number; filterKeywords?: string[] }
+  options?: {
+    manual?: boolean;
+    staggerSlots?: number;
+    filterKeywords?: string[];
+    retentionPastDays?: number;
+  }
 ): Promise<CrawlSourceResult> {
   let config: SourceConfig = {};
   try {
@@ -2509,7 +2518,35 @@ export async function crawlSingleSource(
   );
 
   try {
-    const retentionCutoffIso = getVancouverRetentionCutoffIso(1, now);
+    const isDedicatedEventSource = (EVENT_SOURCE_IDS as readonly string[]).includes(source.id);
+
+    let resolvedFilterKeywords = options?.filterKeywords;
+    let resolvedRetentionPastDays = options?.retentionPastDays;
+    if (
+      resolvedRetentionPastDays === undefined ||
+      (!isDedicatedEventSource && resolvedFilterKeywords === undefined)
+    ) {
+      const { results: settingRows } = await db
+        .prepare(
+          `SELECT key, value FROM system_settings WHERE key IN ('feed_filter_keywords', 'feed_retention_past_days')`
+        )
+        .all<{ key: string; value: string }>();
+      const rowMap = new Map((settingRows ?? []).map((r) => [r.key, r.value]));
+      if (resolvedRetentionPastDays === undefined) {
+        resolvedRetentionPastDays = parseFeedRetentionPastDays(
+          rowMap.get("feed_retention_past_days")
+        );
+      }
+      if (!isDedicatedEventSource && resolvedFilterKeywords === undefined) {
+        resolvedFilterKeywords = parseFeedFilterKeywords(rowMap.get("feed_filter_keywords"));
+      }
+    }
+
+    const effectiveRetentionDays = Math.max(
+      1,
+      Math.min(31, Math.floor((resolvedRetentionPastDays ?? 0) + 1))
+    );
+    const retentionCutoffIso = getVancouverRetentionCutoffIso(effectiveRetentionDays, now);
     const retentionCutoffMs = Date.parse(retentionCutoffIso);
 
     let candidates: CrawledItemCandidate[] = [];
@@ -2542,25 +2579,14 @@ export async function crawlSingleSource(
       );
     }
 
-    // Keep only items within the Vancouver date window (default: today only),
+    // Keep only items within the configured Vancouver date window (default: today only = 0 past days),
     // while allowing today's, ongoing, and upcoming events (excluding events ended before today)
     const todayDateStr = getVancouverDateString(now);
-    const isDedicatedEventSource = (EVENT_SOURCE_IDS as readonly string[]).includes(source.id);
 
-    // Load Feed tab keyword filter list for non-event sources so matched items are never saved
-    let lowerFilterKeywords: string[] = [];
-    if (!isDedicatedEventSource && candidates.length > 0) {
-      let rawKeywords = options?.filterKeywords;
-      if (rawKeywords === undefined) {
-        const settingRow = await db
-          .prepare(`SELECT value FROM settings WHERE key = 'feed_filter_keywords'`)
-          .first<{ value: string }>();
-        rawKeywords = parseFeedFilterKeywords(settingRow?.value);
-      }
-      lowerFilterKeywords = rawKeywords
-        .map((k) => k.trim().toLowerCase())
-        .filter(Boolean);
-    }
+    const lowerFilterKeywords =
+      !isDedicatedEventSource && candidates.length > 0 && resolvedFilterKeywords
+        ? resolvedFilterKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean)
+        : [];
 
     let skippedOutdated = 0;
     let skippedFiltered = 0;
@@ -3045,7 +3071,7 @@ export async function pruneExpiredFeedItems(
   retentionDays = 1,
   now: Date = new Date()
 ): Promise<{ deletedItems: number; deletedTombstones: number }> {
-  const safeDays = Math.max(1, Math.min(1, Math.floor(retentionDays || 1)));
+  const safeDays = Math.max(1, Math.min(31, Math.floor(retentionDays || 1)));
   const todayStr = getVancouverDateString(now);
   const activeCutoffIso = getVancouverRetentionCutoffIso(safeDays, now);
 
@@ -3187,6 +3213,7 @@ export async function runScheduledCrawl(
         manual: options?.manual,
         staggerSlots: task.staggerSlots,
         filterKeywords: settings.feed_filter_keywords,
+        retentionPastDays: settings.feed_retention_past_days,
       });
     }
   });

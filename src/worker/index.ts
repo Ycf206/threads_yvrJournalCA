@@ -34,8 +34,11 @@ import { getLogRetentionCutoffIso, pruneExpiredLogs, writeLog } from "./lib/logg
 import {
   clearSettingsCache,
   getAllSettings,
+  getCachedSettings,
   getEffectiveThreadsToken,
+  parseFeedRetentionPastDays,
   parseSettingsRows,
+  primeSettingsCache,
   upsertSetting,
   upsertSettingsBatch,
   type SettingsMap,
@@ -389,6 +392,7 @@ async function buildSystemStatusFromData(
     feedClusterEnabled: settings.feed_cluster_enabled,
     feedFilterKeywords: settings.feed_filter_keywords,
     logRetentionDays: settings.log_retention_days,
+    feedRetentionPastDays: settings.feed_retention_past_days,
     feedRetentionDays: settings.feed_retention_days,
     threadsSyncLimit: settings.threads_sync_limit,
     geminiModel: settings.gemini_model,
@@ -454,6 +458,19 @@ async function buildSystemStatusFromData(
   };
 }
 
+async function readFeedRetentionPastDays(db: D1Database, env?: WorkerEnv): Promise<number> {
+  if (env) {
+    const cached = getCachedSettings(db, env);
+    if (cached) return cached.feed_retention_past_days;
+    const settings = await getAllSettings(db, env);
+    return settings.feed_retention_past_days;
+  }
+  const row = await db
+    .prepare(`SELECT value FROM system_settings WHERE key = 'feed_retention_past_days'`)
+    .first<{ value: string }>();
+  return parseFeedRetentionPastDays(row?.value);
+}
+
 interface FeedQueryPlan {
   purgeStmts: D1PreparedStatement[];
   selectStmts: D1PreparedStatement[];
@@ -464,17 +481,24 @@ interface FeedQueryPlan {
 
 function buildFeedQueryPlan(
   db: D1Database,
-  options?: { sourceId?: string; search?: string; limit?: number; offset?: number }
+  options?: {
+    sourceId?: string;
+    search?: string;
+    limit?: number;
+    offset?: number;
+    retentionPastDays?: number;
+  }
 ): FeedQueryPlan {
   const sourceId = options?.sourceId?.trim() || "";
   const search = options?.search?.trim() || "";
-  const retentionDays = 1; // Fixed today-only for regular items
+  const retentionPastDays = Math.max(0, Math.min(30, Math.floor(options?.retentionPastDays ?? 0)));
+  const retentionDays = retentionPastDays + 1;
   const limit = Math.min(100, Math.max(5, Number(options?.limit ?? 20) || 20));
   const offset = Math.max(0, Number(options?.offset ?? 0) || 0);
 
   const now = new Date();
   const todayStr = getVancouverDateString(now);
-  const cutoffIso = getVancouverRetentionCutoffIso(1, now);
+  const cutoffIso = getVancouverRetentionCutoffIso(retentionDays, now);
   const tomorrowStartIso = getVancouverTomorrowStartUtcIso(now);
 
   const purgeStmts = [
@@ -612,7 +636,15 @@ function scheduleBackgroundPurge(
 // (plus optional Page 1 initialFeed on initial open) into 1 HTTP request and 1 read-only D1 batch.
 app.get("/api/bootstrap", async (c) => {
   const includeFeed = c.req.query("includeFeed") === "1";
-  const feedPlan = includeFeed ? buildFeedQueryPlan(c.env.DB, { limit: 10, offset: 0 }) : null;
+  const cachedSettings = getCachedSettings(c.env.DB, c.env);
+  const speculativePastDays = cachedSettings?.feed_retention_past_days ?? 0;
+  const feedPlan = includeFeed
+    ? buildFeedQueryPlan(c.env.DB, {
+        limit: 10,
+        offset: 0,
+        retentionPastDays: speculativePastDays,
+      })
+    : null;
 
   const baseStmts: D1PreparedStatement[] = [
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
@@ -630,6 +662,7 @@ app.get("/api/bootstrap", async (c) => {
     (settingsBatch.results as unknown as Array<{ key: string; value: string }>) ?? [],
     c.env
   );
+  primeSettingsCache(c.env.DB, c.env, settings);
   const channels = (channelsBatch.results as unknown as Channel[]) ?? [];
   const rawSources = (sourcesBatch.results as unknown as DataSource[]) ?? [];
   const publishedCount = Number(
@@ -645,9 +678,20 @@ app.get("/api/bootstrap", async (c) => {
   );
 
   let initialFeed: ReturnType<typeof formatFeedBatchPayload> | undefined;
-  if (feedPlan) {
-    scheduleBackgroundPurge(c, feedPlan.purgeStmts, "feed");
-    initialFeed = formatFeedBatchPayload(batchResults.slice(4), feedPlan);
+  if (includeFeed) {
+    if (feedPlan && settings.feed_retention_past_days === speculativePastDays) {
+      scheduleBackgroundPurge(c, feedPlan.purgeStmts, "feed");
+      initialFeed = formatFeedBatchPayload(batchResults.slice(4), feedPlan);
+    } else {
+      const configuredPlan = buildFeedQueryPlan(c.env.DB, {
+        limit: 10,
+        offset: 0,
+        retentionPastDays: settings.feed_retention_past_days,
+      });
+      const feedBatch = await c.env.DB.batch(configuredPlan.selectStmts);
+      scheduleBackgroundPurge(c, configuredPlan.purgeStmts, "feed");
+      initialFeed = formatFeedBatchPayload(feedBatch, configuredPlan);
+    }
   }
 
   return c.json({
@@ -694,6 +738,7 @@ app.put("/api/settings", async (c) => {
     feedClusterEnabled: boolean;
     feedFilterKeywords: string[];
     logRetentionDays: number;
+    feedRetentionPastDays: number;
     feedRetentionDays: number;
     threadsSyncLimit: number;
     geminiModel: string;
@@ -720,6 +765,7 @@ app.put("/api/settings", async (c) => {
 
   const updates: Array<[string, string]> = [];
   let updatedLogRetentionDays: number | null = null;
+  let updatedFeedRetentionPastDays: number | null = null;
   let updatedAmazonHistoryRetentionDays: number | null = null;
   if (typeof body.crawlerEnabled === "boolean") {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
@@ -747,8 +793,19 @@ app.put("/api/settings", async (c) => {
     updatedLogRetentionDays = days;
     updates.push(["log_retention_days", String(days)]);
   }
-  if (typeof body.feedRetentionDays === "number") {
-    updates.push(["feed_retention_days", "1"]);
+  if (
+    typeof body.feedRetentionPastDays === "number" &&
+    Number.isFinite(body.feedRetentionPastDays)
+  ) {
+    const normalized = Math.max(0, Math.min(30, Math.floor(body.feedRetentionPastDays)));
+    updatedFeedRetentionPastDays = normalized;
+    updates.push(["feed_retention_past_days", String(normalized)]);
+    updates.push(["feed_retention_days", String(normalized + 1)]);
+  } else if (typeof body.feedRetentionDays === "number" && Number.isFinite(body.feedRetentionDays)) {
+    const normalizedPast = Math.max(0, Math.min(30, Math.floor(body.feedRetentionDays) - 1));
+    updatedFeedRetentionPastDays = normalizedPast;
+    updates.push(["feed_retention_past_days", String(normalizedPast)]);
+    updates.push(["feed_retention_days", String(normalizedPast + 1)]);
   }
   if (typeof body.threadsSyncLimit === "number") {
     const normalized = body.threadsSyncLimit === 0 ? 0 : 100;
@@ -851,6 +908,9 @@ app.put("/api/settings", async (c) => {
   let prunedLogsCount: number | undefined;
   if (updatedLogRetentionDays !== null) {
     prunedLogsCount = await pruneExpiredLogs(c.env.DB, updatedLogRetentionDays);
+  }
+  if (updatedFeedRetentionPastDays !== null) {
+    await pruneExpiredFeedItems(c.env.DB, updatedFeedRetentionPastDays + 1);
   }
   if (updatedAmazonHistoryRetentionDays !== null && updatedAmazonHistoryRetentionDays > 0) {
     try {
@@ -999,8 +1059,15 @@ app.get("/api/feed", async (c) => {
   const search = c.req.query("search")?.trim();
   const limit = Math.min(100, Math.max(5, Number(c.req.query("limit") ?? 20) || 20));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
+  const retentionPastDays = await readFeedRetentionPastDays(c.env.DB, c.env);
 
-  const plan = buildFeedQueryPlan(c.env.DB, { sourceId, search, limit, offset });
+  const plan = buildFeedQueryPlan(c.env.DB, {
+    sourceId,
+    search,
+    limit,
+    offset,
+    retentionPastDays,
+  });
 
   // Single read-only D1 batch returns immediately; expired-item DELETE runs off the critical path via waitUntil
   const batchResults = await c.env.DB.batch(plan.selectStmts);
@@ -1013,14 +1080,18 @@ app.get("/api/feed", async (c) => {
 });
 
 app.post("/api/feed/prune", async (c) => {
-  const pruned = await pruneExpiredFeedItems(c.env.DB, 1);
+  const retentionPastDays = await readFeedRetentionPastDays(c.env.DB, c.env);
+  const retentionDays = retentionPastDays + 1;
+  const pruned = await pruneExpiredFeedItems(c.env.DB, retentionDays);
+  const windowLabel =
+    retentionPastDays === 0 ? "僅保留當日" : `保留當日及過去 ${retentionPastDays} 天`;
   await writeLog(
     c.env.DB,
     "info",
     "crawler",
-    `已清理過去資訊 ${pruned.deletedItems} 則與過期去重記錄 ${pruned.deletedTombstones} 筆（僅保留當日）`
+    `已清理過去資訊 ${pruned.deletedItems} 則與過期去重記錄 ${pruned.deletedTombstones} 筆（${windowLabel}）`
   );
-  return c.json({ ok: true, ...pruned, retentionDays: 1 });
+  return c.json({ ok: true, ...pruned, retentionDays, retentionPastDays });
 });
 
 app.patch("/api/feed/:id", async (c) => {
@@ -1224,7 +1295,8 @@ app.get("/api/feed/archived", async (c) => {
   const limit = Math.min(60, Math.max(5, Number(c.req.query("limit") ?? 30) || 30));
   const eventSourcePlaceholders = EVENT_SOURCE_IDS.map(() => "?").join(",");
   const todayDate = getVancouverDateString();
-  const cutoffIso = getVancouverRetentionCutoffIso(1);
+  const retentionPastDays = scope === "feed" ? await readFeedRetentionPastDays(c.env.DB, c.env) : 0;
+  const cutoffIso = getVancouverRetentionCutoffIso(retentionPastDays + 1);
 
   const where: string[] = [
     "(f.is_deleted = 1 OR f.status = 'published')",
@@ -4514,15 +4586,18 @@ app.delete("/api/logs", async (c) => {
 async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
   const settings = await getAllSettings(env.DB, env);
 
-  // 1. Prune past-day regular items, ended events, and archived restorable items older than 1 day
+  // 1. Prune past-day regular items, ended events, and archived restorable items per configured retention setting
   try {
-    const prunedFeed = await pruneExpiredFeedItems(env.DB, 1);
+    const feedPastDays = settings.feed_retention_past_days;
+    const prunedFeed = await pruneExpiredFeedItems(env.DB, feedPastDays + 1);
     if (prunedFeed.deletedItems > 0 || prunedFeed.deletedTombstones > 0) {
+      const windowLabel =
+        feedPastDays === 0 ? "僅保留當日" : `保留當日及過去 ${feedPastDays} 天`;
       await writeLog(
         env.DB,
         "info",
         "crawler",
-        `排程清理過去資訊 ${prunedFeed.deletedItems} 則與過期可還原項目 ${prunedFeed.deletedTombstones} 筆（僅保留當日）`
+        `排程清理過去資訊 ${prunedFeed.deletedItems} 則與過期可還原項目 ${prunedFeed.deletedTombstones} 筆（${windowLabel}）`
       );
     }
   } catch (err) {
