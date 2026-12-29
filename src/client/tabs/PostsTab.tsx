@@ -1223,14 +1223,7 @@ export const PostsTab = memo(function PostsTab({
         const singleTarget = deletingTargets[0]!;
         const threadsLinkedCount = deletingTargets.filter((p) => Boolean(p.threads_post_id)).length;
         return (
-          <div
-            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !deletingPost) {
-                setDeletingTargets([]);
-              }
-            }}
-          >
+          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
             <div className="animate-yvr-modal flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
               <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
                 <div className="flex items-center gap-2 min-w-0">

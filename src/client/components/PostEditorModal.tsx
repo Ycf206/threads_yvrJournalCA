@@ -758,9 +758,6 @@ export function PostEditorModal({
       onPaste={(e) => {
         media.handlePasteImages(e);
       }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) requestCloseModal();
-      }}
     >
       <div className="animate-yvr-modal flex max-h-[95dvh] sm:max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
         {/* Header */}

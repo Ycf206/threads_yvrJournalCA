@@ -80,12 +80,7 @@ export function CommandPalette({ open, items, onClose }: CommandPaletteProps) {
   let flatIdx = -1;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/45 p-3 pt-[10vh] sm:pt-[14vh]"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-slate-950/45 p-3 pt-[10vh] sm:pt-[14vh]">
       <div
         role="dialog"
         aria-modal="true"
