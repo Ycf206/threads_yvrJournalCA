@@ -19,6 +19,7 @@ export interface EventDedupeLike {
 const SOURCE_PRIORITY: Record<string, number> = {
   src_destination_vancouver: 40,
   src_604now_events: 30,
+  src_do604_events: 25,
   src_active_vancouver_events: 20,
   src_vancity_events: 10,
 };
@@ -26,6 +27,7 @@ const SOURCE_PRIORITY: Record<string, number> = {
 const GENERIC_AGGREGATOR_HOSTS = new Set([
   "destinationvancouver.com",
   "604now.com",
+  "do604.com",
   "vancity.me",
   "activevancouver.ca",
   "facebook.com",
@@ -244,15 +246,35 @@ function signaturesMatch(a: EventSignature, b: EventSignature): boolean {
     return true;
   }
 
-  // Same venue + solid title overlap
+  // Cross-source salient token matching (mirrors Feed cross-source clustering, gated on date overlap)
+  if (intersection >= 3 && containment >= 0.5) {
+    return true;
+  }
+
+  if (intersection >= 2 && jaccard >= 0.48) {
+    return true;
+  }
+
+  // Same venue + solid title overlap (or distinctive non-venue shared keyword)
   if (
     a.venue &&
     b.venue &&
-    (a.venue === b.venue || a.venue.includes(b.venue) || b.venue.includes(a.venue)) &&
-    intersection >= 2 &&
-    jaccard >= 0.45
+    (a.venue === b.venue || a.venue.includes(b.venue) || b.venue.includes(a.venue))
   ) {
-    return true;
+    if (intersection >= 2 && jaccard >= 0.4) {
+      return true;
+    }
+    const venueTokens = new Set(a.venue.split(" ").concat(b.venue.split(" ")));
+    let hasDistinctiveNonVenueShared = false;
+    for (const tok of a.tokens) {
+      if (tok.length >= 5 && b.tokens.has(tok) && !venueTokens.has(tok)) {
+        hasDistinctiveNonVenueShared = true;
+        break;
+      }
+    }
+    if (hasDistinctiveNonVenueShared) {
+      return true;
+    }
   }
 
   return false;
@@ -361,7 +383,9 @@ function mergeEventCluster(items: Array<{ item: FeedItem; sig: EventSignature }>
 
   const mergedIds: string[] = [primary.id];
   const mergedSources: string[] = [];
+  const mergedItems: FeedItem[] = [];
   const seenSources = new Set<string>(primary.source_name ? [primary.source_name] : []);
+  const seenSourceIds = new Set<string>([primary.source_id]);
 
   for (let i = 1; i < ranked.length; i++) {
     const sibling = ranked[i].item;
@@ -370,6 +394,15 @@ function mergeEventCluster(items: Array<{ item: FeedItem; sig: EventSignature }>
     if (sibling.source_name && !seenSources.has(sibling.source_name)) {
       seenSources.add(sibling.source_name);
       mergedSources.push(sibling.source_name);
+    }
+    if (!seenSourceIds.has(sibling.source_id)) {
+      seenSourceIds.add(sibling.source_id);
+      mergedItems.push({
+        ...sibling,
+        merged_ids: undefined,
+        merged_sources: undefined,
+        merged_items: undefined,
+      });
     }
 
     if (!mergedImageUrl && sibling.image_url) {
@@ -434,6 +467,7 @@ function mergeEventCluster(items: Array<{ item: FeedItem; sig: EventSignature }>
     metadata_json: JSON.stringify(primaryMeta),
     merged_ids: mergedIds,
     merged_sources: mergedSources,
+    merged_items: mergedItems.length > 0 ? mergedItems : undefined,
   };
 }
 
@@ -443,7 +477,8 @@ function mergeEventCluster(items: Array<{ item: FeedItem; sig: EventSignature }>
  */
 export function dedupeAndMergeEvents(
   events: FeedItem[],
-  tombstones: EventDedupeLike[] = []
+  tombstones: EventDedupeLike[] = [],
+  options?: { clusterEnabled?: boolean }
 ): FeedItem[] {
   if (events.length === 0) return [];
 
@@ -458,7 +493,7 @@ export function dedupeAndMergeEvents(
     surviving.push({ item, sig });
   }
 
-  if (surviving.length <= 1) {
+  if (options?.clusterEnabled === false || surviving.length <= 1) {
     return surviving.map((s) => s.item);
   }
 

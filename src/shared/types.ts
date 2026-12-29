@@ -69,6 +69,7 @@ export type CustomParserType =
   | "six04now_events"
   | "vancity_events"
   | "active_vancouver_events"
+  | "do604_events"
   | "whats_on_netflix"
   | "epic_free_games";
 
@@ -77,6 +78,7 @@ export const EVENT_SOURCE_IDS = [
   "src_604now_events",
   "src_vancity_events",
   "src_active_vancouver_events",
+  "src_do604_events",
 ] as const;
 
 export interface AmazonDeal {
@@ -256,6 +258,7 @@ export interface FeedItem {
   event_end_date?: string | null;
   merged_ids?: string[];
   merged_sources?: string[];
+  merged_items?: FeedItem[];
 }
 
 export interface Post {
@@ -662,6 +665,7 @@ export interface AmazonCreatorsSearchResponse {
 export interface SystemStatus {
   crawlerEnabled: boolean;
   feedClusterEnabled: boolean;
+  eventClusterEnabled: boolean;
   feedFilterKeywords: string[];
   logRetentionDays: number;
   feedRetentionPastDays: number;

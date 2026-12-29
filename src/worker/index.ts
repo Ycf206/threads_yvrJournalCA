@@ -47,6 +47,7 @@ import {
   computeAlignedNextFetchIso,
   crawlSingleSource,
   fetchDestinationVancouverOfficialWebsite,
+  fetchDo604EventDetail,
   fetchVancityEventByUrl,
   getVancouverDateString,
   getVancouverDayStartUtcIso,
@@ -383,6 +384,7 @@ async function buildSystemStatusFromData(
   return {
     crawlerEnabled: settings.crawler_enabled,
     feedClusterEnabled: settings.feed_cluster_enabled,
+    eventClusterEnabled: settings.event_cluster_enabled,
     feedFilterKeywords: settings.feed_filter_keywords,
     logRetentionDays: settings.log_retention_days,
     feedRetentionPastDays: settings.feed_retention_past_days,
@@ -728,6 +730,7 @@ app.put("/api/settings", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Partial<{
     crawlerEnabled: boolean;
     feedClusterEnabled: boolean;
+    eventClusterEnabled: boolean;
     feedFilterKeywords: string[];
     logRetentionDays: number;
     feedRetentionPastDays: number;
@@ -763,6 +766,9 @@ app.put("/api/settings", async (c) => {
   }
   if (typeof body.feedClusterEnabled === "boolean") {
     updates.push(["feed_cluster_enabled", String(body.feedClusterEnabled)]);
+  }
+  if (typeof body.eventClusterEnabled === "boolean") {
+    updates.push(["event_cluster_enabled", String(body.eventClusterEnabled)]);
   }
   if (Array.isArray(body.feedFilterKeywords)) {
     const seen = new Set<string>();
@@ -1516,12 +1522,17 @@ app.post("/api/feed/:id/generate", async (c) => {
       isVancityEventUrl &&
       (!officialWebsite || !cachedArticleText || parsedMeta.vancityApiEnriched !== true);
 
+    const isDo604EventUrl = /^https?:\/\/(?:www\.)?do604\.com\/events\//i.test(item.url);
+    const needsDo604Lookup =
+      isDo604EventUrl && (!cachedArticleText || parsedMeta.detailsEnriched !== true);
+
     // For event items without a known official link yet, also fetch the event page once so we can
     // extract the real official/ticket link (e.g. Active Vancouver's Tickets button) for source_url.
-    // Note: Vancity.me is a client-side React SPA, so use Vancity's public events API instead of HTML fetch.
+    // Note: Vancity.me is a client-side React SPA, and Do604 exposes SvelteKit __data.json.
     const needsOfficialUrlFetch =
       isEventItem &&
       !isVancityEventUrl &&
+      !isDo604EventUrl &&
       !officialWebsite &&
       parsedMeta.officialWebsiteChecked !== true &&
       shouldAutoFetchFullArticle(item.url);
@@ -1530,26 +1541,36 @@ app.post("/api/feed/:id/generate", async (c) => {
     // prices, dates, airlines, venues, and details instead of a 1-sentence RSS teaser.
     const needsArticleFetch =
       !isVancityEventUrl &&
+      !isDo604EventUrl &&
       ((!cachedArticleText && item.summary.trim().length < 1800) || needsOfficialUrlFetch) &&
       shouldAutoFetchFullArticle(item.url);
 
-    const [fetchedPage, dvLookup, vancityLookup, crossSourceSiblings] = await Promise.all([
-      needsArticleFetch
-        ? fetchPageContentForGemini(item.url, 6_500).catch(() => null)
-        : Promise.resolve(null),
-      needsDvLookup
-        ? fetchDestinationVancouverOfficialWebsite(item.url)
-        : Promise.resolve({ officialWebsite: null, bookingLink: null }),
-      needsVancityLookup ? fetchVancityEventByUrl(item.url) : Promise.resolve(null),
-      isEventItem
-        ? findCrossSourceEventSiblingsInDb(c.env.DB, item).catch(() => [])
-        : Promise.resolve([]),
-    ]);
+    const [fetchedPage, dvLookup, vancityLookup, do604Lookup, crossSourceSiblings] =
+      await Promise.all([
+        needsArticleFetch
+          ? fetchPageContentForGemini(item.url, 6_500).catch(() => null)
+          : Promise.resolve(null),
+        needsDvLookup
+          ? fetchDestinationVancouverOfficialWebsite(item.url)
+          : Promise.resolve({ officialWebsite: null, bookingLink: null }),
+        needsVancityLookup ? fetchVancityEventByUrl(item.url) : Promise.resolve(null),
+        needsDo604Lookup ? fetchDo604EventDetail(item.url).catch(() => null) : Promise.resolve(null),
+        isEventItem
+          ? findCrossSourceEventSiblingsInDb(c.env.DB, item).catch(() => [])
+          : Promise.resolve([]),
+      ]);
+
+    if (!officialWebsite && do604Lookup?.officialWebsite) {
+      officialWebsite = do604Lookup.officialWebsite;
+    }
 
     let articleText = cachedArticleText;
     let newlyFetchedArticle = false;
     if (!articleText && vancityLookup?.articleText && vancityLookup.articleText.trim().length >= 80) {
       articleText = vancityLookup.articleText.trim().slice(0, 4500);
+      newlyFetchedArticle = true;
+    } else if (!articleText && do604Lookup?.description && do604Lookup.description.trim().length >= 60) {
+      articleText = do604Lookup.description.trim().slice(0, 4500);
       newlyFetchedArticle = true;
     } else if (!articleText && fetchedPage?.bodyText && fetchedPage.bodyText.trim().length >= 100) {
       articleText = fetchedPage.bodyText.trim().slice(0, 4500);
@@ -1593,8 +1614,9 @@ app.post("/api/feed/:id/generate", async (c) => {
           if (loc) headerLinesList.push(`地點：${loc}`);
         }
 
-        // Supplement missing time or location from Vancity.me public API or newly fetched page HTML
-        const pageTimeText = vancityLookup?.timeText || fetchedPage?.eventTimeText || null;
+        // Supplement missing time or location from Vancity.me / Do604 API or newly fetched page HTML
+        const pageTimeText =
+          vancityLookup?.timeText || do604Lookup?.timeText || fetchedPage?.eventTimeText || null;
         const vancityLocationLine = vancityLookup
           ? vancityLookup.venue
             ? vancityLookup.address &&
@@ -1603,12 +1625,19 @@ app.post("/api/feed/:id/generate", async (c) => {
               : vancityLookup.venue
             : vancityLookup.address || vancityLookup.city || null
           : null;
-        const pageLocationText = vancityLocationLine || fetchedPage?.eventLocation || null;
+        const do604LocationLine = do604Lookup
+          ? [do604Lookup.venueName, do604Lookup.address].filter(Boolean).join(" · ") || null
+          : null;
+        const pageLocationText =
+          vancityLocationLine || do604LocationLine || fetchedPage?.eventLocation || null;
         if (pageTimeText && !/^時間：/m.test(joinedHeaders()) && !joinedHeaders().includes(pageTimeText)) {
           headerLinesList.push(`時間：${pageTimeText}`);
         }
         if (pageLocationText && !/^地點：/m.test(joinedHeaders())) {
           headerLinesList.push(`地點：${pageLocationText}`);
+        }
+        if (do604Lookup?.isFree && !/^票價：/m.test(joinedHeaders())) {
+          headerLinesList.push("票價：免費入場");
         }
 
         // Supplement missing time, location, or official website from merged cross-source siblings
@@ -1912,8 +1941,11 @@ app.get("/api/events", async (c) => {
     };
   });
 
+  const settings = await getAllSettings(c.env.DB, c.env);
   const tombstones = (tombstonesBatch.results as unknown as EventDedupeLike[]) ?? [];
-  const events = dedupeAndMergeEvents(rawEvents, tombstones).sort((a, b) => {
+  const events = dedupeAndMergeEvents(rawEvents, tombstones, {
+    clusterEnabled: settings.event_cluster_enabled,
+  }).sort((a, b) => {
     const startCmp = (a.event_start_date ?? "").localeCompare(b.event_start_date ?? "");
     if (startCmp !== 0) return startCmp;
     const endCmp = (a.event_end_date ?? "").localeCompare(b.event_end_date ?? "");
@@ -2060,6 +2092,59 @@ app.post("/api/events/:id/enrich", async (c) => {
         title: nextTitle,
         summary: nextSummary,
         metadata_json: nextMetaJson,
+      },
+    });
+  }
+
+  // Do604 structured __data.json enrichment (full description, address, official/ticket link)
+  if (
+    (item.source_id === "src_do604_events" ||
+      /^https?:\/\/(?:www\.)?do604\.com\/events\//i.test(item.url)) &&
+    parsedMeta.detailsEnriched !== true
+  ) {
+    const do604Detail = await fetchDo604EventDetail(item.url);
+    const updatedMeta: Record<string, unknown> = {
+      ...parsedMeta,
+      detailsEnriched: true,
+      officialWebsiteChecked: true,
+      ...(do604Detail?.timeText && !hasTime ? { timeText: do604Detail.timeText } : {}),
+      ...(do604Detail?.address ? { address: do604Detail.address } : {}),
+      ...(do604Detail?.venueName && !hasLocation ? { venue: do604Detail.venueName } : {}),
+      ...(do604Detail?.officialWebsite && !parsedMeta.officialWebsite
+        ? { officialWebsite: do604Detail.officialWebsite }
+        : {}),
+      ...(do604Detail?.description ? { articleText: do604Detail.description } : {}),
+      ...(do604Detail?.isFree ? { priceLabel: "免費入場" } : {}),
+    };
+
+    const existingLines = (item.summary ?? "")
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (do604Detail?.isFree && !existingLines.some((l) => l.startsWith("票價："))) {
+      existingLines.push("票價：免費入場");
+    }
+    if (do604Detail?.description && existingLines.length <= 4) {
+      existingLines.push(do604Detail.description.slice(0, 320));
+    }
+    const nextSummary = existingLines.join("\n").slice(0, 600);
+    const nextImageUrl = item.image_url || do604Detail?.imageUrl || null;
+    const nextMetaJson = JSON.stringify(updatedMeta);
+
+    await c.env.DB.prepare(
+      `UPDATE feed_items SET summary = ?, metadata_json = ?, image_url = ? WHERE id = ?`
+    )
+      .bind(nextSummary, nextMetaJson, nextImageUrl, item.id)
+      .run();
+
+    return c.json({
+      ok: true,
+      enriched: Boolean(do604Detail),
+      item: {
+        ...item,
+        summary: nextSummary,
+        metadata_json: nextMetaJson,
+        image_url: nextImageUrl,
       },
     });
   }

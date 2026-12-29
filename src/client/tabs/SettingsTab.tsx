@@ -218,18 +218,15 @@ export const SettingsTab = memo(function SettingsTab({
 
       {/* Sub-tab 4: 活動 */}
       {activeSubTab === "events" && (
-        <StyleSettingsPanel
-          title="活動帖文風格設定"
-          styleKey="eventStyleReference"
-          rulesKey="eventWritingRules"
+        <EventSettingsPanel
+          eventClusterEnabled={status.eventClusterEnabled}
           initialStyleReference={status.eventStyleReference}
           initialWritingRules={status.eventWritingRules}
-          stylePlaceholder="貼上活動帖文範例或排版格式..."
-          rulesLabel="活動帖文生成風格清單"
-          rulePlaceholder="新增活動風格規則..."
-          emptyRulesText="尚未加入風格規則"
-          errorMessage="自動儲存活動風格設定失敗"
-          onSaved={onEventStyleSaved}
+          onEventStyleSaved={onEventStyleSaved}
+          onRefresh={async () => {
+            await onRefresh();
+            onDataMutated();
+          }}
           markAutoSave={markAutoSave}
           notify={notify}
         />
@@ -1678,6 +1675,103 @@ function AmazonSettingsPanel({
 /* -------------------------------------------------------------------------- */
 /* Reusable Style Reference + Writing Rules Panel (Amazon / Events / Flyers)  */
 /* -------------------------------------------------------------------------- */
+
+function EventSettingsPanel({
+  eventClusterEnabled,
+  initialStyleReference,
+  initialWritingRules,
+  onEventStyleSaved,
+  onRefresh,
+  markAutoSave,
+  notify,
+}: {
+  eventClusterEnabled: boolean;
+  initialStyleReference: string;
+  initialWritingRules: string[];
+  onEventStyleSaved: (nextStyle: string, nextRules: string[]) => void;
+  onRefresh: () => Promise<void>;
+  markAutoSave: (state: "idle" | "saving" | "saved") => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}) {
+  const [clusterEnabled, setClusterEnabled] = useState<boolean>(eventClusterEnabled);
+  const [savingCluster, setSavingCluster] = useState(false);
+
+  useEffect(() => {
+    setClusterEnabled(eventClusterEnabled);
+  }, [eventClusterEnabled]);
+
+  async function handleToggleCluster(next: boolean) {
+    setClusterEnabled(next);
+    setSavingCluster(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ eventClusterEnabled: next });
+      await onRefresh();
+      markAutoSave("saved");
+      notify(
+        "success",
+        next ? "已開啟相同活動跨來源整合" : "已關閉相同活動跨來源整合"
+      );
+    } catch (err) {
+      setClusterEnabled(!next);
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "更新跨來源活動整合設定失敗");
+    } finally {
+      setSavingCluster(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600 shrink-0">
+              <Layers className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900 truncate">
+              相同活動跨來源整合
+            </h3>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={clusterEnabled}
+            aria-label="切換相同活動跨來源整合"
+            disabled={savingCluster}
+            onClick={() => void handleToggleCluster(!clusterEnabled)}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
+              clusterEnabled ? "bg-indigo-600" : "bg-slate-300"
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                clusterEnabled ? "translate-x-6" : "translate-x-1"
+              }`}
+            />
+          </button>
+        </div>
+      </section>
+
+      <StyleSettingsPanel
+        title="活動帖文風格設定"
+        styleKey="eventStyleReference"
+        rulesKey="eventWritingRules"
+        initialStyleReference={initialStyleReference}
+        initialWritingRules={initialWritingRules}
+        stylePlaceholder="貼上活動帖文範例或排版格式..."
+        rulesLabel="活動帖文生成風格清單"
+        rulePlaceholder="新增活動風格規則..."
+        emptyRulesText="尚未加入風格規則"
+        errorMessage="自動儲存活動風格設定失敗"
+        onSaved={onEventStyleSaved}
+        markAutoSave={markAutoSave}
+        notify={notify}
+      />
+    </div>
+  );
+}
 
 function StyleSettingsPanel({
   title,

@@ -860,6 +860,7 @@ export function App() {
                     <EventsTab
                       channels={channels}
                       sources={sources}
+                      clusterEnabled={status.eventClusterEnabled}
                       refreshSignal={refreshSignal}
                       removedFeedNotice={removedFeedNotice}
                       onOpenPostComposer={openPostComposer}

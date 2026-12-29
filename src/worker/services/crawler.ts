@@ -1404,6 +1404,441 @@ export function parseActiveVancouverEventsHtml(
   return candidates;
 }
 
+// ========================
+// Do604 Vancouver Events (SvelteKit __data.json structured JSON API)
+// ========================
+
+const DO604_BASE_URL = "https://do604.com";
+const DO604_FEED_ENDPOINTS = [
+  "https://do604.com/events/today/__data.json?page=1",
+  "https://do604.com/events/today/__data.json?page=2",
+  "https://do604.com/events/weekend/__data.json?page=1",
+  "https://do604.com/festivals/__data.json",
+] as const;
+
+const DO604_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function resolveSvelteKitDevalue(data: unknown[], idx: unknown, depth = 0): unknown {
+  if (depth > 14 || typeof idx !== "number" || !Number.isInteger(idx) || idx < 0 || idx >= data.length) {
+    return idx;
+  }
+  const val = data[idx];
+  if (Array.isArray(val)) {
+    return val.map((item) => resolveSvelteKitDevalue(data, item, depth + 1));
+  }
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = resolveSvelteKitDevalue(data, v, depth + 1);
+    }
+    return out;
+  }
+  return val;
+}
+
+function formatYmd(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function parseDo604DatePart(
+  raw: string,
+  fallbackYear: number
+): { ymd: string; year: number; month: number; day: number; explicitYear: boolean } | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)[a-z]*,?\s+/i, "");
+  const m = cleaned.match(/^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,\s*(\d{4}))?$/i);
+  if (!m) return null;
+  const month = DO604_MONTH_MAP[m[1].toLowerCase()];
+  const day = Number(m[2]);
+  if (!month || !day || day < 1 || day > 31) return null;
+  const explicitYear = Boolean(m[3]);
+  const year = m[3] ? Number(m[3]) : fallbackYear;
+  return { ymd: formatYmd(year, month, day), year, month, day, explicitYear };
+}
+
+function parseDo604DateAndTime(
+  dateLabel: string | null | undefined,
+  tzBegin: string | null | undefined,
+  tzEnd: string | null | undefined,
+  occurrenceDate: string | null | undefined,
+  todayDate: string
+): { startDate: string | null; endDate: string | null; timeText: string | null } {
+  const label = (dateLabel ?? "").trim();
+  const pipeParts = label.split("|").map((p) => p.trim());
+  const datePart = pipeParts[0] ?? "";
+  const timeText = pipeParts[1] && pipeParts[1].length > 0 ? pipeParts[1] : null;
+
+  const beginIsoDate =
+    typeof tzBegin === "string" && /^\d{4}-\d{2}-\d{2}/.test(tzBegin) ? tzBegin.slice(0, 10) : null;
+  const endIsoDate =
+    typeof tzEnd === "string" && /^\d{4}-\d{2}-\d{2}/.test(tzEnd) ? tzEnd.slice(0, 10) : null;
+  const occIsoDate =
+    typeof occurrenceDate === "string" && /^\d{4}-\d{2}-\d{2}/.test(occurrenceDate)
+      ? occurrenceDate.slice(0, 10)
+      : null;
+
+  const baseYear = Number((beginIsoDate || occIsoDate || todayDate).slice(0, 4)) || 2026;
+
+  if (datePart.includes(" - ")) {
+    const [rawStart, rawEnd] = datePart.split(" - ").map((s) => s.trim());
+    const parsedStart =
+      /^today$/i.test(rawStart)
+        ? {
+            ymd: occIsoDate || todayDate,
+            year: Number((occIsoDate || todayDate).slice(0, 4)),
+            month: Number((occIsoDate || todayDate).slice(5, 7)),
+            day: Number((occIsoDate || todayDate).slice(8, 10)),
+            explicitYear: true,
+          }
+        : parseDo604DatePart(rawStart, baseYear);
+    const parsedEnd = parseDo604DatePart(rawEnd, parsedStart?.year ?? baseYear);
+
+    if (parsedStart && parsedEnd) {
+      let endYear = parsedEnd.year;
+      if (!parsedEnd.explicitYear && parsedEnd.month < parsedStart.month) {
+        endYear = parsedStart.year + 1;
+      }
+      const startYmd = parsedStart.ymd;
+      const endYmd = formatYmd(endYear, parsedEnd.month, parsedEnd.day);
+      return {
+        startDate: startYmd,
+        endDate: endYmd >= startYmd ? endYmd : startYmd,
+        timeText,
+      };
+    }
+  }
+
+  const singleParsed = parseDo604DatePart(datePart, baseYear);
+  if (singleParsed) {
+    const startYmd = singleParsed.ymd;
+    return {
+      startDate: startYmd,
+      endDate: endIsoDate && endIsoDate >= startYmd ? endIsoDate : startYmd,
+      timeText,
+    };
+  }
+
+  const fallbackStart = occIsoDate || beginIsoDate || (/^today$/i.test(datePart) ? todayDate : null);
+  const fallbackEnd = endIsoDate && fallbackStart && endIsoDate >= fallbackStart ? endIsoDate : fallbackStart;
+  return {
+    startDate: fallbackStart,
+    endDate: fallbackEnd,
+    timeText,
+  };
+}
+
+interface Do604RawEvent {
+  id?: number | string;
+  title?: string;
+  permalink?: string;
+  image_url?: string | null;
+  date_label?: string | null;
+  presented_by?: string | null;
+  tz_adjusted_begin_time?: string | null;
+  tz_adjusted_end_time?: string | null;
+  event_type?: string | null;
+  occurrence_date?: string | null;
+  category?: string | null;
+  venue?: {
+    title?: string | null;
+    district_name?: string | null;
+    area_name?: string | null;
+  } | null;
+}
+
+function extractDo604EventsFromDataJson(jsonText: string): Do604RawEvent[] {
+  let parsed: { nodes?: Array<{ data?: unknown[] } | null> };
+  try {
+    parsed = JSON.parse(jsonText) as { nodes?: Array<{ data?: unknown[] } | null> };
+  } catch {
+    return [];
+  }
+  const node1 = parsed.nodes?.[1];
+  if (!node1 || !Array.isArray(node1.data) || node1.data.length === 0) return [];
+  const root = resolveSvelteKitDevalue(node1.data, 0) as Record<string, unknown>;
+  if (!root || typeof root !== "object") return [];
+
+  const out: Do604RawEvent[] = [];
+
+  // Browse pages (/events/today, /events/weekend)
+  const browse = root.browse as { data?: unknown } | undefined;
+  if (browse && Array.isArray(browse.data)) {
+    for (const entry of browse.data) {
+      if (!entry || typeof entry !== "object") continue;
+      const groupEvents = (entry as { events?: unknown }).events;
+      if (Array.isArray(groupEvents)) {
+        for (const ev of groupEvents) {
+          if (ev && typeof ev === "object") out.push(ev as Do604RawEvent);
+        }
+      } else if ("title" in entry && "permalink" in entry) {
+        out.push(entry as Do604RawEvent);
+      }
+    }
+  }
+
+  // Vanity/curated pages (/festivals, /free, /toppicks)
+  const vanity = root.vanity as { profile?: { events?: unknown } } | undefined;
+  if (vanity?.profile && Array.isArray(vanity.profile.events)) {
+    for (const ev of vanity.profile.events) {
+      if (ev && typeof ev === "object") out.push(ev as Do604RawEvent);
+    }
+  }
+
+  return out;
+}
+
+function parseDo604RawEventsToCandidates(
+  rawEvents: Do604RawEvent[],
+  maxItems: number
+): CrawledItemCandidate[] {
+  const todayDate = getVancouverDateString();
+  const nowIso = new Date().toISOString();
+  const seenIds = new Set<string>();
+  const candidates: CrawledItemCandidate[] = [];
+
+  for (const ev of rawEvents) {
+    if (candidates.length >= maxItems) break;
+
+    const rawTitle = decodeHtmlEntities(String(ev.title ?? "")).replace(/\s+/g, " ").trim();
+    const permalink = String(ev.permalink ?? "").trim();
+    if (!rawTitle || !permalink || !permalink.startsWith("/")) continue;
+
+    // Skip weekly repeating bar/club/trivia nights to keep the event calendar high-signal
+    const eventType = String(ev.event_type ?? "").toLowerCase();
+    const category = String(ev.category ?? "").trim();
+    if (eventType === "weekly_repeating" || /^trivia$/i.test(category)) {
+      continue;
+    }
+
+    const dedupeKey = ev.id ? `do604_${ev.id}` : permalink;
+    if (seenIds.has(dedupeKey)) continue;
+    seenIds.add(dedupeKey);
+
+    const { startDate, endDate, timeText } = parseDo604DateAndTime(
+      ev.date_label,
+      ev.tz_adjusted_begin_time,
+      ev.tz_adjusted_end_time,
+      ev.occurrence_date,
+      todayDate
+    );
+    if (!startDate) continue;
+    const effectiveEnd = endDate || startDate;
+    if (effectiveEnd < todayDate) continue;
+
+    // Enrich very short titles with presenter when distinct (e.g., "Cirque du Soleil" + "LUZIA" -> "Cirque du Soleil: LUZIA")
+    const presentedBy = decodeHtmlEntities(String(ev.presented_by ?? ""))
+      .replace(/\s+/g, " ")
+      .replace(/\s+(?:presents|announces):?$/i, "")
+      .trim();
+    const title =
+      presentedBy &&
+      presentedBy.length <= 36 &&
+      rawTitle.length <= 24 &&
+      !rawTitle.toLowerCase().includes(presentedBy.toLowerCase()) &&
+      !presentedBy.toLowerCase().includes(rawTitle.toLowerCase())
+        ? `${presentedBy}: ${rawTitle}`
+        : rawTitle;
+
+    const venueTitle = decodeHtmlEntities(String(ev.venue?.title ?? "")).trim();
+    const districtName = decodeHtmlEntities(String(ev.venue?.district_name ?? "")).trim();
+    const areaName = decodeHtmlEntities(String(ev.venue?.area_name ?? "")).trim();
+    const regionLabel = districtName || areaName;
+    const locationText =
+      venueTitle && regionLabel && !venueTitle.toLowerCase().includes(regionLabel.toLowerCase())
+        ? `${venueTitle}（${regionLabel}）`
+        : venueTitle || regionLabel || null;
+
+    const dateRange =
+      effectiveEnd !== startDate ? `${startDate} 至 ${effectiveEnd}` : startDate;
+
+    const summaryParts: string[] = [];
+    summaryParts.push(`活動日期：${dateRange}`);
+    if (timeText) summaryParts.push(`時間：${timeText}`);
+    if (locationText) summaryParts.push(`地點：${locationText}`);
+    if (category) summaryParts.push(`類別：${category}`);
+
+    const rawImage = typeof ev.image_url === "string" ? ev.image_url.trim() : "";
+    const imageUrl =
+      rawImage && /^https?:\/\//i.test(rawImage) && !/metro-bkg_1-32/i.test(rawImage)
+        ? rawImage
+        : null;
+
+    const fullUrl = `${DO604_BASE_URL}${permalink}`;
+
+    candidates.push({
+      externalId: dedupeKey,
+      title: title.slice(0, 260),
+      summary: summaryParts.join("\n").slice(0, 600),
+      url: fullUrl,
+      affiliateUrl: null,
+      imageUrl,
+      author: "Do604 溫哥華活動",
+      priceText: dateRange,
+      publishedAt: nowIso,
+      isEvent: true,
+      eventStartDate: startDate,
+      eventEndDate: effectiveEnd,
+      metadata: {
+        parser: "do604_events",
+        isUpcomingEvent: true,
+        do604Id: ev.id ?? null,
+        startDate,
+        endDate: effectiveEnd,
+        timeText: timeText || null,
+        venue: venueTitle || null,
+        city: areaName || districtName || null,
+        categoryTag: category || null,
+      },
+    });
+  }
+
+  return candidates;
+}
+
+export async function fetchDo604Events(maxItems = 60): Promise<CrawledItemCandidate[]> {
+  const settled = await Promise.allSettled(
+    DO604_FEED_ENDPOINTS.map(async (endpoint) => {
+      const resp = await fetch(endpoint, {
+        headers: {
+          "User-Agent": USER_AGENT,
+          Accept: "application/json, text/plain, */*",
+          "Accept-Language": "en-CA,en;q=0.9",
+        },
+        redirect: "follow",
+        cf: { cacheTtl: 0, cacheEverything: false },
+        signal: AbortSignal.timeout(10_000),
+      } as RequestInit);
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const text = await readBoundedText(resp, DEFAULT_MAX_RESPONSE_BYTES);
+      return extractDo604EventsFromDataJson(text);
+    })
+  );
+
+  const combined: Do604RawEvent[] = [];
+  let succeededCount = 0;
+  let lastError: string | null = null;
+  for (const res of settled) {
+    if (res.status === "fulfilled") {
+      succeededCount++;
+      combined.push(...res.value);
+    } else {
+      lastError = res.reason instanceof Error ? res.reason.message : String(res.reason);
+    }
+  }
+
+  if (succeededCount === 0 && lastError) {
+    throw new Error(`Do604 抓取失敗：${lastError}`);
+  }
+
+  return parseDo604RawEventsToCandidates(combined, maxItems);
+}
+
+export async function fetchDo604EventDetail(eventUrl: string): Promise<{
+  description: string | null;
+  address: string | null;
+  venueName: string | null;
+  officialWebsite: string | null;
+  timeText: string | null;
+  isFree: boolean;
+  imageUrl: string | null;
+} | null> {
+  if (!/^https?:\/\/(?:www\.)?do604\.com\/events\//i.test(eventUrl)) return null;
+  const cleanBase = eventUrl.replace(/[?#].*$/, "").replace(/\/+$/, "");
+  const dataUrl = `${cleanBase}/__data.json`;
+  try {
+    const resp = await fetch(dataUrl, {
+      headers: {
+        "User-Agent": USER_AGENT,
+        Accept: "application/json, text/plain, */*",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!resp.ok) return null;
+    const text = await readBoundedText(resp, DEFAULT_MAX_RESPONSE_BYTES);
+    const parsed = JSON.parse(text) as { nodes?: Array<{ data?: unknown[] } | null> };
+    const node1 = parsed.nodes?.[1];
+    if (!node1 || !Array.isArray(node1.data) || node1.data.length === 0) return null;
+    const root = resolveSvelteKitDevalue(node1.data, 0) as {
+      event?: {
+        description?: string | null;
+        date_label?: string | null;
+        free_event?: boolean;
+        buy_tickets?: string | null;
+        poster_url?: string | null;
+        cover_url?: string | null;
+        ticket?: { url?: string | null } | null;
+        venue?: {
+          title?: string | null;
+          address?: string | null;
+          website_url?: string | null;
+        } | null;
+      };
+    };
+    const ev = root?.event;
+    if (!ev) return null;
+
+    const cleanDesc = ev.description
+      ? decodeHtmlEntities(stripHtmlTags(ev.description)).replace(/\s+/g, " ").trim()
+      : null;
+    const dateParts = (ev.date_label ?? "").split("|").map((p) => p.trim());
+    const timeText = dateParts[1] || null;
+    const rawOfficial =
+      (typeof ev.ticket?.url === "string" && /^https?:\/\//i.test(ev.ticket.url)
+        ? ev.ticket.url.trim()
+        : null) ||
+      (typeof ev.buy_tickets === "string" && /^https?:\/\//i.test(ev.buy_tickets)
+        ? ev.buy_tickets.trim()
+        : null) ||
+      (typeof ev.venue?.website_url === "string" && /^https?:\/\//i.test(ev.venue.website_url)
+        ? ev.venue.website_url.trim()
+        : null);
+    const imageUrl =
+      (typeof ev.cover_url === "string" && /^https?:\/\//i.test(ev.cover_url) ? ev.cover_url : null) ||
+      (typeof ev.poster_url === "string" && /^https?:\/\//i.test(ev.poster_url) ? ev.poster_url : null);
+
+    return {
+      description: cleanDesc ? cleanDesc.slice(0, 3500) : null,
+      address: typeof ev.venue?.address === "string" ? ev.venue.address.trim() || null : null,
+      venueName: typeof ev.venue?.title === "string" ? ev.venue.title.trim() || null : null,
+      officialWebsite: rawOfficial,
+      timeText,
+      isFree: Boolean(ev.free_event),
+      imageUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
 const DESTINATION_VANCOUVER_SANITY_API =
   "https://flus6j8v.apicdn.sanity.io/v2024-02-13/data/query/production";
 
@@ -2292,8 +2727,15 @@ async function fetchUrlCandidates(
 ): Promise<CrawledItemCandidate[]> {
   const parser = config.parser;
   const maxAllowed =
-    parser === "vancity_events" || parser === "active_vancouver_events" ? 40 : 30;
+    parser === "do604_events"
+      ? 60
+      : parser === "vancity_events" || parser === "active_vancouver_events"
+        ? 40
+        : 30;
   const maxItems = Math.max(1, Math.min(maxAllowed, Number(config.maxItems ?? 20)));
+  if (parser === "do604_events") {
+    return fetchDo604Events(maxItems);
+  }
   const fetchTargetUrl =
     parser === "destination_vancouver"
       ? buildDestinationVancouverSanityUrl(maxItems)
@@ -2757,7 +3199,8 @@ export async function crawlSingleSource(
       config.parser === "destination_vancouver" ||
       config.parser === "six04now_events" ||
       config.parser === "active_vancouver_events" ||
-      config.parser === "vancity_events"
+      config.parser === "vancity_events" ||
+      config.parser === "do604_events"
     ) {
       const toEnrich = prepared.filter((p) => {
         if (!existingHashes.has(p.dedupeHash) && !existingTitleFps.has(p.titleFingerprint)) {

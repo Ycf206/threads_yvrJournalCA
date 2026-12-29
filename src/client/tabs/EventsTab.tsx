@@ -11,6 +11,7 @@ import {
   Globe,
   History,
   Info,
+  Layers,
   Loader2,
   MapPin,
   RefreshCw,
@@ -52,6 +53,11 @@ const SOURCE_STYLE_MAP: Record<string, SourceBadgeStyle> = {
     bar: "bg-violet-100 text-violet-900 border-violet-200/80 hover:bg-violet-200/80",
     badge: "bg-violet-50 text-violet-700 border-violet-200/70",
     dot: "bg-violet-500",
+  },
+  src_do604_events: {
+    bar: "bg-rose-100 text-rose-900 border-rose-200/80 hover:bg-rose-200/80",
+    badge: "bg-rose-50 text-rose-700 border-rose-200/70",
+    dot: "bg-rose-500",
   },
   src_vancity_events: {
     bar: "bg-emerald-100 text-emerald-900 border-emerald-200/80 hover:bg-emerald-200/80",
@@ -415,6 +421,7 @@ function findEventChannelId(channels: Channel[]): string | null {
 interface EventsTabProps {
   channels: Channel[];
   sources: DataSource[];
+  clusterEnabled: boolean;
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
@@ -426,6 +433,7 @@ interface EventsTabProps {
 export const EventsTab = memo(function EventsTab({
   channels,
   sources,
+  clusterEnabled,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
@@ -451,6 +459,7 @@ export const EventsTab = memo(function EventsTab({
   const [showOngoing, setShowOngoing] = useState(false);
   const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
   const [expandedSummaryIds, setExpandedSummaryIds] = useState<Record<string, boolean>>({});
+  const [expandedClusterIds, setExpandedClusterIds] = useState<Record<string, boolean>>({});
 
   const [events, setEvents] = useState<FeedItem[]>([]);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
@@ -525,7 +534,7 @@ export const EventsTab = memo(function EventsTab({
       void loadEvents();
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [loadEvents, refreshSignal, search]);
+  }, [loadEvents, refreshSignal, clusterEnabled, search]);
 
   // Immediately hide events after successful publish at 0 ms
   useEffect(() => {
@@ -898,14 +907,14 @@ export const EventsTab = memo(function EventsTab({
     }
   }
 
-  function renderEventRow(item: FeedItem, inOngoingSection: boolean) {
+  function renderEventRow(item: FeedItem, inOngoingSection: boolean, isNestedSibling = false) {
     const isGenerating = generatingId === item.id;
     const isDeleting = Boolean(deletingIds[item.id]);
     const isEnriching = Boolean(enrichingIds[item.id]);
     const srcStyle = getSourceStyle(item.source_id);
     const orangeDateLabel = formatOrangeDateLabel(item);
     const isExpanded = Boolean(expandedSummaryIds[item.id]);
-    const isHighlighted = highlightedEventId === item.id;
+    const isHighlighted = !isNestedSibling && highlightedEventId === item.id;
     const detail = buildEventDetailData(item);
     const officialWebsite = detail.officialWebsite;
     const showOngoingBadge =
@@ -914,8 +923,20 @@ export const EventsTab = memo(function EventsTab({
       item.event_start_date !== item.event_end_date &&
       (item.event_start_date ?? "") < todayDate &&
       (item.event_end_date ?? "") >= todayDate;
+    const relatedItems =
+      !isNestedSibling && clusterEnabled && Array.isArray(item.merged_items)
+        ? item.merged_items
+        : [];
+    const isClusterExpanded = Boolean(expandedClusterIds[item.id]);
+    const clusterSourceNames = [
+      ...new Set(
+        relatedItems
+          .map((rel) => rel.source_name || "其他來源")
+          .concat(item.merged_sources ?? [])
+      ),
+    ];
 
-    return (
+    const cardNode = (
       <article
         key={item.id}
         className={`min-w-0 px-3 py-2.5 space-y-1.5 ${
@@ -946,14 +967,25 @@ export const EventsTab = memo(function EventsTab({
               >
                 {item.source_name ?? "活動來源"}
               </span>
-              {item.merged_sources && item.merged_sources.length > 0 && (
-                <span
-                  className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-slate-600"
-                  title={`已自動合併重複來源：${item.merged_sources.join("、")}`}
-                >
-                  +{item.merged_sources.length}
-                </span>
-              )}
+              {!isNestedSibling &&
+                clusterEnabled &&
+                item.merged_sources &&
+                item.merged_sources.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (relatedItems.length === 0) return;
+                      setExpandedClusterIds((prev) => ({
+                        ...prev,
+                        [item.id]: !prev[item.id],
+                      }));
+                    }}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-indigo-700 hover:bg-indigo-100"
+                    title={`同活動跨來源整合：${clusterSourceNames.join("、")}`}
+                  >
+                    <Layers className="h-2.5 w-2.5" />+{item.merged_sources.length}
+                  </button>
+                )}
               {showOngoingBadge && (
                 <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700">
                   進行中
@@ -1093,6 +1125,57 @@ export const EventsTab = memo(function EventsTab({
           </div>
         )}
       </article>
+    );
+
+    if (relatedItems.length === 0) {
+      return cardNode;
+    }
+
+    const totalClusterCount = 1 + relatedItems.length;
+    return (
+      <div key={item.id}>
+        {cardNode}
+        <div className="border-t border-indigo-100/70 bg-indigo-50/40 px-3 py-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setExpandedClusterIds((prev) => ({
+                  ...prev,
+                  [item.id]: !prev[item.id],
+                }))
+              }
+              className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-[11px] font-medium text-indigo-800 hover:text-indigo-950"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                <span className="truncate">
+                  同活動跨來源（+{relatedItems.length} 個來源：{clusterSourceNames.join("、")}）
+                </span>
+              </span>
+              <span className="shrink-0 text-[10px] font-semibold text-indigo-600">
+                {isClusterExpanded ? "收起 ▲" : "展開 ▼"}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={isDeleting}
+              onClick={() => void handleDeleteEvent(item)}
+              title={`一鍵刪除整組同活動（共 ${totalClusterCount} 則）`}
+              aria-label={`一鍵刪除整組同活動（共 ${totalClusterCount} 則）`}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-indigo-200/80 bg-white text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
+            >
+              <Trash2 className="h-3 w-3" />
+            </button>
+          </div>
+
+          {isClusterExpanded && (
+            <div className="mt-1.5 divide-y divide-indigo-100/80 overflow-hidden rounded-xl border border-indigo-100 bg-white">
+              {relatedItems.map((rel) => renderEventRow(rel, inOngoingSection, true))}
+            </div>
+          )}
+        </div>
+      </div>
     );
   }
 

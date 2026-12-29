@@ -13,6 +13,7 @@ import type { WorkerEnv } from "../types";
 export interface SettingsMap {
   crawler_enabled: boolean;
   feed_cluster_enabled: boolean;
+  event_cluster_enabled: boolean;
   feed_filter_keywords: string[];
   log_retention_days: number;
   feed_retention_past_days: number;
@@ -173,6 +174,7 @@ export function parseSettingsRows(
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
     feed_cluster_enabled: (raw.get("feed_cluster_enabled") ?? "true") !== "false",
+    event_cluster_enabled: (raw.get("event_cluster_enabled") ?? "true") !== "false",
     feed_filter_keywords: parseFeedFilterKeywords(raw.get("feed_filter_keywords")),
     log_retention_days: logRetentionDays,
     feed_retention_past_days: feedRetentionPastDays,
