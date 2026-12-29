@@ -1,10 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
   ArrowUpDown,
   Calendar,
   Check,
-  CheckCheck,
   Clock,
   Copy,
   CopyPlus,
@@ -13,7 +11,6 @@ import {
   FileDown,
   Heart,
   Info,
-  ListChecks,
   Loader2,
   MessageCircle,
   Pencil,
@@ -23,7 +20,6 @@ import {
   RotateCcw,
   Save,
   Search,
-  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -100,14 +96,6 @@ export const PostsTab = memo(function PostsTab({
   const [copiedEditContent, setCopiedEditContent] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [restoringPostId, setRestoringPostId] = useState<string | null>(null);
-  const [batchMode, setBatchMode] = useState(false);
-  const [selectedPostsById, setSelectedPostsById] = useState<Record<string, Post>>({});
-  const [deletingTargets, setDeletingTargets] = useState<Post[]>([]);
-  const [deletingPost, setDeletingPost] = useState(false);
-  const [deleteProgress, setDeleteProgress] = useState<{
-    completed: number;
-    total: number;
-  } | null>(null);
   const [exportPdfOpen, setExportPdfOpen] = useState(false);
   const fetchSeqRef = useRef(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -358,175 +346,6 @@ export const PostsTab = memo(function PostsTab({
     }
   }
 
-  const selectedPosts = useMemo(() => Object.values(selectedPostsById), [selectedPostsById]);
-  const selectedCount = selectedPosts.length;
-
-  function handleToggleBatchMode() {
-    setBatchMode((prev) => {
-      if (prev) setSelectedPostsById({});
-      return !prev;
-    });
-  }
-
-  function toggleSelectPost(post: Post) {
-    setSelectedPostsById((prev) => {
-      const next = { ...prev };
-      if (next[post.id]) {
-        delete next[post.id];
-      } else {
-        next[post.id] = post;
-      }
-      return next;
-    });
-  }
-
-  function toggleSelectAllOnPage() {
-    if (posts.length === 0) return;
-    const allSelected = posts.every((p) => Boolean(selectedPostsById[p.id]));
-    setSelectedPostsById((prev) => {
-      const next = { ...prev };
-      if (allSelected) {
-        for (const p of posts) {
-          delete next[p.id];
-        }
-      } else {
-        for (const p of posts) {
-          next[p.id] = p;
-        }
-      }
-      return next;
-    });
-  }
-
-  async function handleConfirmDeletePosts() {
-    if (deletingTargets.length === 0 || deletingPost) return;
-    const targets = deletingTargets;
-    setDeletingPost(true);
-    setDeleteProgress(targets.length > 1 ? { completed: 0, total: targets.length } : null);
-
-    try {
-      if (targets.length === 1) {
-        const target = targets[0]!;
-        const res = await api.deletePost(target.id);
-        setPosts((prev) => prev.filter((p) => p.id !== target.id));
-        setSelectedPostsById((prev) => {
-          if (!prev[target.id]) return prev;
-          const next = { ...prev };
-          delete next[target.id];
-          return next;
-        });
-        setTotal((prev) => Math.max(0, prev - 1));
-        setDeletingTargets([]);
-        notify(
-          "success",
-          res.alreadyGone
-            ? "Threads 原帖已不存在，已移除本系統記錄"
-            : "已透過 Threads API 永久刪除帖文"
-        );
-        onPostUpdated?.();
-        if (posts.length <= 1 && page > 1) {
-          setPage((p) => Math.max(1, p - 1));
-        } else if (posts.length <= 1) {
-          void loadPosts();
-        }
-        return;
-      }
-
-      const CHUNK_SIZE = 10;
-      const allDeletedIds = new Set<string>();
-      let totalAlreadyGone = 0;
-      const allFailed: Array<{ id: string; error: string }> = [];
-      let abortedReason: string | null = null;
-      let processedCount = 0;
-
-      for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
-        const chunkIds = targets.slice(i, i + CHUNK_SIZE).map((p) => p.id);
-        const res = await api.batchDeletePosts(chunkIds);
-        for (const id of res.deletedIds) {
-          allDeletedIds.add(id);
-        }
-        totalAlreadyGone += res.alreadyGoneCount;
-        if (res.failed.length > 0) {
-          allFailed.push(...res.failed);
-        }
-        processedCount += chunkIds.length;
-        setDeleteProgress({
-          completed: Math.min(processedCount, targets.length),
-          total: targets.length,
-        });
-
-        if (res.deletedIds.length > 0) {
-          const chunkDeleted = new Set(res.deletedIds);
-          setPosts((prev) => prev.filter((p) => !chunkDeleted.has(p.id)));
-          setSelectedPostsById((prev) => {
-            const next = { ...prev };
-            for (const id of chunkDeleted) {
-              delete next[id];
-            }
-            return next;
-          });
-          setTotal((prev) => Math.max(0, prev - res.deletedIds.length));
-        }
-
-        if (res.abortedReason) {
-          abortedReason = res.abortedReason;
-          break;
-        }
-      }
-
-      setDeletingTargets([]);
-
-      const deletedCount = allDeletedIds.size;
-      const remainingFailedCount = targets.length - deletedCount;
-
-      if (deletedCount > 0) {
-        onPostUpdated?.();
-      }
-
-      if (remainingFailedCount === 0) {
-        const goneNote =
-          totalAlreadyGone > 0 ? `（其中 ${totalAlreadyGone} 篇原帖已不存在，已清理記錄）` : "";
-        notify("success", `已透過 Threads API 永久刪除 ${deletedCount} 篇帖文${goneNote}`);
-        setBatchMode(false);
-        setSelectedPostsById({});
-      } else if (deletedCount > 0) {
-        const reasonText = abortedReason || allFailed[0]?.error || "部分刪除失敗";
-        notify(
-          "error",
-          `已刪除 ${deletedCount} 篇，仍有 ${remainingFailedCount} 篇未刪除：${reasonText}`
-        );
-      } else {
-        const reasonText = abortedReason || allFailed[0]?.error || "批次刪除 Threads 帖文失敗";
-        notify("error", reasonText);
-      }
-
-      if (deletedCount > 0) {
-        const remainingOnPage = posts.filter((p) => !allDeletedIds.has(p.id)).length;
-        if (remainingOnPage === 0 && page > 1) {
-          setPage((p) => Math.max(1, p - 1));
-        } else {
-          void loadPosts();
-        }
-      }
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "刪除 Threads 帖文失敗");
-    } finally {
-      setDeletingPost(false);
-      setDeleteProgress(null);
-    }
-  }
-
-  useEffect(() => {
-    if (deletingTargets.length === 0) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !deletingPost) {
-        setDeletingTargets([]);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deletingTargets.length, deletingPost]);
-
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   const editWindowInfo = (() => {
@@ -559,21 +378,6 @@ export const PostsTab = memo(function PostsTab({
               className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
-
-          <button
-            type="button"
-            onClick={handleToggleBatchMode}
-            title={batchMode ? "退出批次選取刪除模式" : "批次選取刪除帖文"}
-            aria-label={batchMode ? "退出批次選取刪除模式" : "批次選取刪除帖文"}
-            aria-pressed={batchMode}
-            className={`inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
-              batchMode
-                ? "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100"
-                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            <ListChecks className="h-4 w-4" />
-          </button>
 
           <button
             type="button"
@@ -722,21 +526,6 @@ export const PostsTab = memo(function PostsTab({
           {/* Desktop Action Icon Buttons */}
           <button
             type="button"
-            onClick={handleToggleBatchMode}
-            title={batchMode ? "退出批次選取刪除模式" : "批次選取刪除帖文"}
-            aria-label={batchMode ? "退出批次選取刪除模式" : "批次選取刪除帖文"}
-            aria-pressed={batchMode}
-            className={`hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
-              batchMode
-                ? "border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100"
-                : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            <ListChecks className="h-4 w-4" />
-          </button>
-
-          <button
-            type="button"
             onClick={() => setExportPdfOpen(true)}
             title="匯出帖文為單一 PDF（全部／篩選／排序）"
             aria-label="匯出帖文為單一 PDF"
@@ -767,79 +556,6 @@ export const PostsTab = memo(function PostsTab({
           </button>
         </div>
       </div>
-
-      {/* Batch Multi-Select Action Bar */}
-      {batchMode &&
-        (posts.length > 0 || selectedCount > 0) &&
-        (() => {
-          const allPageSelected =
-            posts.length > 0 && posts.every((p) => Boolean(selectedPostsById[p.id]));
-          const selectedOnPage = posts.filter((p) => Boolean(selectedPostsById[p.id])).length;
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={posts.length === 0 || deletingPost}
-                  onClick={toggleSelectAllOnPage}
-                  title={allPageSelected ? "取消全選本頁" : "全選本頁"}
-                  aria-label={allPageSelected ? "取消全選本頁" : "全選本頁"}
-                  aria-pressed={allPageSelected}
-                  className={`inline-flex h-8 w-8 items-center justify-center rounded-xl border transition active:scale-95 disabled:opacity-40 ${
-                    allPageSelected
-                      ? "border-slate-900 bg-slate-900 text-white hover:bg-slate-800"
-                      : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                  }`}
-                >
-                  <CheckCheck className="h-4 w-4" />
-                </button>
-                <span className="font-mono font-semibold text-rose-900 tabular-nums">
-                  {selectedCount > selectedOnPage
-                    ? `已選 ${selectedCount} 篇（本頁 ${selectedOnPage} / ${posts.length}）`
-                    : `已選 ${selectedCount} / ${posts.length} 篇`}
-                </span>
-                {selectedCount > 0 && !deletingPost && (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedPostsById({})}
-                    className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100"
-                  >
-                    清空選取
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={selectedCount === 0 || deletingPost}
-                  onClick={() => setDeletingTargets(selectedPosts)}
-                  title={`透過 Threads API 刪除已選（${selectedCount} 篇）`}
-                  aria-label={`刪除已選（${selectedCount} 篇）`}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-rose-600 text-white hover:bg-rose-700 active:scale-95 transition disabled:opacity-40"
-                >
-                  {deletingPost ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Trash2 className="h-4 w-4" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  disabled={deletingPost}
-                  onClick={() => {
-                    setBatchMode(false);
-                    setSelectedPostsById({});
-                  }}
-                  title="結束批次選取"
-                  aria-label="結束批次選取"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          );
-        })()}
 
       {/* Posts List */}
       {loading ? (
@@ -873,34 +589,12 @@ export const PostsTab = memo(function PostsTab({
           className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
         >
           <div className="divide-y divide-slate-100">
-            {posts.map((post) => {
-              const isSelected = batchMode && Boolean(selectedPostsById[post.id]);
-              return (
+            {posts.map((post) => (
               <article
                 key={post.id}
-                onClick={(e) => {
-                  if (!batchMode || deletingPost) return;
-                  const target = e.target as HTMLElement | null;
-                  if (target?.closest("button, a, input, select, textarea, label")) return;
-                  toggleSelectPost(post);
-                }}
-                className={`p-3.5 transition space-y-2 ${
-                  batchMode ? "cursor-pointer select-none" : ""
-                } ${
-                  isSelected ? "bg-rose-50/45" : "hover:bg-slate-50/60"
-                }`}
+                className="p-3.5 transition space-y-2 hover:bg-slate-50/60"
               >
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {batchMode && (
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      disabled={deletingPost}
-                      onChange={() => toggleSelectPost(post)}
-                      aria-label={`選取帖文 ${post.content.slice(0, 24)}`}
-                      className="h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-rose-600 focus:ring-rose-500"
-                    />
-                  )}
                   {post.channel_name && (
                     <span
                       className="rounded-full px-2 py-0.5 text-[11px] font-medium text-white"
@@ -1015,21 +709,10 @@ export const PostsTab = memo(function PostsTab({
                         <ExternalLink className="h-3.5 w-3.5" />
                       </a>
                     )}
-                    <button
-                      type="button"
-                      disabled={deletingPost}
-                      onClick={() => setDeletingTargets([post])}
-                      title="透過 Threads API 永久刪除帖文"
-                      aria-label="刪除 Threads 帖文"
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-rose-200 bg-rose-50/70 text-rose-600 transition hover:bg-rose-100 active:scale-95 disabled:opacity-40"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
                   </div>
                 </div>
               </article>
-              );
-            })}
+            ))}
           </div>
 
           {/* Pagination & Page Size Footer */}
@@ -1217,146 +900,6 @@ export const PostsTab = memo(function PostsTab({
           </div>
         </div>
       )}
-
-      {deletingTargets.length > 0 && (() => {
-        const isBatch = deletingTargets.length > 1;
-        const singleTarget = deletingTargets[0]!;
-        const threadsLinkedCount = deletingTargets.filter((p) => Boolean(p.threads_post_id)).length;
-        return (
-          <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4">
-            <div className="animate-yvr-modal flex max-h-[88dvh] w-full max-w-md flex-col overflow-hidden rounded-t-2xl sm:rounded-2xl border border-slate-200 bg-white shadow-2xl">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
-                    <AlertTriangle className="h-4 w-4" />
-                  </div>
-                  <h3 className="truncate text-sm sm:text-base font-bold text-slate-900">
-                    {isBatch
-                      ? `確認批次刪除 ${deletingTargets.length} 篇帖文`
-                      : "確認刪除 Threads 帖文"}
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  disabled={deletingPost}
-                  onClick={() => setDeletingTargets([])}
-                  title="關閉"
-                  aria-label="關閉"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3">
-                <p className="text-xs leading-relaxed text-slate-600">
-                  {isBatch
-                    ? threadsLinkedCount > 0
-                      ? `確定要永久刪除已選取的 ${deletingTargets.length} 篇帖文嗎？此操作將透過 Threads Delete API 同步刪除 Threads 帳號上的原帖（共 ${threadsLinkedCount} 篇）及本系統記錄，刪除後無法復原。`
-                      : `確定要永久刪除已選取的 ${deletingTargets.length} 筆本系統帖文記錄嗎？刪除後無法復原。`
-                    : singleTarget.threads_post_id
-                      ? "確定要永久刪除這篇帖文嗎？此操作將透過 Threads Delete API 同步刪除 Threads 帳號上的原帖及本系統記錄，刪除後無法復原。"
-                      : "確定要刪除這筆本系統帖文記錄嗎？刪除後無法復原。"}
-                </p>
-
-                {isBatch ? (
-                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-200/80 rounded-xl border border-slate-200 bg-slate-50/80">
-                    {deletingTargets.map((post, idx) => (
-                      <div key={post.id} className="p-2.5 space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                          <span className="inline-flex items-center gap-1 font-mono">
-                            <span className="text-slate-500">#{idx + 1}</span>
-                            <Clock className="h-3 w-3" />
-                            {formatVancouverTime(post.published_at || post.created_at)}
-                          </span>
-                          {post.channel_name && (
-                            <span className="truncate font-medium text-slate-600">
-                              【{post.channel_name}】
-                            </span>
-                          )}
-                        </div>
-                        <p className="line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-800">
-                          {post.content}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-                      <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3" />
-                        {formatVancouverTime(singleTarget.published_at || singleTarget.created_at)}
-                      </span>
-                      {singleTarget.channel_name && (
-                        <span className="font-medium text-slate-600">
-                          【{singleTarget.channel_name}】
-                        </span>
-                      )}
-                    </div>
-                    <p className="line-clamp-4 whitespace-pre-wrap break-words text-xs leading-relaxed text-slate-800">
-                      {singleTarget.content}
-                    </p>
-                  </div>
-                )}
-
-                {deleteProgress && (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono">
-                      <span>正在呼叫 Threads Delete API...</span>
-                      <span>
-                        {deleteProgress.completed} / {deleteProgress.total}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                      <div
-                        className="h-full rounded-full bg-rose-600 transition-all duration-200"
-                        style={{
-                          width: `${Math.max(
-                            6,
-                            Math.round((deleteProgress.completed / Math.max(1, deleteProgress.total)) * 100)
-                          )}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:px-5 sm:py-3">
-                <button
-                  type="button"
-                  disabled={deletingPost}
-                  onClick={() => setDeletingTargets([])}
-                  className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 transition hover:bg-slate-100 active:scale-95 disabled:opacity-50"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={deletingPost}
-                  onClick={() => void handleConfirmDeletePosts()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-rose-700 active:scale-95 disabled:opacity-50"
-                >
-                  {deletingPost ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      {deleteProgress
-                        ? `刪除中 (${deleteProgress.completed}/${deleteProgress.total})...`
-                        : "刪除中..."}
-                    </>
-                  ) : (
-                    <>
-                      <Trash2 className="h-3.5 w-3.5" />
-                      {isBatch ? `確認刪除 ${deletingTargets.length} 篇` : "確認刪除"}
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
 
       <PostsPdfExportModal
         open={exportPdfOpen}

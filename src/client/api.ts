@@ -460,26 +460,6 @@ export const api = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
-  deletePost: (id: string) =>
-    request<{
-      ok: boolean;
-      id: string;
-      threadsPostId: string | null;
-      alreadyGone?: boolean;
-    }>(`/api/posts/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    }),
-  batchDeletePosts: (ids: string[]) =>
-    request<{
-      ok: boolean;
-      deletedIds: string[];
-      alreadyGoneCount: number;
-      failed: Array<{ id: string; error: string }>;
-      abortedReason: string | null;
-    }>("/api/posts/batch-delete", {
-      method: "POST",
-      body: JSON.stringify({ ids }),
-    }),
   restorePostSource: (id: string) =>
     request<{
       ok: boolean;
