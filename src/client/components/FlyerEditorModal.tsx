@@ -6,8 +6,6 @@ import {
   ChevronDown,
   DollarSign,
   Eraser,
-  FileText,
-  Image as ImageIcon,
   ListChecks,
   Loader2,
   Percent,
@@ -37,7 +35,6 @@ import { ComposerMediaManager } from "./composer/ComposerMediaManager";
 import { ThreadsPreviewCard, type PreviewReplyItem } from "./composer/ThreadsPreviewCard";
 import { TopicTagCombobox } from "./composer/TopicTagCombobox";
 import {
-  cleanupTempUploadKeys,
   useComposerMedia,
   useContentHistory,
   useIsDesktop,
@@ -262,19 +259,13 @@ export function FlyerEditorModal({
   const [includeSourceUrl, setIncludeSourceUrl] = useState(true);
   const [linkInFirstReply, setLinkInFirstReply] = useState(false);
   const [topicTag, setTopicTag] = useState(DEFAULT_TOPIC_TAG);
-  const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">("TEXT");
 
   const [generating, setGenerating] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [mobilePane, setMobilePane] = useState<"edit" | "preview">("edit");
 
-  const handleImagesAdded = useCallback(() => {
-    setMediaType("IMAGE");
-  }, []);
-
   const media = useComposerMedia({
     r2UploadsConfigured,
-    onImagesAdded: handleImagesAdded,
     notify,
   });
 
@@ -329,8 +320,7 @@ export function FlyerEditorModal({
   const appendLinkToMainBody = Boolean(
     includeSourceUrl && !linkInFirstReply && trimmedSourceUrl
   );
-  const effectiveMediaType: "TEXT" | "IMAGE" =
-    mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
+  const effectiveMediaType: "TEXT" | "IMAGE" = media.images.length > 0 ? "IMAGE" : "TEXT";
 
   const finalPreviewText = useMemo(
     () =>
@@ -576,7 +566,7 @@ export function FlyerEditorModal({
 
     setPublishing(true);
     try {
-      const finalMediaType = mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
+      const finalMediaType = media.images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
       const publishRes = await api.publishDirectPost({
         content,
@@ -594,9 +584,6 @@ export function FlyerEditorModal({
       });
 
       media.markCommitted();
-      if (finalMediaType !== "IMAGE") {
-        cleanupTempUploadKeys(media.images.map((img) => img.r2Key));
-      }
       media.setImages([]);
 
       const replyErrors = publishRes.replyErrors ?? [];
@@ -631,7 +618,6 @@ export function FlyerEditorModal({
     publishing,
     generating,
     media,
-    mediaType,
     content,
     isOverLimit,
     charCount,
@@ -1180,49 +1166,18 @@ export function FlyerEditorModal({
               notify={notify}
             />
 
-            {/* Image Upload Section (matches PostEditorModal) */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2 px-0.5">
-                <span className="text-xs font-medium text-slate-600">帖文類型</span>
-                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setMediaType("TEXT")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                      mediaType === "TEXT"
-                        ? "bg-slate-900 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    <FileText className="h-3 w-3" />
-                    純文字
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMediaType("IMAGE")}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                      mediaType === "IMAGE"
-                        ? "bg-slate-900 text-white shadow-2xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    <ImageIcon className="h-3 w-3" />
-                    附圖片
-                  </button>
-                </div>
-              </div>
-              <ComposerMediaManager
-                images={media.images}
-                uploadingImage={media.uploadingImage}
-                uploadingCount={media.uploadingCount}
-                r2UploadsConfigured={r2UploadsConfigured}
-                onSelectFiles={media.handleImageFilesSelected}
-                onAddImageUrl={media.handleAddImageUrl}
-                onRemoveImage={media.handleRemoveImage}
-                onMoveImage={media.handleMoveImage}
-                onClearAllImages={media.handleClearAllImages}
-              />
-            </div>
+            {/* Image Upload Section (automatically switches between TEXT and IMAGE based on uploaded images) */}
+            <ComposerMediaManager
+              images={media.images}
+              uploadingImage={media.uploadingImage}
+              uploadingCount={media.uploadingCount}
+              r2UploadsConfigured={r2UploadsConfigured}
+              onSelectFiles={media.handleImageFilesSelected}
+              onAddImageUrl={media.handleAddImageUrl}
+              onRemoveImage={media.handleRemoveImage}
+              onMoveImage={media.handleMoveImage}
+              onClearAllImages={media.handleClearAllImages}
+            />
 
             {/* Shared Topic Tag Combobox */}
             <TopicTagCombobox value={topicTag} onChange={setTopicTag} />
@@ -1257,7 +1212,7 @@ export function FlyerEditorModal({
                 onLinkPreviewFaviconError={() => linkPreview.setLinkPreviewFaviconFailed(true)}
                 onDismissLinkPreview={linkPreview.dismissLinkPreview}
                 onRestoreLinkPreview={linkPreview.restoreLinkPreview}
-                onSwitchToLinkCard={() => setMediaType("TEXT")}
+                onSwitchToLinkCard={media.handleClearAllImages}
                 replyItems={previewReplyItems}
               />
             </div>

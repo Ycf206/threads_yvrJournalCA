@@ -5,7 +5,6 @@ import {
   CornerDownRight,
   Eraser,
   ExternalLink,
-  FileText,
   Image as ImageIcon,
   ImagePlus,
   Layers,
@@ -126,7 +125,6 @@ export function PostEditorModal({
   const [content, setContent] = useState(draft?.content ?? "");
   const [channelId, setChannelId] = useState<string>(draft?.channel_id ?? channels[0]?.id ?? "");
   const [topicTag, setTopicTag] = useState(draft?.topic_tag || DEFAULT_TOPIC_TAG);
-  const [mediaType, setMediaType] = useState<"TEXT" | "IMAGE">(draft?.media_type ?? "TEXT");
   const [sourceUrl, setSourceUrl] = useState(draft?.source_url ?? "");
   const [includeSourceUrl, setIncludeSourceUrl] = useState<boolean>(
     draft?.include_source_url ?? false
@@ -171,7 +169,6 @@ export function PostEditorModal({
   const history = useContentHistory(draft?.content ?? "", 5);
 
   const handleImagesAdded = useCallback(() => {
-    setMediaType("IMAGE");
     setActivePanel("media");
   }, []);
 
@@ -296,8 +293,7 @@ export function PostEditorModal({
   );
   const totalChainPosts = 1 + previewReplyItems.length;
 
-  const effectiveMediaType: "TEXT" | "IMAGE" =
-    mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
+  const effectiveMediaType: "TEXT" | "IMAGE" = media.images.length > 0 ? "IMAGE" : "TEXT";
 
   const firstUrlInText = useMemo(
     () => extractFirstHttpUrl(deferredPreviewText),
@@ -554,7 +550,7 @@ export function PostEditorModal({
     }
     setPublishing(true);
     try {
-      const finalMediaType = mediaType === "IMAGE" && media.images.length > 0 ? "IMAGE" : "TEXT";
+      const finalMediaType = media.images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
       const publishRes = await api.publishDirectPost({
         content,
@@ -573,9 +569,6 @@ export function PostEditorModal({
       });
 
       media.markCommitted();
-      if (finalMediaType !== "IMAGE") {
-        cleanupTempUploadKeys(media.images.map((img) => img.r2Key));
-      }
       if (geminiRefImagesRef.current.length > 0) {
         cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
         setGeminiRefImages([]);
@@ -627,7 +620,6 @@ export function PostEditorModal({
     isOverLimit,
     charCount,
     hasOverLimitReply,
-    mediaType,
     channelId,
     draft?.feed_item_id,
     draft?.amazon_publish,
@@ -1228,48 +1220,17 @@ export function PostEditorModal({
             )}
 
             {activePanel === "media" && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2 px-0.5">
-                  <span className="text-xs font-medium text-slate-600">帖文類型</span>
-                  <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setMediaType("TEXT")}
-                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                        mediaType === "TEXT"
-                          ? "bg-slate-900 text-white shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <FileText className="h-3 w-3" />
-                      純文字
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMediaType("IMAGE")}
-                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition ${
-                        mediaType === "IMAGE"
-                          ? "bg-slate-900 text-white shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
-                      }`}
-                    >
-                      <ImageIcon className="h-3 w-3" />
-                      附圖片
-                    </button>
-                  </div>
-                </div>
-                <ComposerMediaManager
-                  images={media.images}
-                  uploadingImage={media.uploadingImage}
-                  uploadingCount={media.uploadingCount}
-                  r2UploadsConfigured={r2UploadsConfigured}
-                  onSelectFiles={media.handleImageFilesSelected}
-                  onAddImageUrl={media.handleAddImageUrl}
-                  onRemoveImage={media.handleRemoveImage}
-                  onMoveImage={media.handleMoveImage}
-                  onClearAllImages={media.handleClearAllImages}
-                />
-              </div>
+              <ComposerMediaManager
+                images={media.images}
+                uploadingImage={media.uploadingImage}
+                uploadingCount={media.uploadingCount}
+                r2UploadsConfigured={r2UploadsConfigured}
+                onSelectFiles={media.handleImageFilesSelected}
+                onAddImageUrl={media.handleAddImageUrl}
+                onRemoveImage={media.handleRemoveImage}
+                onMoveImage={media.handleMoveImage}
+                onClearAllImages={media.handleClearAllImages}
+              />
             )}
 
             {activePanel === "thread" && (
@@ -1399,7 +1360,7 @@ export function PostEditorModal({
                 onLinkPreviewFaviconError={() => linkPreview.setLinkPreviewFaviconFailed(true)}
                 onDismissLinkPreview={linkPreview.dismissLinkPreview}
                 onRestoreLinkPreview={linkPreview.restoreLinkPreview}
-                onSwitchToLinkCard={() => setMediaType("TEXT")}
+                onSwitchToLinkCard={media.handleClearAllImages}
                 replyItems={previewReplyItems}
               />
             </div>
