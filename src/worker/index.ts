@@ -1480,7 +1480,7 @@ app.post("/api/feed/:id/generate", async (c) => {
   }
 
   try {
-    const includeSourceUrl = body.includeSourceUrl ?? Boolean(item.affiliate_url);
+    const includeSourceUrl = body.includeSourceUrl ?? false;
 
     let parsedMeta: Record<string, unknown> = {};
     let officialWebsite: string | null = null;

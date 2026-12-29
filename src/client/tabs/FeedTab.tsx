@@ -364,7 +364,7 @@ export const FeedTab = memo(function FeedTab({
         inferDefaultChannelIdForSource(src?.category, channels);
       const res = await api.generatePostFromFeed(item.id, {
         channelId: targetChannelId,
-        includeSourceUrl: Boolean(item.affiliate_url),
+        includeSourceUrl: false,
       });
       const metaBits: string[] = [];
       if (res.articleEnriched) metaBits.push("已讀取原文");

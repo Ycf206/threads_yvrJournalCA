@@ -163,28 +163,87 @@ export function PostEditorModal({
   const geminiRefImagesRef = useRef<ComposerImageItem[]>([]);
   geminiRefImagesRef.current = geminiRefImages;
 
+  const rememberedSourceImageUrl = useMemo(() => {
+    if (!isFeedMode) return null;
+    const candidate = draft?.image_url?.trim() || draft?.image_urls?.[0]?.trim() || "";
+    return candidate || null;
+  }, [isFeedMode, draft?.image_url, draft?.image_urls]);
+
+  const [stashedImages, setStashedImages] = useState<ComposerImageItem[]>([]);
+  const stashedImagesRef = useRef<ComposerImageItem[]>([]);
+  stashedImagesRef.current = stashedImages;
+
   const isDesktop = useIsDesktop();
   const uploadingRefImage = uploadingRefCount > 0;
 
   const history = useContentHistory(draft?.content ?? "", 5);
 
   const handleImagesAdded = useCallback(() => {
+    if (stashedImagesRef.current.length > 0) {
+      cleanupTempUploadKeys(stashedImagesRef.current.map((img) => img.r2Key));
+      setStashedImages([]);
+      stashedImagesRef.current = [];
+    }
     setActivePanel("media");
   }, []);
 
   const media = useComposerMedia({
-    initialImageUrl: draft?.image_url,
-    initialImageUrls: draft?.image_urls,
+    initialImageUrl: isFeedMode ? null : draft?.image_url,
+    initialImageUrls: isFeedMode ? null : draft?.image_urls,
     r2UploadsConfigured,
     onImagesAdded: handleImagesAdded,
     notify,
   });
 
-  // Clean up abandoned Gemini reference images on unexpected unmount
+  const handleSwitchToLinkCard = useCallback(() => {
+    if (media.imagesRef.current.length === 0) return;
+    if (stashedImagesRef.current.length > 0) {
+      cleanupTempUploadKeys(stashedImagesRef.current.map((img) => img.r2Key));
+    }
+    const snapshot = [...media.imagesRef.current];
+    setStashedImages(snapshot);
+    stashedImagesRef.current = snapshot;
+    media.setImages([]);
+  }, [media]);
+
+  const handleAddSuggestedSourceImage = useCallback(() => {
+    if (!rememberedSourceImageUrl) return;
+    if (media.imagesRef.current.some((img) => img.url === rememberedSourceImageUrl)) return;
+    if (stashedImagesRef.current.length > 0) {
+      cleanupTempUploadKeys(stashedImagesRef.current.map((img) => img.r2Key));
+      setStashedImages([]);
+      stashedImagesRef.current = [];
+    }
+    media.setImages((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        url: rememberedSourceImageUrl,
+        r2Key: null,
+        sizeKb: null,
+      },
+    ]);
+  }, [rememberedSourceImageUrl, media]);
+
+  const handleRestoreOrAddImage = useCallback(() => {
+    if (stashedImagesRef.current.length > 0) {
+      const restored = [...stashedImagesRef.current];
+      setStashedImages([]);
+      stashedImagesRef.current = [];
+      media.setImages(restored);
+      return;
+    }
+    handleAddSuggestedSourceImage();
+  }, [media, handleAddSuggestedSourceImage]);
+
+  // Clean up abandoned Gemini reference images and stashed temp uploads on unexpected unmount
   useEffect(() => {
     return () => {
       if (geminiRefImagesRef.current.length > 0) {
         cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
+      }
+      if (stashedImagesRef.current.length > 0) {
+        cleanupTempUploadKeys(stashedImagesRef.current.map((img) => img.r2Key));
       }
     };
   }, []);
@@ -324,8 +383,10 @@ export function PostEditorModal({
     media.markCommitted();
     cleanupTempUploadKeys([
       ...media.imagesRef.current.map((img) => img.r2Key),
+      ...stashedImagesRef.current.map((img) => img.r2Key),
       ...geminiRefImagesRef.current.map((img) => img.r2Key),
     ]);
+    stashedImagesRef.current = [];
     geminiRefImagesRef.current = [];
     onClose();
   }, [media, onClose]);
@@ -569,6 +630,11 @@ export function PostEditorModal({
       });
 
       media.markCommitted();
+      if (stashedImagesRef.current.length > 0) {
+        cleanupTempUploadKeys(stashedImagesRef.current.map((img) => img.r2Key));
+        setStashedImages([]);
+        stashedImagesRef.current = [];
+      }
       if (geminiRefImagesRef.current.length > 0) {
         cleanupTempUploadKeys(geminiRefImagesRef.current.map((img) => img.r2Key));
         setGeminiRefImages([]);
@@ -955,19 +1021,27 @@ export function PostEditorModal({
               >
                 <ImageIcon className="h-3.5 w-3.5 shrink-0" />
                 <span>圖片</span>
-                {media.images.length > 0 && (
+                {media.images.length > 0 ? (
                   <span
                     className={`rounded-full px-1.5 font-mono text-[10px] font-bold ${
                       activePanel === "media"
                         ? "bg-white/25 text-white"
-                        : effectiveMediaType === "IMAGE"
-                          ? "bg-emerald-600 text-white"
-                          : "bg-slate-200 text-slate-600"
+                        : "bg-emerald-600 text-white"
                     }`}
                   >
                     {media.images.length}
                   </span>
-                )}
+                ) : rememberedSourceImageUrl ? (
+                  <span
+                    className={`rounded-full px-1.5 py-0.2 text-[10px] font-semibold ${
+                      activePanel === "media"
+                        ? "bg-white/20 text-white"
+                        : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    預設圖
+                  </span>
+                ) : null}
               </button>
 
               {/* Thread Chain */}
@@ -1230,6 +1304,8 @@ export function PostEditorModal({
                 onRemoveImage={media.handleRemoveImage}
                 onMoveImage={media.handleMoveImage}
                 onClearAllImages={media.handleClearAllImages}
+                suggestedImageUrl={rememberedSourceImageUrl}
+                onAddSuggestedImage={handleAddSuggestedSourceImage}
               />
             )}
 
@@ -1360,7 +1436,13 @@ export function PostEditorModal({
                 onLinkPreviewFaviconError={() => linkPreview.setLinkPreviewFaviconFailed(true)}
                 onDismissLinkPreview={linkPreview.dismissLinkPreview}
                 onRestoreLinkPreview={linkPreview.restoreLinkPreview}
-                onSwitchToLinkCard={media.handleClearAllImages}
+                onSwitchToLinkCard={handleSwitchToLinkCard}
+                onRestoreImage={
+                  stashedImages.length > 0 || rememberedSourceImageUrl
+                    ? handleRestoreOrAddImage
+                    : undefined
+                }
+                restoreImageLabel={stashedImages.length > 0 ? "恢復圖片" : "加入預設圖"}
                 replyItems={previewReplyItems}
               />
             </div>

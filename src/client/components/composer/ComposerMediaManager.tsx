@@ -21,6 +21,8 @@ interface ComposerMediaManagerProps {
   onRemoveImage: (id: string) => void;
   onMoveImage: (index: number, delta: -1 | 1) => void;
   onClearAllImages: () => void;
+  suggestedImageUrl?: string | null;
+  onAddSuggestedImage?: () => void;
   /** "full" shows dropzone + thumbnails + URL input; "compactStrip" shows only attached thumbnails strip */
   variant?: "full" | "compactStrip";
 }
@@ -35,11 +37,20 @@ export function ComposerMediaManager({
   onRemoveImage,
   onMoveImage,
   onClearAllImages,
+  suggestedImageUrl,
+  onAddSuggestedImage,
   variant = "full",
 }: ComposerMediaManagerProps) {
   const [dragActive, setDragActive] = useState(false);
   const [imageUrlInput, setImageUrlInput] = useState("");
+  const [suggestedThumbFailed, setSuggestedThumbFailed] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const showSuggestedCard = Boolean(
+    suggestedImageUrl &&
+      onAddSuggestedImage &&
+      images.length < MAX_THREADS_CAROUSEL_IMAGES &&
+      !images.some((img) => img.url === suggestedImageUrl)
+  );
 
   if (variant === "compactStrip") {
     if (images.length === 0) return null;
@@ -113,6 +124,33 @@ export function ComposerMediaManager({
 
   return (
     <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+      {showSuggestedCard && suggestedImageUrl && onAddSuggestedImage && (
+        <div className="flex items-center justify-between gap-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-2.5 py-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {!suggestedThumbFailed && (
+              <img
+                src={suggestedImageUrl}
+                alt="來源預設圖片"
+                onError={() => setSuggestedThumbFailed(true)}
+                className="h-10 w-10 shrink-0 rounded-lg border border-slate-200 bg-white object-cover"
+              />
+            )}
+            <div className="min-w-0">
+              <p className="truncate text-xs font-medium text-slate-800">來源預設圖片</p>
+              <p className="truncate text-[11px] text-slate-500">已保留原文封面圖，需要時可一鍵加入</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onAddSuggestedImage}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-700 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-emerald-800 active:scale-95"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>加入預設圖</span>
+          </button>
+        </div>
+      )}
+
       <input
         ref={fileInputRef}
         type="file"

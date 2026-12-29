@@ -36,6 +36,8 @@ interface ThreadsPreviewCardProps {
   onRestoreLinkPreview: () => void;
   onSwitchToLinkCard?: () => void;
   switchToLinkCardTooltip?: string;
+  onRestoreImage?: () => void;
+  restoreImageLabel?: string;
   replyItems?: PreviewReplyItem[];
 }
 
@@ -64,6 +66,8 @@ export const ThreadsPreviewCard = memo(function ThreadsPreviewCard({
   onRestoreLinkPreview,
   onSwitchToLinkCard,
   switchToLinkCardTooltip = "改用連結卡片",
+  onRestoreImage,
+  restoreImageLabel = "加入預設圖",
   replyItems = [],
 }: ThreadsPreviewCardProps) {
   const segments = useMemo(
@@ -105,9 +109,22 @@ export const ThreadsPreviewCard = memo(function ThreadsPreviewCard({
               onClick={onSwitchToLinkCard}
               title={switchToLinkCardTooltip}
               aria-label={switchToLinkCardTooltip}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition hover:border-sky-300 hover:text-sky-700"
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 transition hover:border-sky-300 hover:bg-sky-50 hover:text-sky-700"
             >
-              <Link2 className="h-3.5 w-3.5" />
+              <Link2 className="h-3 w-3 shrink-0" />
+              <span>改用連結卡片</span>
+            </button>
+          )}
+          {effectiveMediaType === "TEXT" && onRestoreImage && (
+            <button
+              type="button"
+              onClick={onRestoreImage}
+              title={restoreImageLabel}
+              aria-label={restoreImageLabel}
+              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/80 px-2 py-0.5 text-[11px] font-medium text-emerald-800 transition hover:border-emerald-300 hover:bg-emerald-100"
+            >
+              <ImageIcon className="h-3 w-3 shrink-0" />
+              <span>{restoreImageLabel}</span>
             </button>
           )}
         </div>

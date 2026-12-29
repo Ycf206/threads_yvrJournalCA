@@ -789,7 +789,7 @@ export const EventsTab = memo(function EventsTab({
       const targetChannelId = item.channel_id || findEventChannelId(channels);
       const res = await api.generatePostFromFeed(item.id, {
         channelId: targetChannelId,
-        includeSourceUrl: true,
+        includeSourceUrl: false,
       });
       if (res.draft.source_url && res.draft.source_url !== item.url) {
         const discoveredUrl = res.draft.source_url;
