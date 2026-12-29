@@ -22,6 +22,8 @@ import type {
   QuotaEstimate,
   SystemLog,
   SystemStatus,
+  WalmartClearanceItem,
+  WalmartClearanceResponse,
 } from "../shared/types";
 
 export class ApiError extends Error {
@@ -647,6 +649,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  // Walmart.ca Clearance
+  getWalmartClearance: (options?: { force?: boolean }) =>
+    request<WalmartClearanceResponse>(
+      options?.force ? "/api/walmart/clearance?force=1" : "/api/walmart/clearance"
+    ),
+  generateWalmartPost: (payload: {
+    item: WalmartClearanceItem;
+    channelId?: string | null;
+    customInstruction?: string;
+  }) =>
+    request<{ ok: boolean; draft: PostComposeDraft; model: string }>("/api/walmart/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  generateWalmartRoundup: (payload: {
+    items: WalmartClearanceItem[];
+    channelId?: string | null;
+    customInstruction?: string;
+  }) =>
+    request<{ ok: boolean; draft: PostComposeDraft; model: string }>(
+      "/api/walmart/generate-roundup",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
   getLinkPreview: (url: string) =>
     request<{ ok: boolean; preview: LinkPreviewData }>(
       `/api/link-preview?url=${encodeURIComponent(url)}`

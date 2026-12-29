@@ -4,7 +4,10 @@ import {
   DEFAULT_AMAZON_WRITING_RULES,
   DEFAULT_EVENT_WRITING_RULES,
   DEFAULT_FLYER_WRITING_RULES,
+  DEFAULT_WALMART_MIN_DISCOUNT,
+  DEFAULT_WALMART_WRITING_RULES,
   DEFAULT_WRITING_RULES,
+  WALMART_MIN_DISCOUNT_MAX,
   type AmazonCaSearchIndex,
   type ThinkingLevel,
 } from "../../shared/types";
@@ -41,6 +44,9 @@ export interface SettingsMap {
   amazon_creators_cooldown_reason: "ineligible" | "rate_limit" | "error" | null;
   amazon_creators_last_error: string | null;
   amazon_creators_last_success_at: string | null;
+  walmart_default_min_discount: number;
+  walmart_style_reference: string;
+  walmart_writing_rules: string[];
   event_style_reference: string;
   event_writing_rules: string[];
   flyer_style_reference: string;
@@ -156,6 +162,20 @@ function parseFlyerWritingRules(rawJson: string | undefined): string[] {
   return [...DEFAULT_FLYER_WRITING_RULES];
 }
 
+function parseWalmartWritingRules(rawJson: string | undefined): string[] {
+  if (rawJson !== undefined) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed)) {
+        return parsed.map((x) => String(x).trim()).filter(Boolean);
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return [...DEFAULT_WALMART_WRITING_RULES];
+}
+
 export function parseSettingsRows(
   rows: Array<{ key: string; value: string }>,
   env: Partial<Pick<WorkerEnv, "GEMINI_DEFAULT_MODEL" | "GEMINI_DEFAULT_THINKING_LEVEL">>
@@ -236,6 +256,15 @@ export function parseSettingsRows(
     })(),
     amazon_creators_last_error: raw.get("amazon_creators_last_error")?.trim() || null,
     amazon_creators_last_success_at: raw.get("amazon_creators_last_success_at")?.trim() || null,
+    walmart_default_min_discount: (() => {
+      const rawVal = raw.get("walmart_default_min_discount");
+      if (rawVal === undefined || rawVal.trim() === "") return DEFAULT_WALMART_MIN_DISCOUNT;
+      const n = Math.round(Number(rawVal));
+      if (!Number.isFinite(n)) return DEFAULT_WALMART_MIN_DISCOUNT;
+      return Math.max(0, Math.min(WALMART_MIN_DISCOUNT_MAX, n));
+    })(),
+    walmart_style_reference: raw.get("walmart_style_reference") ?? "",
+    walmart_writing_rules: parseWalmartWritingRules(raw.get("walmart_writing_rules")),
     event_style_reference: raw.get("event_style_reference") ?? "",
     event_writing_rules: parseEventWritingRules(raw.get("event_writing_rules")),
     flyer_style_reference: raw.get("flyer_style_reference") ?? "",

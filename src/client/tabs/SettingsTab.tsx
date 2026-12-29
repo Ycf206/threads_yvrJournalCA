@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Store,
   Tag,
   Trash2,
   X,
@@ -37,6 +38,7 @@ import {
   FEED_RETENTION_PAST_DAYS_MAX,
   GEMINI_MODELS,
   THINKING_LEVEL_LABELS,
+  WALMART_MIN_DISCOUNT_MAX,
   type AmazonCaSearchIndex,
   type AmazonCreatorsRuntimeState,
   type Channel,
@@ -57,7 +59,7 @@ const SourcesTab = lazy(() =>
   import("./SourcesTab").then((m) => ({ default: m.SourcesTab }))
 );
 
-export type SettingsSubTab = "system" | "feed" | "amazon" | "events" | "flyer";
+export type SettingsSubTab = "system" | "feed" | "amazon" | "walmart" | "events" | "flyer";
 
 const LOG_RETENTION_OPTIONS = [1, 3];
 
@@ -73,6 +75,7 @@ const SUB_TABS: Array<{
   { id: "system", label: "系統", icon: <Settings className="h-3.5 w-3.5" /> },
   { id: "feed", label: "資訊", icon: <Newspaper className="h-3.5 w-3.5" /> },
   { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-3.5 w-3.5" /> },
+  { id: "walmart", label: "Walmart", icon: <Store className="h-3.5 w-3.5" /> },
   { id: "events", label: "活動", icon: <CalendarDays className="h-3.5 w-3.5" /> },
   { id: "flyer", label: "Flyers", icon: <Tag className="h-3.5 w-3.5" /> },
 ];
@@ -87,6 +90,7 @@ interface SettingsTabProps {
   onDataMutated: () => void;
   onFeedStyleSaved: (next: { writingRules: string[] }) => void;
   onAmazonStyleSaved: (nextStyle: string, nextRules: string[]) => void;
+  onWalmartStyleSaved: (nextStyle: string, nextRules: string[]) => void;
   onEventStyleSaved: (nextStyle: string, nextRules: string[]) => void;
   onFlyerStyleSaved: (nextStyle: string, nextRules: string[]) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -102,6 +106,7 @@ export const SettingsTab = memo(function SettingsTab({
   onDataMutated,
   onFeedStyleSaved,
   onAmazonStyleSaved,
+  onWalmartStyleSaved,
   onEventStyleSaved,
   onFlyerStyleSaved,
   notify,
@@ -216,7 +221,18 @@ export const SettingsTab = memo(function SettingsTab({
         />
       )}
 
-      {/* Sub-tab 4: 活動 */}
+      {/* Sub-tab 4: Walmart */}
+      {activeSubTab === "walmart" && (
+        <WalmartSettingsPanel
+          status={status}
+          onRefresh={onRefresh}
+          onWalmartStyleSaved={onWalmartStyleSaved}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 5: 活動 */}
       {activeSubTab === "events" && (
         <EventSettingsPanel
           eventClusterEnabled={status.eventClusterEnabled}
@@ -1672,8 +1688,122 @@ function AmazonSettingsPanel({
   );
 }
 
+function WalmartSettingsPanel({
+  status,
+  onRefresh,
+  onWalmartStyleSaved,
+  markAutoSave,
+  notify,
+}: {
+  status: SystemStatus;
+  onRefresh: () => Promise<void>;
+  onWalmartStyleSaved: (nextStyle: string, nextRules: string[]) => void;
+  markAutoSave: (state: "idle" | "saving" | "saved") => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}) {
+  const [minDiscountInput, setMinDiscountInput] = useState<string>(
+    String(status.walmartDefaultMinDiscount)
+  );
+  const [savingDiscount, setSavingDiscount] = useState(false);
+
+  useEffect(() => {
+    setMinDiscountInput(String(status.walmartDefaultMinDiscount));
+  }, [status.walmartDefaultMinDiscount]);
+
+  function handleDiscountChange(raw: string) {
+    const digits = raw.replace(/[^0-9]/g, "").slice(0, 2);
+    setMinDiscountInput(digits);
+  }
+
+  async function commitMinDiscount(raw: string) {
+    const parsed = raw.trim() === "" ? 0 : Math.round(Number(raw));
+    const normalized = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(WALMART_MIN_DISCOUNT_MAX, parsed))
+      : status.walmartDefaultMinDiscount;
+    setMinDiscountInput(String(normalized));
+    if (normalized === status.walmartDefaultMinDiscount) return;
+
+    setSavingDiscount(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ walmartDefaultMinDiscount: normalized });
+      await onRefresh();
+      markAutoSave("saved");
+      notify(
+        "success",
+        normalized > 0
+          ? `已更新 Walmart 預設高折扣門檻為 ≥ ${normalized}%`
+          : "已更新 Walmart 預設折扣篩選為不限"
+      );
+    } catch (err) {
+      setMinDiscountInput(String(status.walmartDefaultMinDiscount));
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "儲存 Walmart 折扣設定失敗");
+    } finally {
+      setSavingDiscount(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-xs">
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-sky-50 p-1.5 text-sky-600 shrink-0">
+              <Store className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900 truncate">
+              清倉預設高折扣門檻
+            </h3>
+          </div>
+
+          <div className="flex items-center gap-1.5 text-xs shrink-0">
+            <span className="text-slate-500">≥</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              title="0 = 不限折扣，1–99 = 最低折扣百分比"
+              aria-label="Walmart 預設最低折扣百分比"
+              disabled={savingDiscount}
+              value={minDiscountInput}
+              onChange={(e) => handleDiscountChange(e.target.value)}
+              onBlur={() => void commitMinDiscount(minDiscountInput)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitMinDiscount(minDiscountInput);
+                }
+              }}
+              placeholder="30"
+              className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+            />
+            <span className="font-medium text-slate-600">%</span>
+          </div>
+        </div>
+      </section>
+
+      <StyleSettingsPanel
+        title="Walmart 帖文風格設定"
+        styleKey="walmartStyleReference"
+        rulesKey="walmartWritingRules"
+        initialStyleReference={status.walmartStyleReference}
+        initialWritingRules={status.walmartWritingRules}
+        stylePlaceholder="貼上 Walmart 清倉帖文範例或排版格式..."
+        rulesLabel="Walmart 帖文生成風格清單"
+        rulePlaceholder="新增 Walmart 風格規則..."
+        emptyRulesText="尚未加入風格規則"
+        errorMessage="自動儲存 Walmart 風格設定失敗"
+        onSaved={onWalmartStyleSaved}
+        markAutoSave={markAutoSave}
+        notify={notify}
+      />
+    </div>
+  );
+}
+
 /* -------------------------------------------------------------------------- */
-/* Reusable Style Reference + Writing Rules Panel (Amazon / Events / Flyers)  */
+/* Reusable Style Reference + Writing Rules Panel (Amazon / Walmart / Events / Flyers) */
 /* -------------------------------------------------------------------------- */
 
 function EventSettingsPanel({
@@ -1789,8 +1919,16 @@ function StyleSettingsPanel({
   notify,
 }: {
   title: string;
-  styleKey: "amazonStyleReference" | "eventStyleReference" | "flyerStyleReference";
-  rulesKey: "amazonWritingRules" | "eventWritingRules" | "flyerWritingRules";
+  styleKey:
+    | "amazonStyleReference"
+    | "walmartStyleReference"
+    | "eventStyleReference"
+    | "flyerStyleReference";
+  rulesKey:
+    | "amazonWritingRules"
+    | "walmartWritingRules"
+    | "eventWritingRules"
+    | "flyerWritingRules";
   initialStyleReference: string;
   initialWritingRules: string[];
   stylePlaceholder: string;

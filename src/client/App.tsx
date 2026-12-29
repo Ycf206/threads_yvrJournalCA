@@ -14,6 +14,7 @@ import {
   Search,
   Settings,
   ShoppingBag,
+  Store,
   Tag,
 } from "lucide-react";
 import type {
@@ -48,6 +49,9 @@ const EventsTab = lazy(() =>
 const AmazonTab = lazy(() =>
   import("./tabs/AmazonTab").then((m) => ({ default: m.AmazonTab }))
 );
+const WalmartTab = lazy(() =>
+  import("./tabs/WalmartTab").then((m) => ({ default: m.WalmartTab }))
+);
 const FlyerTab = lazy(() =>
   import("./tabs/FlyerTab").then((m) => ({ default: m.FlyerTab }))
 );
@@ -68,6 +72,7 @@ type TabId =
   | "feed"
   | "events"
   | "amazon"
+  | "walmart"
   | "flyer"
   | "posts"
   | "analytics"
@@ -228,6 +233,7 @@ export function App() {
         tabId === "feed" ||
         tabId === "events" ||
         tabId === "amazon" ||
+        tabId === "walmart" ||
         tabId === "flyer" ||
         tabId === "posts"
       ) {
@@ -262,6 +268,7 @@ export function App() {
   const openFeedSettings = useCallback(() => openSettingsSubTab("feed"), [openSettingsSubTab]);
   const openEventsSettings = useCallback(() => openSettingsSubTab("events"), [openSettingsSubTab]);
   const openAmazonSettings = useCallback(() => openSettingsSubTab("amazon"), [openSettingsSubTab]);
+  const openWalmartSettings = useCallback(() => openSettingsSubTab("walmart"), [openSettingsSubTab]);
   const openFlyerSettings = useCallback(() => openSettingsSubTab("flyer"), [openSettingsSubTab]);
 
   async function handleLogin(e: React.FormEvent) {
@@ -346,6 +353,14 @@ export function App() {
     setStatus((prev) =>
       prev
         ? { ...prev, amazonStyleReference: nextStyle, amazonWritingRules: nextRules }
+        : prev
+    );
+  }, []);
+
+  const handleWalmartStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
+    setStatus((prev) =>
+      prev
+        ? { ...prev, walmartStyleReference: nextStyle, walmartWritingRules: nextRules }
         : prev
     );
   }, []);
@@ -508,6 +523,7 @@ export function App() {
     { id: "feed", label: "資訊", icon: <Newspaper className="h-4 w-4" /> },
     { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
+    { id: "walmart", label: "Walmart", icon: <Store className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
@@ -528,6 +544,7 @@ export function App() {
     { id: "feed", label: "資訊", icon: <Newspaper className="h-5 w-5" /> },
     { id: "events", label: "活動", icon: <CalendarDays className="h-5 w-5" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-5 w-5" /> },
+    { id: "walmart", label: "Walmart", icon: <Store className="h-5 w-5" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-5 w-5" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-5 w-5" /> },
     { id: "analytics", label: "數據", icon: <BarChart3 className="h-5 w-5" /> },
@@ -595,6 +612,15 @@ export function App() {
       onSelect: () => handleSelectTab("amazon"),
     },
     {
+      id: "tab-walmart",
+      group: "前往分頁",
+      label: "Walmart 清倉專區",
+      hint: "有現貨、Sold by Walmart 高折扣清倉商品",
+      keywords: "walmart clearance deals 優惠 清倉",
+      icon: <Store className="h-4 w-4" />,
+      onSelect: () => handleSelectTab("walmart"),
+    },
+    {
       id: "tab-flyer",
       group: "前往分頁",
       label: "Flyer 傳單",
@@ -647,6 +673,15 @@ export function App() {
       keywords: "amazon settings creators 設定",
       icon: <ShoppingBag className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("amazon"),
+    },
+    {
+      id: "tab-settings-walmart",
+      group: "前往分頁",
+      label: "設定：Walmart",
+      hint: "Walmart 清倉預設高折扣門檻與帖文風格",
+      keywords: "walmart settings clearance discount 設定 清倉",
+      icon: <Store className="h-4 w-4" />,
+      onSelect: () => openSettingsSubTab("walmart"),
     },
     {
       id: "tab-settings-events",
@@ -890,6 +925,20 @@ export function App() {
                 </div>
               )}
 
+              {visitedTabs.has("walmart") && (
+                <div className={activeTab === "walmart" ? undefined : "hidden"}>
+                  <Suspense fallback={<TabSkeleton />}>
+                    <WalmartTab
+                      defaultMinDiscount={status.walmartDefaultMinDiscount}
+                      refreshSignal={refreshSignal}
+                      onOpenPostComposer={openPostComposer}
+                      onOpenSettings={openWalmartSettings}
+                      notify={notify}
+                    />
+                  </Suspense>
+                </div>
+              )}
+
               {visitedTabs.has("flyer") && (
                 <div className={activeTab === "flyer" ? undefined : "hidden"}>
                   <Suspense fallback={<TabSkeleton />}>
@@ -933,6 +982,7 @@ export function App() {
                       onDataMutated={handleDataMutated}
                       onFeedStyleSaved={handleFeedStyleSaved}
                       onAmazonStyleSaved={handleAmazonStyleSaved}
+                      onWalmartStyleSaved={handleWalmartStyleSaved}
                       onEventStyleSaved={handleEventStyleSaved}
                       onFlyerStyleSaved={handleFlyerStyleSaved}
                       notify={notify}

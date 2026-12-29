@@ -449,7 +449,7 @@ async function invokeGeminiOrThrow(
     temperature: number;
     maxOutputTokens: number;
     timeoutMs?: number;
-    logCategory: "gemini" | "amazon";
+    logCategory: "gemini" | "amazon" | "walmart";
     errorLabel: string;
     errorMeta?: Record<string, unknown>;
   }
@@ -1456,6 +1456,106 @@ export async function generateFlyerPostWithGemini(
       hasFlyerStyleReference: hasFlyerStyleRef,
       flyerWritingRulesCount: flyerRulesCount,
       condensed: fitted.condensed,
+      charLength: content.length,
+    }
+  );
+
+  return {
+    content,
+    topicTag: DEFAULT_TOPIC_TAG,
+    model,
+    thinkingLevel,
+    fileSearchUsed: false,
+    fileSearchChunks: 0,
+    fileSearchSnippets: [],
+  };
+}
+
+// ========================
+// Walmart Clearance Post Generator
+// ========================
+
+export async function generateWalmartPostWithGemini(
+  db: D1Database,
+  env: WorkerEnv,
+  params: {
+    productTitle: string;
+    productInfo: string;
+    productUrl?: string;
+    channel: Channel | null;
+    customInstruction?: string;
+    preloadedSettings?: SettingsMap;
+  }
+): Promise<GeneratedPostResult> {
+  const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
+  const { settings, model, thinkingLevel } = runtime;
+
+  const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
+  const { hardMax: maxBodyLength } = computeSafeBodyTargets(
+    settings.gemini_default_max_length || 450,
+    prefixReserve,
+    0
+  );
+
+  const effectiveRules = settings.walmart_writing_rules;
+  const styleRef = settings.walmart_style_reference.trim();
+
+  const systemParts: string[] = [
+    "你是溫哥華／加拿大生活優惠 Threads 帳號 @yvr_journal.ca 的專業小編，負責撰寫 Walmart Canada 清倉優惠帖文。",
+    `字數必須嚴格控制在 ${maxBodyLength} 字以內（不含開頭分台前綴）。`,
+    "不要在開頭輸出任何【XX台】前綴（系統會自動加上），也不要在內文中貼上網址連結（系統會另行處理連結）。",
+    "嚴禁使用 Markdown 語法（例如 **粗體**、## 標題），直接輸出可發佈的純文字與適當換行／Emoji。",
+    "所有價格、原價、折扣與評價必須嚴格依據提供資料，切勿捏造。",
+  ];
+
+  if (effectiveRules.length > 0) {
+    systemParts.push(
+      "【Walmart 專屬風格規則】\n" +
+        effectiveRules.map((rule, idx) => `${idx + 1}. ${rule}`).join("\n")
+    );
+  }
+
+  if (styleRef) {
+    systemParts.push(`【參考帖文風格範例（請模仿其排版節奏與語氣，勿照抄內容）】\n${styleRef}`);
+  }
+
+  const userParts: string[] = [
+    `商品標題：${params.productTitle}`,
+    `商品詳細資訊：\n${params.productInfo}`,
+  ];
+  if (params.customInstruction?.trim()) {
+    userParts.push(`額外指示：\n${params.customInstruction.trim()}`);
+  }
+  userParts.push("請直接輸出最終 Threads 帖文正文：");
+
+  const { text: rawText } = await invokeGeminiOrThrow(db, runtime, {
+    systemInstruction: systemParts.join("\n\n"),
+    userParts: [{ text: userParts.join("\n\n") }],
+    temperature: 0.7,
+    maxOutputTokens: 2048,
+    timeoutMs: 25_000,
+    logCategory: "walmart",
+    errorLabel: "Walmart 帖文 Gemini 生成失敗",
+  });
+
+  const initialContent = stripLeadingChannelPrefix(extractGeminiPostText(rawText)).trim();
+
+  const { content } = await ensureContentFitsLimit({
+    apiKey: runtime.apiKey,
+    model,
+    content: initialContent,
+    hardMax: maxBodyLength,
+  });
+
+  await writeLog(
+    db,
+    "success",
+    "walmart",
+    `已使用 ${model} 生成 Walmart 清倉帖文（套用 ${effectiveRules.length} 條規則）`,
+    {
+      channel: params.channel?.name ?? null,
+      hasStyleReference: Boolean(styleRef),
+      walmartWritingRulesCount: effectiveRules.length,
       charLength: content.length,
     }
   );

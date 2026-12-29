@@ -157,6 +157,7 @@ export const LOG_CATEGORY_LABELS: Record<LogCategory, string> = {
   gemini: "Gemini",
   threads: "Threads",
   amazon: "Amazon",
+  walmart: "Walmart",
   auth: "認證",
   quota: "額度",
   system: "系統",

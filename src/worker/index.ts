@@ -6,6 +6,7 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
+  WALMART_MIN_DISCOUNT_MAX,
   type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
@@ -22,6 +23,7 @@ import {
   type SourceConfig,
   type SystemLog,
   type SystemStatus,
+  type WalmartClearanceItem,
 } from "../shared/types";
 import { estimateFreeTierQuota } from "../shared/quota";
 import {
@@ -92,9 +94,11 @@ import {
   generateAmazonPostWithGemini,
   generateFlyerPostWithGemini,
   generateThreadsPostWithGemini,
+  generateWalmartPostWithGemini,
   testGeminiConnection,
   type GeminiReferenceImage,
 } from "./services/gemini";
+import { fetchWalmartClearance } from "./services/walmart";
 import {
   deleteManagedR2Image,
   extractManagedR2KeyFromUrl,
@@ -414,6 +418,9 @@ async function buildSystemStatusFromData(
       lastError: settings.amazon_creators_last_error,
       lastSuccessAt: settings.amazon_creators_last_success_at,
     }),
+    walmartDefaultMinDiscount: settings.walmart_default_min_discount,
+    walmartStyleReference: settings.walmart_style_reference,
+    walmartWritingRules: settings.walmart_writing_rules,
     eventStyleReference: settings.event_style_reference,
     eventWritingRules: settings.event_writing_rules,
     flyerStyleReference: settings.flyer_style_reference,
@@ -745,6 +752,9 @@ app.put("/api/settings", async (c) => {
     amazonSearchDefaultMinDiscount: number;
     amazonHistoryRetentionDays: number;
     amazonCreatorsEnabled: boolean;
+    walmartDefaultMinDiscount: number;
+    walmartStyleReference: string;
+    walmartWritingRules: string[];
     eventStyleReference: string;
     eventWritingRules: string[];
     flyerStyleReference: string;
@@ -867,6 +877,26 @@ app.put("/api/settings", async (c) => {
       updates.push(["amazon_creators_cooldown_reason", ""]);
       updates.push(["amazon_creators_last_error", ""]);
     }
+  }
+  if (
+    typeof body.walmartDefaultMinDiscount === "number" &&
+    Number.isFinite(body.walmartDefaultMinDiscount)
+  ) {
+    const normalized = Math.max(
+      0,
+      Math.min(WALMART_MIN_DISCOUNT_MAX, Math.round(body.walmartDefaultMinDiscount))
+    );
+    updates.push(["walmart_default_min_discount", String(normalized)]);
+  }
+  if (typeof body.walmartStyleReference === "string") {
+    updates.push(["walmart_style_reference", body.walmartStyleReference.slice(0, 4000)]);
+  }
+  if (Array.isArray(body.walmartWritingRules)) {
+    const cleaned = body.walmartWritingRules
+      .map((r) => String(r).trim().slice(0, 300))
+      .filter(Boolean)
+      .slice(0, 30);
+    updates.push(["walmart_writing_rules", JSON.stringify(cleaned)]);
   }
   if (typeof body.eventStyleReference === "string") {
     updates.push(["event_style_reference", body.eventStyleReference.slice(0, 4000)]);
@@ -3405,6 +3435,198 @@ app.post("/api/amazon/generate-roundup", async (c) => {
       { error: err instanceof Error ? err.message : String(err) },
       400
     );
+  }
+});
+
+// ========================
+// Walmart.ca Clearance (/api/walmart/*) — 60-min D1 cached, zero extra cron triggers
+// ========================
+
+app.get("/api/walmart/clearance", async (c) => {
+  const force = c.req.query("force") === "1";
+  const result = await fetchWalmartClearance(c.env.DB, { force });
+  return c.json(result);
+});
+
+app.post("/api/walmart/generate", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    item?: Partial<WalmartClearanceItem>;
+    channelId?: string | null;
+    customInstruction?: string;
+  } | null;
+
+  const item = body?.item;
+  const title = item?.title?.trim() || "";
+  if (!title) {
+    return c.json({ error: "缺少 Walmart 商品名稱" }, 400);
+  }
+
+  const [settings, channelsRes] = await Promise.all([
+    getAllSettings(c.env.DB, c.env),
+    c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
+  ]);
+  const allChannels = channelsRes.results ?? [];
+  const channel =
+    (body?.channelId ? allChannels.find((ch) => ch.id === body.channelId) : null) ??
+    allChannels.find((ch) => ch.slug === "shopping" || ch.name.includes("購物")) ??
+    null;
+
+  const infoLines: string[] = [];
+  if (item?.brand) infoLines.push(`品牌：${item.brand}`);
+  if (item?.priceDisplay) infoLines.push(`清倉現價：${item.priceDisplay} CAD`);
+  if (item?.wasPriceDisplay) infoLines.push(`原價：${item.wasPriceDisplay} CAD`);
+  if (typeof item?.discountPercent === "number" && item.discountPercent > 0) {
+    const saved = item?.savingsDisplay ? `（省 ${item.savingsDisplay}）` : "";
+    infoLines.push(`折扣幅度：${Math.round(item.discountPercent)}% OFF${saved}`);
+  }
+  if (item?.sellerName) {
+    infoLines.push(`賣家：${item.soldByWalmart ? "Walmart Canada 官方自營" : item.sellerName}`);
+  }
+  if (typeof item?.averageRating === "number" && item.averageRating > 0) {
+    const rev =
+      typeof item.reviewCount === "number" && item.reviewCount > 0
+        ? `（${item.reviewCount.toLocaleString()} 則評價）`
+        : "";
+    infoLines.push(`評分：${item.averageRating.toFixed(1)} / 5${rev}`);
+  }
+  if (item?.flag) infoLines.push(`商品標記：${item.flag}`);
+  infoLines.push(`庫存狀態：${item?.inStock === false ? "缺貨" : "有現貨"}`);
+
+  const productUrl = item?.productUrl?.trim() || null;
+
+  try {
+    const generated = await generateWalmartPostWithGemini(c.env.DB, c.env, {
+      productTitle: title,
+      productInfo: infoLines.join("\n"),
+      productUrl: productUrl ?? undefined,
+      channel,
+      customInstruction: body?.customInstruction,
+      preloadedSettings: settings,
+    });
+
+    const draft: PostComposeDraft = {
+      feed_item_id: null,
+      feed_title: title,
+      feed_url: productUrl,
+      channel_id: channel?.id ?? null,
+      content: generated.content,
+      media_type: "TEXT",
+      image_url: item?.imageUrl?.trim() || null,
+      image_urls: null,
+      topic_tag: channel?.default_topic_tag || DEFAULT_TOPIC_TAG,
+      source_url: productUrl,
+      include_source_url: false,
+    };
+
+    return c.json({
+      ok: true,
+      draft,
+      model: generated.model,
+    });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post("/api/walmart/generate-roundup", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    items?: Array<Partial<WalmartClearanceItem>>;
+    channelId?: string | null;
+    customInstruction?: string;
+  } | null;
+
+  const rawItems = Array.isArray(body?.items) ? body!.items : [];
+  const items = rawItems.filter((it) => it && it.title?.trim()).slice(0, 5);
+  if (items.length < 2) {
+    return c.json({ error: "請至少勾選 2 件 Walmart 清倉商品來生成合輯（最多 5 件）" }, 400);
+  }
+
+  const [settings, channelsRes] = await Promise.all([
+    getAllSettings(c.env.DB, c.env),
+    c.env.DB.prepare(`SELECT * FROM channels ORDER BY sort_order ASC`).all<Channel>(),
+  ]);
+  const allChannels = channelsRes.results ?? [];
+  const channel =
+    (body?.channelId ? allChannels.find((ch) => ch.id === body.channelId) : null) ??
+    allChannels.find((ch) => ch.slug === "shopping" || ch.name.includes("購物")) ??
+    null;
+
+  const productLines = items.map((it, idx) => {
+    const pricePart = it.priceDisplay ? `現價 ${it.priceDisplay}` : "";
+    const origPart = it.wasPriceDisplay ? `原價 ${it.wasPriceDisplay}` : "";
+    const discPart =
+      typeof it.discountPercent === "number" && it.discountPercent > 0
+        ? `${Math.round(it.discountPercent)}% OFF`
+        : "";
+    const meta = [pricePart, origPart, discPart].filter(Boolean).join(" / ");
+    return `${idx + 1}. ${it.title?.trim()} ${meta ? `（${meta}）` : ""}`.trim();
+  });
+
+  const roundupInstruction = [
+    `這是一篇「Walmart Canada 精選 ${items.length} 件清倉特價合輯」主帖文。`,
+    `請用簡潔、吸睛的繁體中文書面語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選清倉商品的中文簡稱、折後價與折扣幅度。`,
+    `所有商品連結會自動放在串文回覆中，主帖文結尾可自然提醒讀者「各商品連結已附於下方留言👇」，主帖文內不要放任何網址。`,
+    body?.customInstruction?.trim() || "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  try {
+    const generated = await generateWalmartPostWithGemini(c.env.DB, c.env, {
+      productTitle: `Walmart Canada 精選 ${items.length} 件清倉特價合輯`,
+      productInfo: productLines.join("\n"),
+      channel,
+      customInstruction: roundupInstruction,
+      preloadedSettings: settings,
+    });
+
+    const replyBlocks: string[] = [];
+    let currentReply = "";
+    items.forEach((it, idx) => {
+      const url = it.productUrl?.trim() || "";
+      if (!url) return;
+      const shortTitle = (it.title?.trim() || it.usItemId || "").slice(0, 48);
+      const priceSuffix = it.priceDisplay ? ` (${it.priceDisplay})` : "";
+      const line = `${idx + 1}. ${shortTitle}${priceSuffix}\n${url}`;
+      const candidate = currentReply ? `${currentReply}\n\n${line}` : line;
+      if (candidate.length <= 480) {
+        currentReply = candidate;
+      } else {
+        if (currentReply) replyBlocks.push(currentReply);
+        currentReply = line.slice(0, 490);
+      }
+    });
+    if (currentReply) replyBlocks.push(currentReply);
+
+    const imageUrls = [
+      ...new Set(
+        items
+          .map((it) => it.imageUrl?.trim() || "")
+          .filter((u) => /^https?:\/\//i.test(u))
+      ),
+    ];
+
+    const draft: PostComposeDraft = {
+      feed_item_id: null,
+      feed_title: `Walmart Canada 精選 ${items.length} 件清倉合輯`,
+      channel_id: channel?.id ?? null,
+      content: generated.content,
+      media_type: imageUrls.length > 0 ? "IMAGE" : "TEXT",
+      image_url: imageUrls[0] ?? null,
+      image_urls: imageUrls.length > 0 ? imageUrls : null,
+      thread_replies: replyBlocks.length > 0 ? replyBlocks : null,
+      topic_tag: channel?.default_topic_tag || DEFAULT_TOPIC_TAG,
+      source_url: items[0]?.productUrl?.trim() || null,
+      include_source_url: false,
+    };
+
+    return c.json({
+      ok: true,
+      draft,
+      model: generated.model,
+    });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }
 });
 

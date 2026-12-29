@@ -58,6 +58,15 @@ export const DEFAULT_FLYER_WRITING_RULES: readonly string[] = [
   "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞",
 ];
 
+export const DEFAULT_WALMART_WRITING_RULES: readonly string[] = [
+  "帖文【購物台】右方的標題除了品牌名稱保留英文，產品名稱請翻譯成繁體中文",
+  "清楚標示 Walmart Canada 清倉現價、原價及折扣幅度，切勿捏造未提供的規格或優惠碼",
+  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞",
+];
+
+export const WALMART_MIN_DISCOUNT_MAX = 99;
+export const DEFAULT_WALMART_MIN_DISCOUNT = 30;
+
 export type SourceType = "rss" | "html";
 
 export type CustomParserType =
@@ -163,6 +172,7 @@ export type LogCategory =
   | "gemini"
   | "threads"
   | "amazon"
+  | "walmart"
   | "auth"
   | "quota"
   | "system";
@@ -662,6 +672,42 @@ export interface AmazonCreatorsSearchResponse {
   error?: string;
 }
 
+export interface WalmartClearanceItem {
+  usItemId: string;
+  title: string;
+  brand: string | null;
+  productUrl: string;
+  imageUrl: string | null;
+  priceAmount: number | null;
+  priceDisplay: string | null;
+  wasPriceAmount: number | null;
+  wasPriceDisplay: string | null;
+  savingsAmount: number | null;
+  savingsDisplay: string | null;
+  discountPercent: number | null;
+  sellerName: string | null;
+  soldByWalmart: boolean;
+  inStock: boolean;
+  availabilityDisplay: string | null;
+  averageRating: number | null;
+  reviewCount: number | null;
+  flag: string | null;
+}
+
+export interface WalmartClearanceResponse {
+  ok: boolean;
+  items: WalmartClearanceItem[];
+  publishedCounts: Record<string, number>;
+  cached: boolean;
+  stale?: boolean;
+  fetchedAt: string | null;
+  expiresAt: string | null;
+  blockedByVerification?: boolean;
+  cooldownUntil?: string | null;
+  error?: string | null;
+  sourceUrl: string;
+}
+
 export interface SystemStatus {
   crawlerEnabled: boolean;
   feedClusterEnabled: boolean;
@@ -683,6 +729,9 @@ export interface SystemStatus {
   amazonSearchDefaultMinDiscount: number;
   amazonHistoryRetentionDays: number;
   amazonCreators: AmazonCreatorsRuntimeState;
+  walmartDefaultMinDiscount: number;
+  walmartStyleReference: string;
+  walmartWritingRules: string[];
   eventStyleReference: string;
   eventWritingRules: string[];
   flyerStyleReference: string;

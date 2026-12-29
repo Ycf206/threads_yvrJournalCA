@@ -1,0 +1,588 @@
+import type { WalmartClearanceItem, WalmartClearanceResponse } from "../../shared/types";
+import { writeLog } from "../lib/logger";
+
+export const WALMART_CLEARANCE_URL = "https://www.walmart.ca/en/shop/clearance/6000204800999";
+const WALMART_BASE_URL = "https://www.walmart.ca";
+const WALMART_CACHE_KEY = "clearance_6000204800999";
+
+// Align with Walmart.ca Akamai CDN s-maxage=3600 (60 min) to keep Worker subrequests & D1 writes minimal
+const WALMART_CACHE_TTL_MS = 60 * 60 * 1000;
+const WALMART_VERIFICATION_COOLDOWN_MS = 15 * 60 * 1000;
+const WALMART_MANUAL_REFRESH_COOLDOWN_MS = 30 * 1000;
+const WALMART_MAX_HTML_BYTES = 2_500_000;
+
+const WALMART_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+interface WalmartCacheRow {
+  cache_key: string;
+  payload_json: string;
+  fetched_at: string;
+  expires_at: string;
+  cooldown_until: string | null;
+  last_error: string | null;
+}
+
+interface ParsedWalmartResult {
+  items: WalmartClearanceItem[];
+  blockedByVerification: boolean;
+  reason?: string;
+}
+
+async function readResponseTextCapped(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) {
+    return (await res.text()).slice(0, maxBytes);
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = Math.max(0, maxBytes - total);
+        if (remaining > 0) {
+          chunks.push(value.subarray(0, remaining));
+        }
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+
+  const merged = new Uint8Array(chunks.reduce((acc, c) => acc + c.byteLength, 0));
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+}
+
+function parsePriceNumber(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw * 100) / 100 : null;
+  }
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  if (!cleaned) return null;
+  const num = Number.parseFloat(cleaned);
+  return Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : null;
+}
+
+function formatCadPrice(amount: number | null, fallbackDisplay?: unknown): string | null {
+  if (typeof fallbackDisplay === "string") {
+    const trimmed = fallbackDisplay.trim();
+    if (/^\$?\d[\d,]*(?:\.\d{1,2})?$/.test(trimmed)) {
+      return trimmed.startsWith("$") ? trimmed : `$${trimmed}`;
+    }
+  }
+  if (amount !== null && Number.isFinite(amount) && amount > 0) {
+    return `$${amount.toFixed(2)}`;
+  }
+  return null;
+}
+
+function normalizeWalmartProductUrl(canonicalUrl: unknown, usItemId: string): string {
+  const raw = typeof canonicalUrl === "string" ? canonicalUrl.trim() : "";
+  if (raw) {
+    try {
+      const parsed = new URL(raw, WALMART_BASE_URL);
+      // Strip noisy tracking params (classType, athbdg, etc.) so canonical URLs stay clean & dedupable
+      return `${WALMART_BASE_URL}${parsed.pathname}`;
+    } catch {
+      // fallback below
+    }
+  }
+  return `${WALMART_BASE_URL}/en/ip/${encodeURIComponent(usItemId)}`;
+}
+
+function normalizeWalmartImageUrl(raw: unknown): string | null {
+  const str = typeof raw === "string" ? raw.trim() : "";
+  if (!str) return null;
+  if (str.startsWith("//")) return `https:${str}`;
+  if (/^https?:\/\//i.test(str)) {
+    return str.replace(/^http:\/\//i, "https://");
+  }
+  return null;
+}
+
+export function extractWalmartItemIdFromUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  const match = url.match(/walmart\.ca\/(?:en|fr)\/ip\/(?:[^/?#]+\/)?([A-Za-z0-9]{6,24})(?:[/?#]|$)/i);
+  return match?.[1]?.trim().toUpperCase() || null;
+}
+
+/**
+ * Parses Walmart.ca Clearance SSR HTML (`<script id="__NEXT_DATA__">`).
+ * Does NOT attempt to bypass verification/bot challenges — detects and reports them cleanly.
+ */
+export function parseWalmartClearanceHtml(html: string): ParsedWalmartResult {
+  const lowerHead = html.slice(0, 8000).toLowerCase();
+  const isVerificationPage =
+    /<title[^>]*>\s*verify your identity\s*<\/title>/i.test(html.slice(0, 4000)) ||
+    lowerHead.includes("px-captcha") ||
+    lowerHead.includes("robot or human");
+
+  const nextDataMatch = html.match(
+    /<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/i
+  );
+
+  if (!nextDataMatch?.[1]) {
+    return {
+      items: [],
+      blockedByVerification: isVerificationPage || html.length < 25_000,
+      reason: isVerificationPage
+        ? "Walmart 暫時要求人機驗證（Verify Your Identity）"
+        : "Walmart 頁面未包含商品資料結構（__NEXT_DATA__）",
+    };
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(nextDataMatch[1]) as Record<string, unknown>;
+  } catch {
+    return {
+      items: [],
+      blockedByVerification: false,
+      reason: "無法解析 Walmart 頁面內嵌 JSON 資料",
+    };
+  }
+
+  const props = (parsed.props as Record<string, unknown> | undefined) ?? {};
+  const pageProps = (props.pageProps as Record<string, unknown> | undefined) ?? {};
+  const initialData = (pageProps.initialData as Record<string, unknown> | undefined) ?? {};
+  const searchResult = (initialData.searchResult as Record<string, unknown> | undefined) ?? {};
+  const itemStacks = Array.isArray(searchResult.itemStacks)
+    ? (searchResult.itemStacks as Array<Record<string, unknown>>)
+    : [];
+
+  const seenIds = new Set<string>();
+  const items: WalmartClearanceItem[] = [];
+
+  for (const stack of itemStacks) {
+    const rawItems = Array.isArray(stack.items)
+      ? (stack.items as Array<Record<string, unknown>>)
+      : [];
+
+    for (const raw of rawItems) {
+      if (!raw || typeof raw !== "object") continue;
+      if (raw.__typename && raw.__typename !== "Product") continue;
+
+      const usItemId = String(raw.usItemId ?? raw.id ?? "").trim();
+      const title = String(raw.name ?? "").replace(/\s+/g, " ").trim();
+      if (!usItemId || !title) continue;
+      const dedupeKey = usItemId.toUpperCase();
+      if (seenIds.has(dedupeKey)) continue;
+      seenIds.add(dedupeKey);
+
+      const priceInfo = (raw.priceInfo as Record<string, unknown> | undefined) ?? {};
+      const priceAmount =
+        parsePriceNumber(raw.price) ??
+        parsePriceNumber(priceInfo.linePrice) ??
+        parsePriceNumber(priceInfo.itemPrice);
+      const wasPriceAmount = parsePriceNumber(priceInfo.wasPrice);
+      let savingsAmount = parsePriceNumber(priceInfo.savingsAmt);
+      if (
+        savingsAmount === null &&
+        wasPriceAmount !== null &&
+        priceAmount !== null &&
+        wasPriceAmount > priceAmount
+      ) {
+        savingsAmount = Math.round((wasPriceAmount - priceAmount) * 100) / 100;
+      }
+
+      let discountPercent: number | null = null;
+      if (wasPriceAmount !== null && priceAmount !== null && wasPriceAmount > priceAmount) {
+        discountPercent = Math.round(((wasPriceAmount - priceAmount) / wasPriceAmount) * 100);
+      } else if (
+        savingsAmount !== null &&
+        priceAmount !== null &&
+        savingsAmount > 0 &&
+        priceAmount > 0
+      ) {
+        const inferredWas = priceAmount + savingsAmount;
+        discountPercent = Math.round((savingsAmount / inferredWas) * 100);
+      }
+      if (discountPercent !== null && (discountPercent <= 0 || discountPercent >= 100)) {
+        discountPercent = discountPercent >= 100 ? 99 : null;
+      }
+
+      const sellerNameRaw =
+        typeof raw.sellerName === "string" && raw.sellerName.trim()
+          ? raw.sellerName.trim()
+          : null;
+      const soldByWalmart = sellerNameRaw
+        ? /^walmart(?:\s+canada)?$/i.test(sellerNameRaw)
+        : false;
+
+      const availObj = (raw.availabilityStatusV2 as Record<string, unknown> | undefined) ?? {};
+      const availValue = String(availObj.value ?? "").trim().toUpperCase();
+      const availDisplay =
+        typeof availObj.display === "string" && availObj.display.trim()
+          ? availObj.display.trim()
+          : null;
+      const isOutOfStock =
+        Boolean(raw.isOutOfStock) ||
+        availValue === "OUT_OF_STOCK" ||
+        (availDisplay !== null && /out\s*of\s*stock/i.test(availDisplay));
+      const inStock = !isOutOfStock && priceAmount !== null;
+
+      const imageInfo = (raw.imageInfo as Record<string, unknown> | undefined) ?? {};
+      const imageUrl =
+        normalizeWalmartImageUrl(imageInfo.thumbnailUrl) ??
+        normalizeWalmartImageUrl(raw.image);
+
+      const ratingRaw = Number(raw.averageRating);
+      const averageRating =
+        Number.isFinite(ratingRaw) && ratingRaw > 0
+          ? Math.round(ratingRaw * 10) / 10
+          : null;
+      const reviewsRaw = Number(raw.numberOfReviews);
+      const reviewCount =
+        Number.isFinite(reviewsRaw) && reviewsRaw > 0 ? Math.round(reviewsRaw) : null;
+
+      const flag =
+        typeof raw.flag === "string" && raw.flag.trim() ? raw.flag.trim() : null;
+      const brand =
+        typeof raw.brand === "string" && raw.brand.trim() ? raw.brand.trim() : null;
+
+      items.push({
+        usItemId,
+        title,
+        brand,
+        productUrl: normalizeWalmartProductUrl(raw.canonicalUrl, usItemId),
+        imageUrl,
+        priceAmount,
+        priceDisplay: formatCadPrice(priceAmount, priceInfo.linePrice),
+        wasPriceAmount,
+        wasPriceDisplay: formatCadPrice(wasPriceAmount, priceInfo.wasPrice),
+        savingsAmount,
+        savingsDisplay: formatCadPrice(savingsAmount),
+        discountPercent,
+        sellerName: sellerNameRaw,
+        soldByWalmart,
+        inStock,
+        availabilityDisplay: availDisplay,
+        averageRating,
+        reviewCount,
+        flag,
+      });
+    }
+  }
+
+  return {
+    items,
+    blockedByVerification: false,
+  };
+}
+
+let tableEnsured = false;
+
+async function ensureWalmartCacheTable(db: D1Database): Promise<void> {
+  if (tableEnsured) return;
+  try {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS walmart_clearance_cache (
+           cache_key TEXT PRIMARY KEY,
+           payload_json TEXT NOT NULL,
+           fetched_at TEXT NOT NULL,
+           expires_at TEXT NOT NULL,
+           cooldown_until TEXT,
+           last_error TEXT
+         )`
+      )
+      .run();
+    tableEnsured = true;
+  } catch {
+    // Ignore if already exists or read-only
+  }
+}
+
+function parseCachedItems(payloadJson: string | null | undefined): WalmartClearanceItem[] {
+  if (!payloadJson) return [];
+  try {
+    const parsed = JSON.parse(payloadJson);
+    return Array.isArray(parsed) ? (parsed as WalmartClearanceItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getWalmartPublishedCounts(
+  db: D1Database
+): Promise<Record<string, number>> {
+  try {
+    const { results } = await db
+      .prepare(
+        `SELECT source_url
+           FROM posts
+          WHERE status = 'published'
+            AND source_url LIKE '%walmart.ca%'
+          ORDER BY published_at DESC
+          LIMIT 500`
+      )
+      .all<{ source_url: string | null }>();
+
+    const counts: Record<string, number> = {};
+    for (const row of results) {
+      const id = extractWalmartItemIdFromUrl(row.source_url);
+      if (!id) continue;
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return counts;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Fetches Walmart.ca Clearance page with D1 60-minute caching & graceful verification cooldown.
+ * Zero extra cron triggers; uses at most 1 subrequest + 1 D1 write per hour on active use.
+ */
+export async function fetchWalmartClearance(
+  db: D1Database,
+  options?: { force?: boolean }
+): Promise<WalmartClearanceResponse> {
+  await ensureWalmartCacheTable(db);
+  const force = Boolean(options?.force);
+  const nowMs = Date.now();
+
+  const [cacheRow, publishedCounts] = await Promise.all([
+    db
+      .prepare(
+        `SELECT cache_key, payload_json, fetched_at, expires_at, cooldown_until, last_error
+           FROM walmart_clearance_cache
+          WHERE cache_key = ?`
+      )
+      .bind(WALMART_CACHE_KEY)
+      .first<WalmartCacheRow>()
+      .catch(() => null),
+    getWalmartPublishedCounts(db),
+  ]);
+
+  const cachedItems = parseCachedItems(cacheRow?.payload_json);
+  const fetchedAtMs = cacheRow?.fetched_at ? Date.parse(cacheRow.fetched_at) : NaN;
+  const expiresAtMs = cacheRow?.expires_at ? Date.parse(cacheRow.expires_at) : NaN;
+  const cooldownUntilMs = cacheRow?.cooldown_until ? Date.parse(cacheRow.cooldown_until) : NaN;
+  const inVerificationCooldown = Number.isFinite(cooldownUntilMs) && cooldownUntilMs > nowMs;
+
+  // 1. Fresh cache hit (no force) -> instant response, 0 outbound fetches, 0 D1 writes
+  if (
+    !force &&
+    cachedItems.length > 0 &&
+    Number.isFinite(expiresAtMs) &&
+    expiresAtMs > nowMs
+  ) {
+    return {
+      ok: true,
+      items: cachedItems,
+      publishedCounts,
+      cached: true,
+      stale: false,
+      fetchedAt: cacheRow?.fetched_at ?? null,
+      expiresAt: cacheRow?.expires_at ?? null,
+      blockedByVerification: false,
+      cooldownUntil: null,
+      error: null,
+      sourceUrl: WALMART_CLEARANCE_URL,
+    };
+  }
+
+  // 2. Respect anti-spam cooldown on manual refresh (30s)
+  if (
+    force &&
+    cachedItems.length > 0 &&
+    Number.isFinite(fetchedAtMs) &&
+    nowMs - fetchedAtMs < WALMART_MANUAL_REFRESH_COOLDOWN_MS
+  ) {
+    return {
+      ok: true,
+      items: cachedItems,
+      publishedCounts,
+      cached: true,
+      stale: false,
+      fetchedAt: cacheRow?.fetched_at ?? null,
+      expiresAt: cacheRow?.expires_at ?? null,
+      blockedByVerification: false,
+      cooldownUntil: null,
+      error: null,
+      sourceUrl: WALMART_CLEARANCE_URL,
+    };
+  }
+
+  // 3. Respect verification cooldown when not explicitly forcing
+  if (!force && inVerificationCooldown) {
+    return {
+      ok: cachedItems.length > 0,
+      items: cachedItems,
+      publishedCounts,
+      cached: cachedItems.length > 0,
+      stale: cachedItems.length > 0,
+      fetchedAt: cacheRow?.fetched_at ?? null,
+      expiresAt: cacheRow?.expires_at ?? null,
+      blockedByVerification: true,
+      cooldownUntil: cacheRow?.cooldown_until ?? null,
+      error:
+        cacheRow?.last_error ||
+        "Walmart 暫時觸發安全驗證，已進入冷卻保護並顯示上次快取資料。",
+      sourceUrl: WALMART_CLEARANCE_URL,
+    };
+  }
+
+  // 4. Perform single honest GET request to Walmart.ca Clearance page
+  let html = "";
+  let httpStatus = 0;
+  let fetchError: string | null = null;
+  let blockedByVerification = false;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15_000);
+    try {
+      const res = await fetch(WALMART_CLEARANCE_URL, {
+        method: "GET",
+        headers: {
+          "User-Agent": WALMART_USER_AGENT,
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language": "en-CA,en;q=0.9",
+        },
+        redirect: "follow",
+        signal: controller.signal,
+      });
+      httpStatus = res.status;
+      if (res.status === 403 || res.status === 412 || res.status === 429) {
+        blockedByVerification = true;
+        fetchError = `Walmart 暫時回傳 HTTP ${res.status}（安全驗證／限流），請稍後再試或直接於瀏覽器開啟。`;
+      } else if (!res.ok) {
+        fetchError = `Walmart 伺服器回傳 HTTP ${res.status}`;
+      } else {
+        html = await readResponseTextCapped(res, WALMART_MAX_HTML_BYTES);
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    fetchError = `連線 Walmart 失敗：${err instanceof Error ? err.message : String(err)}`;
+  }
+
+  if (!fetchError && html) {
+    const parsed = parseWalmartClearanceHtml(html);
+    if (parsed.blockedByVerification) {
+      blockedByVerification = true;
+      fetchError =
+        parsed.reason ||
+        "Walmart 暫時要求人機驗證（Verify Your Identity），請稍後再試。";
+    } else if (parsed.items.length === 0) {
+      fetchError = parsed.reason || "未能於 Walmart 清倉頁面解析到商品資料";
+    } else {
+      const fetchedAtIso = new Date().toISOString();
+      const expiresAtIso = new Date(Date.now() + WALMART_CACHE_TTL_MS).toISOString();
+
+      try {
+        await db
+          .prepare(
+            `INSERT INTO walmart_clearance_cache
+               (cache_key, payload_json, fetched_at, expires_at, cooldown_until, last_error)
+             VALUES (?, ?, ?, ?, NULL, NULL)
+             ON CONFLICT(cache_key) DO UPDATE SET
+               payload_json = excluded.payload_json,
+               fetched_at = excluded.fetched_at,
+               expires_at = excluded.expires_at,
+               cooldown_until = NULL,
+               last_error = NULL`
+          )
+          .bind(WALMART_CACHE_KEY, JSON.stringify(parsed.items), fetchedAtIso, expiresAtIso)
+          .run();
+      } catch (dbErr) {
+        console.warn("Failed to persist walmart_clearance_cache:", dbErr);
+      }
+
+      return {
+        ok: true,
+        items: parsed.items,
+        publishedCounts,
+        cached: false,
+        stale: false,
+        fetchedAt: fetchedAtIso,
+        expiresAt: expiresAtIso,
+        blockedByVerification: false,
+        cooldownUntil: null,
+        error: null,
+        sourceUrl: WALMART_CLEARANCE_URL,
+      };
+    }
+  }
+
+  // On verification block or fetch failure: record cooldown without overwriting good cached items
+  const nextCooldownIso = blockedByVerification
+    ? new Date(Date.now() + WALMART_VERIFICATION_COOLDOWN_MS).toISOString()
+    : null;
+
+  try {
+    if (cacheRow) {
+      await db
+        .prepare(
+          `UPDATE walmart_clearance_cache
+              SET cooldown_until = ?, last_error = ?
+            WHERE cache_key = ?`
+        )
+        .bind(nextCooldownIso, fetchError, WALMART_CACHE_KEY)
+        .run();
+    } else if (nextCooldownIso) {
+      const nowIso = new Date().toISOString();
+      await db
+        .prepare(
+          `INSERT INTO walmart_clearance_cache
+             (cache_key, payload_json, fetched_at, expires_at, cooldown_until, last_error)
+           VALUES (?, '[]', ?, ?, ?, ?)`
+        )
+        .bind(WALMART_CACHE_KEY, nowIso, nowIso, nextCooldownIso, fetchError)
+        .run();
+    }
+  } catch {
+    // Ignore DB update errors
+  }
+
+  await writeLog(
+    db,
+    "warn",
+    "walmart",
+    fetchError || "讀取 Walmart 清倉商品失敗",
+    {
+      httpStatus,
+      blockedByVerification,
+      servedStaleCache: cachedItems.length > 0,
+      cooldownUntil: nextCooldownIso,
+    }
+  );
+
+  return {
+    ok: cachedItems.length > 0,
+    items: cachedItems,
+    publishedCounts,
+    cached: cachedItems.length > 0,
+    stale: cachedItems.length > 0,
+    fetchedAt: cacheRow?.fetched_at ?? null,
+    expiresAt: cacheRow?.expires_at ?? null,
+    blockedByVerification,
+    cooldownUntil: nextCooldownIso,
+    error: fetchError,
+    sourceUrl: WALMART_CLEARANCE_URL,
+  };
+}
