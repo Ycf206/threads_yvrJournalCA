@@ -1592,8 +1592,23 @@ export async function searchAmazonCreatorsItems(
     }
   }
 
+  // Amazon.ca's Luggage SearchIndex shard persistently returns HTTP 500 on Creators API,
+  // which previously triggered 2-3 back-to-back retries and tripped the 1-TPS HTTP 429 limit.
+  // Route it directly to searchIndex="All" with targeted luggage keywords in a single call.
+  const useDirectAllFallback = searchIndex === "Luggage";
+  const effectiveApiSearchIndex = useDirectAllFallback ? "All" : searchIndex;
+  let effectiveApiKeywords = effectiveKeywords;
+  if (useDirectAllFallback) {
+    const categoryKw = CATEGORY_FALLBACK_KEYWORDS[searchIndex] || "luggage suitcase travel bag";
+    effectiveApiKeywords = keywords
+      ? /\bluggage|suitcase|carry[- ]?on|travel\s*bag|backpack\b/i.test(keywords)
+        ? keywords
+        : `${keywords} luggage`
+      : categoryKw;
+  }
+
   const baseBody: Record<string, unknown> = {
-    searchIndex,
+    searchIndex: effectiveApiSearchIndex,
     itemCount,
     itemPage,
     marketplace: AMAZON_CA_MARKETPLACE,
@@ -1601,8 +1616,8 @@ export async function searchAmazonCreatorsItems(
     resources: [...CREATORS_SEARCH_RESOURCES],
   };
 
-  if (effectiveKeywords) {
-    baseBody.keywords = effectiveKeywords;
+  if (effectiveApiKeywords) {
+    baseBody.keywords = effectiveApiKeywords;
   }
   if (brand) {
     baseBody.brand = brand;
@@ -1610,7 +1625,9 @@ export async function searchAmazonCreatorsItems(
   if (normalizedMinSaving >= 1) {
     baseBody.minSavingPercent = normalizedMinSaving;
   }
-  if (effectiveSort) {
+  if (effectiveSort && !useDirectAllFallback) {
+    baseBody.sortBy = effectiveSort;
+  } else if (effectiveSort && effectiveSort !== "Featured") {
     baseBody.sortBy = effectiveSort;
   }
 
@@ -1634,35 +1651,25 @@ export async function searchAmazonCreatorsItems(
     resp.httpStatus >= 500 &&
     resp.httpStatus < 600
   ) {
-    // Amazon.ca Creators API returns HTTP 500 on specific SearchIndex shards (notably Luggage,
-    // LuxuryBeauty, etc.) especially when combined with sortBy="Featured".
-    // Stage 1: retry without sortBy (or same payload if sortBy wasn't set).
-    const delayMs = params.retryDelayMs ?? 800;
+    // Amazon.ca Creators API occasionally returns HTTP 500 on specific SearchIndex shards
+    // (e.g. LuxuryBeauty) especially with sortBy="Featured". Fall back in ONE rate-safe call
+    // (>= 1.25s gap) directly to searchIndex="All" + category keywords without sortBy="Featured".
+    const delayMs = params.retryDelayMs !== undefined ? params.retryDelayMs : 1250;
     if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-    const retryBody: Record<string, unknown> = { ...baseBody };
-    if (retryBody.sortBy) {
-      delete retryBody.sortBy;
+    const fallbackBody: Record<string, unknown> = { ...baseBody };
+    if (fallbackBody.sortBy === "Featured") {
+      delete fallbackBody.sortBy;
     }
-    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", retryBody, { gateGapMs });
-
-    // Stage 2: if a specific Amazon.ca SearchIndex shard still returns HTTP 5xx, fall back to
-    // searchIndex="All" with the category's targeted English keywords so the category remains usable.
-    if (
-      !resp.ok &&
-      resp.httpStatus !== null &&
-      resp.httpStatus >= 500 &&
-      resp.httpStatus < 600 &&
-      searchIndex !== "All"
-    ) {
-      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (effectiveApiSearchIndex !== "All") {
       const categoryKw = CATEGORY_FALLBACK_KEYWORDS[searchIndex] || searchIndex.toLowerCase();
-      const combinedKeywords = keywords ? `${keywords} ${categoryKw}` : categoryKw;
-      const allFallbackBody: Record<string, unknown> = {
-        ...retryBody,
-        searchIndex: "All",
-        keywords: combinedKeywords,
-      };
-      resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", allFallbackBody, { gateGapMs });
+      fallbackBody.searchIndex = "All";
+      fallbackBody.keywords = keywords ? `${keywords} ${categoryKw}` : categoryKw;
+    }
+    resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", fallbackBody, { gateGapMs });
+    if (!resp.ok && resp.httpStatus === 429) {
+      const backoffMs = params.retryDelayMs !== undefined ? params.retryDelayMs : 1500;
+      if (backoffMs > 0) await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      resp = await invokeCreatorsCatalogEndpoint(env, "searchItems", fallbackBody, { gateGapMs });
     }
   }
 

@@ -547,6 +547,29 @@ export const WalmartTab = memo(function WalmartTab({
                   </select>
                 </div>
 
+                {/* Page Size Dropdown (aligned with Amazon toolbar) */}
+                <select
+                  aria-label="每頁顯示數量"
+                  value={pageSize}
+                  onChange={(e) => {
+                    const sz = Number(e.target.value);
+                    setPageSize(sz);
+                    try {
+                      window.localStorage.setItem(STORAGE_PAGE_SIZE, String(sz));
+                    } catch {
+                      // ignore
+                    }
+                    setPage(1);
+                  }}
+                  className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
+                >
+                  {PAGE_SIZE_OPTIONS.map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz} 項 / 頁
+                    </option>
+                  ))}
+                </select>
+
                 {/* Unified Icon-Only In-Stock Toggle */}
                 <button
                   type="button"
@@ -937,20 +960,9 @@ export const WalmartTab = memo(function WalmartTab({
                 totalPages={totalPages}
                 loading={loading}
                 summaryText={`符合 ${filterStats.matched.length} / ${items.length} 項`}
-                pageSize={pageSize}
-                pageSizeOptions={PAGE_SIZE_OPTIONS}
                 onPageChange={(nextPage) => {
                   setPage(nextPage);
                   scrollToListTop(listRef.current);
-                }}
-                onPageSizeChange={(sz) => {
-                  setPageSize(sz);
-                  try {
-                    window.localStorage.setItem(STORAGE_PAGE_SIZE, String(sz));
-                  } catch {
-                    // ignore
-                  }
-                  setPage(1);
                 }}
                 className="rounded-none rounded-b-2xl border-0 border-t border-slate-200 bg-slate-50 shadow-none"
               />
