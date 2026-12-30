@@ -1886,34 +1886,12 @@ export function AmazonOfficialSearchPanel({
                       </a>
                     )}
 
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      {/* Price & Badges Row (aligned with Walmart's clean layout) */}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      {/* Layer 1: Price & Discount Focus Row (always together) */}
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         {typeof item.savingsPercent === "number" && item.savingsPercent >= 1 && (
                           <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
                             -{Math.round(item.savingsPercent)}%
-                          </span>
-                        )}
-                        {sellerLabel && (
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] leading-none ${
-                              isAmazonSeller
-                                ? "bg-amber-100 font-semibold text-amber-800"
-                                : "bg-slate-100 font-medium text-slate-600"
-                            }`}
-                          >
-                            {isAmazonSeller ? "Sold by Amazon.ca" : sellerLabel}
-                          </span>
-                        )}
-                        {item.dealBadge && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-orange-800">
-                            <Flame className="h-2.5 w-2.5" />
-                            {item.dealBadge}
-                          </span>
-                        )}
-                        {outOfStock && (
-                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700">
-                            缺貨／無價
                           </span>
                         )}
                         {item.priceDisplay && (
@@ -1931,79 +1909,95 @@ export function AmazonOfficialSearchPanel({
                             省 {computedSavingsDisplay}
                           </span>
                         )}
-                        <span className="ml-auto font-mono text-[10px] text-slate-400">
-                          {item.asin}
-                        </span>
+                        {outOfStock && (
+                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700">
+                            缺貨／無價
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <h3 className="text-[13px] font-medium leading-snug text-slate-900">
-                            <a
-                              href={href}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block break-words hover:text-indigo-700 hover:underline"
+                      {/* Layer 2: Compact 2-Line Clamped Title */}
+                      <h3 className="text-[13px] font-medium leading-snug text-slate-900">
+                        <a
+                          href={href}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={item.title}
+                          className="line-clamp-2 break-words hover:text-indigo-700 hover:underline"
+                        >
+                          {item.title}
+                        </a>
+                      </h3>
+
+                      {/* Layer 3: Curated Signals + Generate Button on the Same Row */}
+                      <div className="flex items-center justify-between gap-2 pt-0.5">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          {item.dealBadge && (
+                            <span
+                              title={item.dealBadge}
+                              className="inline-flex items-center gap-0.5 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-orange-800"
                             >
-                              {item.title}
-                            </a>
-                          </h3>
-                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                            {hasRating && (
-                              <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
-                                <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                                <span>{item.starRating!.toFixed(1)}</span>
-                                {typeof item.reviewCount === "number" && item.reviewCount > 0 && (
-                                  <span className="text-slate-400 font-normal">
-                                    ({item.reviewCount.toLocaleString()})
-                                  </span>
-                                )}
+                              <Flame className="h-2.5 w-2.5 shrink-0" />
+                              <span>
+                                {/limited[- ]?time/i.test(item.dealBadge)
+                                  ? "限時"
+                                  : item.dealBadge}
                               </span>
-                            )}
-                            {item.brand && (
-                              <span className="rounded-md border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                                {item.brand}
-                              </span>
-                            )}
-                            {hasClaimed && (
-                              <span className="rounded-md border border-rose-200/80 bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
-                                已搶購 {Math.round(item.dealPercentClaimed!)}%
-                              </span>
-                            )}
-                            {hasSalesRank && (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-50/90 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 border border-amber-200/70">
-                                <Award className="h-3 w-3 shrink-0 text-amber-600" />
-                                <span className="truncate max-w-[220px] sm:max-w-[320px]">
-                                  暢銷 #{item.salesRank!.toLocaleString()}
-                                  {item.salesRankCategory ? ` · ${item.salesRankCategory}` : ""}
+                            </span>
+                          )}
+                          {hasSalesRank && (
+                            <span
+                              title={`暢銷 #${item.salesRank!.toLocaleString()}${item.salesRankCategory ? ` · ${item.salesRankCategory}` : ""}`}
+                              className="inline-flex items-center gap-0.5 rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900 border border-amber-200/70"
+                            >
+                              <Award className="h-2.5 w-2.5 shrink-0 text-amber-600" />
+                              <span>#{item.salesRank!.toLocaleString()}</span>
+                            </span>
+                          )}
+                          {hasRating && (
+                            <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
+                              <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                              <span>{item.starRating!.toFixed(1)}</span>
+                              {typeof item.reviewCount === "number" && item.reviewCount > 0 && (
+                                <span className="text-slate-400 font-normal">
+                                  ({item.reviewCount.toLocaleString()})
                                 </span>
-                              </span>
-                            )}
+                              )}
+                            </span>
+                          )}
+                          {hasClaimed && (
+                            <span className="rounded bg-rose-50 border border-rose-200/80 px-1.5 py-0.5 text-[10px] font-medium leading-none text-rose-700">
+                              已搶 {Math.round(item.dealPercentClaimed!)}%
+                            </span>
+                          )}
+                          {sellerLabel && !isAmazonSeller && (
+                            <span
+                              title={`賣家：${sellerLabel}`}
+                              className="max-w-[120px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600"
+                            >
+                              {sellerLabel}
+                            </span>
+                          )}
+                          {publishCount > 0 && (
                             <span
                               title={publishTooltip}
-                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
-                                publishCount > 0
-                                  ? "border-emerald-200/80 bg-emerald-50 text-emerald-700"
-                                  : "border-slate-200/70 bg-slate-50 text-slate-500"
-                              }`}
+                              className="inline-flex items-center gap-1 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700"
                             >
                               <Send className="h-2.5 w-2.5 shrink-0" />
-                              <span>已發佈 {publishCount} 次</span>
+                              <span>已發 {publishCount} 次</span>
                             </span>
-                          </div>
+                          )}
                         </div>
 
-                        <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() => onSelectItemForEditor(toSyntheticDeal(item))}
-                            title="以此商品生成 Amazon 帖文"
-                            aria-label="以此商品生成 Amazon 帖文"
-                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
-                          >
-                            <Sparkles className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onSelectItemForEditor(toSyntheticDeal(item))}
+                          title="以此商品生成 Amazon 帖文"
+                          aria-label="以此商品生成 Amazon 帖文"
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
                   </article>

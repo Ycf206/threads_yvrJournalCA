@@ -570,9 +570,18 @@ export function WalmartEditorModal({
                       </span>
                     )}
                     {item.usItemId && (
-                      <span className="font-mono text-[10px] text-slate-500">
-                        ID: {item.usItemId}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(item.usItemId);
+                          notify("success", `已複製商品編號：${item.usItemId}`);
+                        }}
+                        title="點擊複製商品編號"
+                        aria-label={`複製商品編號 ${item.usItemId}`}
+                        className="rounded px-1 py-0.5 font-mono text-[10px] text-slate-500 transition hover:bg-sky-200/60 hover:text-slate-900 active:scale-95"
+                      >
+                        {item.usItemId}
+                      </button>
                     )}
                   </div>
                 </div>

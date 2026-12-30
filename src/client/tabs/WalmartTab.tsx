@@ -840,32 +840,12 @@ export const WalmartTab = memo(function WalmartTab({
                         </a>
                       )}
 
-                      <div className="min-w-0 flex-1 space-y-1.5">
-                        {/* Price & Badges Row */}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        {/* Layer 1: Price & Discount Focus Row (always together) */}
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                           {typeof item.discountPercent === "number" && item.discountPercent >= 1 && (
                             <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
                               -{item.discountPercent}%
-                            </span>
-                          )}
-                          {item.soldByWalmart ? (
-                            <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-sky-800">
-                              Sold by Walmart
-                            </span>
-                          ) : item.sellerName ? (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600">
-                              {item.sellerName}
-                            </span>
-                          ) : null}
-                          {!item.inStock && (
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
-                                item.availabilityDisplay === "僅限門市查詢"
-                                  ? "bg-amber-100 text-amber-800"
-                                  : "bg-rose-100 text-rose-700"
-                              }`}
-                            >
-                              {item.availabilityDisplay === "僅限門市查詢" ? "僅限門市" : "缺貨"}
                             </span>
                           )}
                           {item.priceDisplay && (
@@ -883,68 +863,86 @@ export const WalmartTab = memo(function WalmartTab({
                               省 {item.savingsDisplay}
                             </span>
                           )}
+                          {!item.inStock && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                                item.availabilityDisplay === "僅限門市查詢"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-100 text-rose-700"
+                              }`}
+                            >
+                              {item.availabilityDisplay === "僅限門市查詢" ? "僅限門市" : "缺貨"}
+                            </span>
+                          )}
                         </div>
 
-                        {/* Title + Meta + Generate Button */}
-                        <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <h3 className="text-[13px] font-medium leading-snug text-slate-900">
-                              <a
-                                href={item.productUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="block break-words hover:text-sky-700 hover:underline"
-                              >
-                                {item.title}
-                              </a>
-                            </h3>
+                        {/* Layer 2: Compact 2-Line Clamped Title */}
+                        <h3 className="text-[13px] font-medium leading-snug text-slate-900">
+                          <a
+                            href={item.productUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={item.title}
+                            className="line-clamp-2 break-words hover:text-sky-700 hover:underline"
+                          >
+                            {item.title}
+                          </a>
+                        </h3>
 
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
-                              {typeof item.averageRating === "number" && item.averageRating > 0 && (
-                                <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
-                                  <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                                  <span>{item.averageRating.toFixed(1)}</span>
-                                  {typeof item.reviewCount === "number" && item.reviewCount > 0 && (
-                                    <span className="font-normal text-slate-400">
-                                      ({item.reviewCount.toLocaleString()})
-                                    </span>
-                                  )}
-                                </span>
-                              )}
-                              {flagZh && (
-                                <span className="rounded-md border border-amber-200/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                                  {flagZh}
-                                </span>
-                              )}
+                        {/* Layer 3: Curated Signals + Generate Button on the Same Row */}
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                            {typeof item.averageRating === "number" && item.averageRating > 0 && (
+                              <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
+                                <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                                <span>{item.averageRating.toFixed(1)}</span>
+                                {typeof item.reviewCount === "number" && item.reviewCount > 0 && (
+                                  <span className="font-normal text-slate-400">
+                                    ({item.reviewCount.toLocaleString()})
+                                  </span>
+                                )}
+                              </span>
+                            )}
+                            {flagZh && (
+                              <span
+                                title={flagZh}
+                                className="rounded border border-amber-200/80 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-800"
+                              >
+                                {flagZh.replace(/\s*人購買$/, "")}
+                              </span>
+                            )}
+                            {!item.soldByWalmart && item.sellerName && (
+                              <span
+                                title={`賣家：${item.sellerName}`}
+                                className="max-w-[120px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600"
+                              >
+                                {item.sellerName}
+                              </span>
+                            )}
+                            {pubCount > 0 && (
                               <span
                                 title={
-                                  pubCount > 0 && lastPubIso
+                                  lastPubIso
                                     ? `最近一次發佈：${formatVancouverTime(lastPubIso)}`
-                                    : "此商品尚未有發佈記錄"
+                                    : `已發佈 ${pubCount} 次`
                                 }
-                                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-medium ${
-                                  pubCount > 0
-                                    ? "border-emerald-200/80 bg-emerald-50 text-emerald-700"
-                                    : "border-slate-200/70 bg-slate-50 text-slate-500"
-                                }`}
+                                className="inline-flex items-center gap-1 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700"
                               >
                                 <Send className="h-2.5 w-2.5 shrink-0" />
-                                <span>已發佈 {pubCount} 次</span>
+                                <span>已發 {pubCount} 次</span>
                               </span>
-                            </div>
+                            )}
                           </div>
 
-                          <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => onOpenWalmartEditor(item)}
-                              title="以此 Walmart 商品生成 Threads 帖文"
-                              aria-label="以此 Walmart 商品生成 Threads 帖文"
-                              className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
-                            >
-                              <Sparkles className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onOpenWalmartEditor(item)}
+                            title="以此 Walmart 商品生成 Threads 帖文"
+                            aria-label="以此 Walmart 商品生成 Threads 帖文"
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
                     </article>

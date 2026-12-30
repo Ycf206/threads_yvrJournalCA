@@ -1029,9 +1029,18 @@ export function AmazonEditorModal({
                           </span>
                         )}
                         {refAsin && (
-                          <span className="font-mono text-[10px] text-slate-500">
-                            ASIN: {refAsin}
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(refAsin);
+                              notify("success", `已複製 ASIN：${refAsin}`);
+                            }}
+                            title="點擊複製 ASIN"
+                            aria-label={`複製 ASIN ${refAsin}`}
+                            className="rounded px-1 py-0.5 font-mono text-[10px] text-slate-500 transition hover:bg-amber-200/60 hover:text-slate-900 active:scale-95"
+                          >
+                            {refAsin}
+                          </button>
                         )}
                       </div>
 
