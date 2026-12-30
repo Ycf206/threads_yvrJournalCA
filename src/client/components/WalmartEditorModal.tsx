@@ -8,14 +8,11 @@ import {
   RotateCcw,
   Send,
   Sparkles,
-  Star,
   Store,
-  Tag,
   X,
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
-  formatWalmartFlagZh,
   type Channel,
   type WalmartClearanceItem,
 } from "../../shared/types";
@@ -43,12 +40,10 @@ interface WalmartEditorModalProps {
 }
 
 interface WalmartStructuredFields {
-  usItemId: string;
   currentPrice: string;
   originalPrice: string;
   savingsAmount: string;
   discountPercent: string;
-  flag: string;
   sellerName: string;
 }
 
@@ -99,12 +94,10 @@ function buildInitialFieldsFromItem(item: WalmartClearanceItem): WalmartStructur
       : "";
 
   return {
-    usItemId: item.usItemId ?? "",
     currentPrice: curDisplay,
     originalPrice: wasDisplay,
     savingsAmount: savingsDisplay,
     discountPercent,
-    flag: formatWalmartFlagZh(item.flag) ?? "",
     sellerName: item.soldByWalmart ? "Walmart Canada 官方自營" : item.sellerName ?? "",
   };
 }
@@ -291,7 +284,7 @@ export function WalmartEditorModal({
       const res = await api.generateWalmartPost({
         item: {
           ...item,
-          usItemId: fields.usItemId.trim() || item.usItemId,
+          usItemId: item.usItemId,
           title: productTitle.trim(),
           productUrl: cleanProductUrl || item.productUrl,
           imageUrl: cleanImageUrl || null,
@@ -302,7 +295,7 @@ export function WalmartEditorModal({
           savingsAmount: parsedSav ?? item.savingsAmount,
           savingsDisplay: fields.savingsAmount.trim() || null,
           discountPercent: parsedPct ?? null,
-          flag: fields.flag.trim() || null,
+          flag: item.flag ?? null,
           sellerName: fields.sellerName.trim() || item.sellerName,
         },
         channelId: selectedChannel?.id ?? null,
@@ -362,7 +355,7 @@ export function WalmartEditorModal({
           source_type: "clearance",
           product_title: productTitle.trim() || item.title,
           product_url: cleanProductUrl || item.productUrl,
-          item_id: fields.usItemId.trim() || item.usItemId,
+          item_id: item.usItemId,
         },
       });
 
@@ -408,7 +401,6 @@ export function WalmartEditorModal({
     item.title,
     item.productUrl,
     item.usItemId,
-    fields.usItemId,
     notify,
     onPublished,
     onClose,
@@ -555,7 +547,7 @@ export function WalmartEditorModal({
                     />
                   </a>
                 )}
-                <div className="min-w-0 flex-1 space-y-1">
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
                     {fields.discountPercent && (
                       <span className="inline-flex items-center rounded-md bg-rose-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
@@ -577,33 +569,9 @@ export function WalmartEditorModal({
                         省 {fields.savingsAmount}
                       </span>
                     )}
-                    {fields.usItemId && (
+                    {item.usItemId && (
                       <span className="font-mono text-[10px] text-slate-500">
-                        ID: {fields.usItemId}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                    {item.soldByWalmart && (
-                      <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800">
-                        Sold by Walmart
-                      </span>
-                    )}
-                    {fields.flag && (
-                      <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800">
-                        <Tag className="h-2.5 w-2.5" />
-                        {fields.flag}
-                      </span>
-                    )}
-                    {typeof item.averageRating === "number" && item.averageRating > 0 && (
-                      <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700">
-                        <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                        {item.averageRating.toFixed(1)}
-                        {typeof item.reviewCount === "number" && item.reviewCount > 0 && (
-                          <span className="font-normal text-slate-400">
-                            ({item.reviewCount.toLocaleString()})
-                          </span>
-                        )}
+                        ID: {item.usItemId}
                       </span>
                     )}
                   </div>
@@ -722,21 +690,15 @@ export function WalmartEditorModal({
                 </div>
               </div>
 
-              {/* Structured Product Info, Price & Popularity Grid */}
+              {/* Structured Price & Discount Grid */}
               <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-700">
-                    商品價格、折扣與熱度資料
+                    商品價格與折扣資料
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  <WalmartFieldInput
-                    label="商品 ID (usItemId)"
-                    value={fields.usItemId}
-                    onChange={(v) => updateField("usItemId", v)}
-                    mono
-                  />
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <WalmartFieldInput
                     label="現價"
                     value={fields.currentPrice}
@@ -764,12 +726,6 @@ export function WalmartEditorModal({
                     onChange={(v) => updateField("discountPercent", v)}
                     placeholder="例：73% OFF"
                     mono
-                  />
-                  <WalmartFieldInput
-                    label="熱度標籤"
-                    value={fields.flag}
-                    onChange={(v) => updateField("flag", v)}
-                    placeholder="例：上月 500+ 人購買"
                   />
                 </div>
               </div>

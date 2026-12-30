@@ -1,11 +1,9 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
-  Award,
   CheckCircle2,
   Eraser,
   ExternalLink,
-  Flame,
   ImagePlus,
   Link2,
   Loader2,
@@ -925,18 +923,12 @@ export function AmazonEditorModal({
                   structuredFields.savingsAmount.trim() ||
                   resolvedCreatorsItem?.savingsAmountDisplay ||
                   null;
-                const refSeller =
-                  resolvedCreatorsItem?.merchantName?.trim() ||
-                  deal?.merchant_name?.trim() ||
-                  null;
-                const refIsAmazonSeller = Boolean(refSeller && /amazon/i.test(refSeller));
-                const refDealBadge =
-                  resolvedCreatorsItem?.dealBadge || deal?.deal_badge || null;
                 const refClaimed = resolvedCreatorsItem?.dealPercentClaimed ?? null;
                 const refRating = resolvedCreatorsItem?.starRating ?? null;
                 const refReviews = resolvedCreatorsItem?.reviewCount ?? null;
-                const refSalesRank = resolvedCreatorsItem?.salesRank ?? null;
-                const refSalesCat = resolvedCreatorsItem?.salesRankCategory ?? null;
+                const hasRow2 =
+                  (typeof refClaimed === "number" && refClaimed > 0) ||
+                  (typeof refRating === "number" && refRating > 0);
                 const refExternalUrl =
                   resolvedCreatorsItem?.detailPageUrl ||
                   deal?.affiliate_url ||
@@ -1043,50 +1035,26 @@ export function AmazonEditorModal({
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
-                        {refSeller && (
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] ${
-                              refIsAmazonSeller
-                                ? "bg-amber-200/80 font-semibold text-amber-900"
-                                : "bg-slate-200/70 font-medium text-slate-700"
-                            }`}
-                          >
-                            {refIsAmazonSeller ? "Sold by Amazon.ca" : refSeller}
-                          </span>
-                        )}
-                        {refDealBadge && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
-                            <Flame className="h-2.5 w-2.5" />
-                            {refDealBadge}
-                          </span>
-                        )}
-                        {typeof refClaimed === "number" && refClaimed > 0 && (
-                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
-                            已搶購 {Math.round(refClaimed)}%
-                          </span>
-                        )}
-                        {typeof refRating === "number" && refRating > 0 && (
-                          <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700">
-                            <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
-                            {refRating.toFixed(1)}
-                            {typeof refReviews === "number" && refReviews > 0 && (
-                              <span className="font-normal text-slate-400">
-                                ({refReviews.toLocaleString()})
-                              </span>
-                            )}
-                          </span>
-                        )}
-                        {typeof refSalesRank === "number" && refSalesRank > 0 && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-white/80 border border-amber-200/80 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
-                            <Award className="h-2.5 w-2.5 text-amber-600 shrink-0" />
-                            <span className="truncate max-w-[180px]">
-                              暢銷 #{refSalesRank.toLocaleString()}
-                              {refSalesCat ? ` · ${refSalesCat}` : ""}
+                      {hasRow2 && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                          {typeof refClaimed === "number" && refClaimed > 0 && (
+                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+                              已搶購 {Math.round(refClaimed)}%
                             </span>
-                          </span>
-                        )}
-                      </div>
+                          )}
+                          {typeof refRating === "number" && refRating > 0 && (
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700">
+                              <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                              {refRating.toFixed(1)}
+                              {typeof refReviews === "number" && refReviews > 0 && (
+                                <span className="font-normal text-slate-400">
+                                  ({refReviews.toLocaleString()})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
