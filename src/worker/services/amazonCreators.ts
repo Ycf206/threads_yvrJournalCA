@@ -40,17 +40,20 @@ export const CREATORS_DEFAULT_RESOURCES = [
   "parentASIN",
 ] as const;
 
-// Leaner resource projection for search list cards to reduce Amazon Creators API payload & TTFB
+// Resource projection for search list cards (includes HD image & seller info for rich cards)
 export const CREATORS_SEARCH_RESOURCES = [
   "browseNodeInfo.browseNodes.salesRank",
   "browseNodeInfo.websiteSalesRank",
+  "images.primary.large",
   "images.primary.medium",
   "itemInfo.title",
+  "itemInfo.byLineInfo",
   "itemInfo.features",
   "offersV2.listings.price",
   "offersV2.listings.availability",
   "offersV2.listings.dealDetails",
   "offersV2.listings.isBuyBoxWinner",
+  "offersV2.listings.merchantInfo",
 ] as const;
 
 const AMAZON_CA_SEARCH_INDEX_SET = new Set<string>(AMAZON_CA_VALID_SEARCH_INDICES);

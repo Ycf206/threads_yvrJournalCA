@@ -940,6 +940,7 @@ export function App() {
                   <Suspense fallback={<TabSkeleton />}>
                     <WalmartTab
                       defaultMinDiscount={status.walmartDefaultMinDiscount}
+                      initialHistoryRetentionDays={status.walmartHistoryRetentionDays}
                       refreshSignal={refreshSignal}
                       onOpenWalmartEditor={handleOpenWalmartEditor}
                       onOpenPostComposer={openPostComposer}

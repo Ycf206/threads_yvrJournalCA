@@ -4,6 +4,7 @@ import {
   type AmazonPublishSourceType,
   type Channel,
   type Post,
+  type WalmartPublishSourceType,
 } from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { getVancouverDateString } from "../lib/time";
@@ -17,6 +18,8 @@ import {
   detectChannelIdFromText,
   publishThreadChainToThreads,
 } from "./threads";
+import { extractWalmartItemIdFromUrl } from "./walmart";
+import { ensureWalmartHistoryTable } from "./walmartHistory";
 
 export interface DirectPublishPayload {
   content?: string;
@@ -30,6 +33,17 @@ export interface DirectPublishPayload {
     asin?: string | null;
     extra_items?: Array<{
       asin?: string | null;
+      product_title?: string | null;
+      product_url?: string | null;
+    }>;
+  } | null;
+  walmart_publish?: {
+    source_type?: WalmartPublishSourceType;
+    product_title?: string | null;
+    product_url?: string | null;
+    item_id?: string | null;
+    extra_items?: Array<{
+      item_id?: string | null;
       product_title?: string | null;
       product_url?: string | null;
     }>;
@@ -488,6 +502,90 @@ export async function executeDirectPublish(
         console.error(
           JSON.stringify({
             message: "amazon_publish_history insert failed",
+            error: histErr instanceof Error ? histErr.message : String(histErr),
+          })
+        );
+      }
+    }
+
+    const walmartPublishMeta =
+      body.walmart_publish && typeof body.walmart_publish === "object" ? body.walmart_publish : null;
+    if (walmartPublishMeta) {
+      try {
+        await ensureWalmartHistoryTable(db);
+        const rawSource = walmartPublishMeta.source_type;
+        const sourceType: WalmartPublishSourceType =
+          rawSource === "roundup" ? "roundup" : "clearance";
+
+        const extraItems = Array.isArray(walmartPublishMeta.extra_items)
+          ? walmartPublishMeta.extra_items.filter(
+              (item) => item && (item.item_id?.trim() || item.product_title?.trim())
+            )
+          : [];
+
+        const historyRowsToInsert: Array<{
+          itemId: string | null;
+          title: string;
+          url: string | null;
+        }> = [];
+
+        if (extraItems.length > 0) {
+          for (const item of extraItems.slice(0, 10)) {
+            const itemId = item.item_id?.trim().toUpperCase() || null;
+            const title =
+              item.product_title?.trim().slice(0, 300) ||
+              (itemId ? `Walmart ${itemId}` : "Walmart 清倉商品");
+            const url =
+              item.product_url?.trim() ||
+              (itemId ? `https://www.walmart.ca/en/ip/${encodeURIComponent(itemId)}` : null);
+            historyRowsToInsert.push({ itemId, title, url });
+          }
+        } else {
+          const itemId =
+            walmartPublishMeta.item_id?.trim()?.toUpperCase() ||
+            extractWalmartItemIdFromUrl(walmartPublishMeta.product_url || trimmedSourceUrl) ||
+            null;
+          const productTitle =
+            walmartPublishMeta.product_title?.trim().slice(0, 300) ||
+            rawBody
+              .split("\n")
+              .map((line) => line.trim())
+              .find(Boolean)
+              ?.slice(0, 200) ||
+            "Walmart 清倉商品";
+          const productUrl =
+            walmartPublishMeta.product_url?.trim() ||
+            trimmedSourceUrl ||
+            (itemId ? `https://www.walmart.ca/en/ip/${encodeURIComponent(itemId)}` : null);
+          historyRowsToInsert.push({ itemId, title: productTitle, url: productUrl });
+        }
+
+        const histStmt = db.prepare(
+          `INSERT INTO walmart_publish_history (
+            id, source_type, item_id, product_title, product_url,
+            threads_post_id, threads_permalink, post_id, published_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        await db.batch(
+          historyRowsToInsert.map((entry) =>
+            histStmt.bind(
+              `wmh_${crypto.randomUUID()}`,
+              sourceType,
+              entry.itemId,
+              entry.title,
+              entry.url,
+              published.threadsPostId,
+              published.permalink,
+              postId,
+              now,
+              now
+            )
+          )
+        );
+      } catch (histErr) {
+        console.error(
+          JSON.stringify({
+            message: "walmart_publish_history insert failed",
             error: histErr instanceof Error ? histErr.message : String(histErr),
           })
         );

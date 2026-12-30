@@ -1,5 +1,6 @@
 import type { WalmartClearanceItem, WalmartClearanceResponse } from "../../shared/types";
 import { writeLog } from "../lib/logger";
+import { getWalmartPublishCountsByItemId } from "./walmartHistory";
 
 export const WALMART_CLEARANCE_URL = "https://www.walmart.ca/en/shop/clearance/6000204800999";
 const WALMART_BASE_URL = "https://www.walmart.ca";
@@ -111,14 +112,29 @@ function normalizeWalmartProductUrl(canonicalUrl: unknown, usItemId: string): st
   return `${WALMART_BASE_URL}/en/ip/${encodeURIComponent(usItemId)}`;
 }
 
-function normalizeWalmartImageUrl(raw: unknown): string | null {
+export function normalizeWalmartImageUrl(raw: unknown): string | null {
   const str = typeof raw === "string" ? raw.trim() : "";
   if (!str) return null;
-  if (str.startsWith("//")) return `https:${str}`;
-  if (/^https?:\/\//i.test(str)) {
-    return str.replace(/^http:\/\//i, "https://");
+  const withProto = str.startsWith("//")
+    ? `https:${str}`
+    : /^http:\/\//i.test(str)
+      ? str.replace(/^http:\/\//i, "https://")
+      : str;
+  if (!/^https:\/\//i.test(withProto)) return null;
+  try {
+    const parsed = new URL(withProto);
+    // Walmart embeds ?odnHeight=180&odnWidth=180&odnBg=FFFFFF (tiny ~3 KB blurry thumbnails);
+    // stripping odn* query params serves the crisp original HD image (~120 KB+) from Walmart CDN.
+    if (/walmartimages\./i.test(parsed.hostname)) {
+      parsed.searchParams.delete("odnHeight");
+      parsed.searchParams.delete("odnWidth");
+      parsed.searchParams.delete("odnBg");
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch {
+    return withProto;
   }
-  return null;
 }
 
 export function extractWalmartItemIdFromUrl(url: string | null | undefined): string | null {
@@ -318,36 +334,13 @@ function parseCachedItems(payloadJson: string | null | undefined): WalmartCleara
   if (!payloadJson) return [];
   try {
     const parsed = JSON.parse(payloadJson);
-    return Array.isArray(parsed) ? (parsed as WalmartClearanceItem[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    return (parsed as WalmartClearanceItem[]).map((it) => ({
+      ...it,
+      imageUrl: normalizeWalmartImageUrl(it.imageUrl),
+    }));
   } catch {
     return [];
-  }
-}
-
-export async function getWalmartPublishedCounts(
-  db: D1Database
-): Promise<Record<string, number>> {
-  try {
-    const { results } = await db
-      .prepare(
-        `SELECT source_url
-           FROM posts
-          WHERE status = 'published'
-            AND source_url LIKE '%walmart.ca%'
-          ORDER BY published_at DESC
-          LIMIT 500`
-      )
-      .all<{ source_url: string | null }>();
-
-    const counts: Record<string, number> = {};
-    for (const row of results) {
-      const id = extractWalmartItemIdFromUrl(row.source_url);
-      if (!id) continue;
-      counts[id] = (counts[id] ?? 0) + 1;
-    }
-    return counts;
-  } catch {
-    return {};
   }
 }
 
@@ -357,13 +350,13 @@ export async function getWalmartPublishedCounts(
  */
 export async function fetchWalmartClearance(
   db: D1Database,
-  options?: { force?: boolean }
+  options?: { force?: boolean; retentionDays?: number }
 ): Promise<WalmartClearanceResponse> {
   await ensureWalmartCacheTable(db);
   const force = Boolean(options?.force);
   const nowMs = Date.now();
 
-  const [cacheRow, publishedCounts] = await Promise.all([
+  const [cacheRow, historyStats] = await Promise.all([
     db
       .prepare(
         `SELECT cache_key, payload_json, fetched_at, expires_at, cooldown_until, last_error
@@ -373,8 +366,10 @@ export async function fetchWalmartClearance(
       .bind(WALMART_CACHE_KEY)
       .first<WalmartCacheRow>()
       .catch(() => null),
-    getWalmartPublishedCounts(db),
+    getWalmartPublishCountsByItemId(db, { retentionDays: options?.retentionDays }),
   ]);
+  const publishedCounts = historyStats.counts;
+  const lastPublishedAt = historyStats.lastPublishedAt;
 
   const cachedItems = parseCachedItems(cacheRow?.payload_json);
   const fetchedAtMs = cacheRow?.fetched_at ? Date.parse(cacheRow.fetched_at) : NaN;
@@ -393,6 +388,7 @@ export async function fetchWalmartClearance(
       ok: true,
       items: cachedItems,
       publishedCounts,
+      lastPublishedAt,
       cached: true,
       stale: false,
       fetchedAt: cacheRow?.fetched_at ?? null,
@@ -415,6 +411,7 @@ export async function fetchWalmartClearance(
       ok: true,
       items: cachedItems,
       publishedCounts,
+      lastPublishedAt,
       cached: true,
       stale: false,
       fetchedAt: cacheRow?.fetched_at ?? null,
@@ -432,6 +429,7 @@ export async function fetchWalmartClearance(
       ok: cachedItems.length > 0,
       items: cachedItems,
       publishedCounts,
+      lastPublishedAt,
       cached: cachedItems.length > 0,
       stale: cachedItems.length > 0,
       fetchedAt: cacheRow?.fetched_at ?? null,
@@ -517,6 +515,7 @@ export async function fetchWalmartClearance(
         ok: true,
         items: parsed.items,
         publishedCounts,
+        lastPublishedAt,
         cached: false,
         stale: false,
         fetchedAt: fetchedAtIso,
@@ -576,6 +575,7 @@ export async function fetchWalmartClearance(
     ok: cachedItems.length > 0,
     items: cachedItems,
     publishedCounts,
+    lastPublishedAt,
     cached: cachedItems.length > 0,
     stale: cachedItems.length > 0,
     fetchedAt: cacheRow?.fetched_at ?? null,

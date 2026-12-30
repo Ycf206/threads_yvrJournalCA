@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_TOPIC_TAG,
+  formatWalmartFlagZh,
   type Channel,
   type WalmartClearanceItem,
 } from "../../shared/types";
@@ -48,7 +49,6 @@ interface WalmartStructuredFields {
   savingsAmount: string;
   discountPercent: string;
   flag: string;
-  ratingText: string;
   sellerName: string;
 }
 
@@ -84,15 +84,6 @@ function parsePriceNumber(raw: string | null | undefined): number | null {
   return Number.isFinite(num) && num > 0 ? Math.round(num * 100) / 100 : null;
 }
 
-function formatRatingSummary(item: WalmartClearanceItem): string {
-  if (typeof item.averageRating !== "number" || item.averageRating <= 0) return "";
-  const ratingStr = `${item.averageRating.toFixed(1)} / 5`;
-  if (typeof item.reviewCount === "number" && item.reviewCount > 0) {
-    return `${ratingStr}（${item.reviewCount.toLocaleString()} 則評價）`;
-  }
-  return ratingStr;
-}
-
 function buildInitialFieldsFromItem(item: WalmartClearanceItem): WalmartStructuredFields {
   const curDisplay =
     item.priceDisplay ?? (item.priceAmount !== null ? `$${item.priceAmount.toFixed(2)}` : "");
@@ -113,8 +104,7 @@ function buildInitialFieldsFromItem(item: WalmartClearanceItem): WalmartStructur
     originalPrice: wasDisplay,
     savingsAmount: savingsDisplay,
     discountPercent,
-    flag: item.flag ?? "",
-    ratingText: formatRatingSummary(item),
+    flag: formatWalmartFlagZh(item.flag) ?? "",
     sellerName: item.soldByWalmart ? "Walmart Canada 官方自營" : item.sellerName ?? "",
   };
 }
@@ -160,7 +150,7 @@ export function WalmartEditorModal({
 }: WalmartEditorModalProps) {
   const [productUrl, setProductUrl] = useState(() => item.productUrl ?? "");
   const [productTitle, setProductTitle] = useState(() => item.title ?? "");
-  const [imageUrl, setImageUrl] = useState(() => item.imageUrl ?? "");
+  const cleanImageUrl = item.imageUrl?.trim() ?? "";
   const [fields, setFields] = useState<WalmartStructuredFields>(() =>
     buildInitialFieldsFromItem(item)
   );
@@ -220,6 +210,7 @@ export function WalmartEditorModal({
     detectedUrl: firstUrlInText,
     enabled: effectiveMediaType === "TEXT",
     fallbackTitle: productTitle.trim() || undefined,
+    fallbackImageUrl: cleanImageUrl || null,
   });
 
   const previewReplyItems = useMemo<PreviewReplyItem[]>(
@@ -237,7 +228,6 @@ export function WalmartEditorModal({
     [effectiveLinkInFirstReply, cleanProductUrl]
   );
 
-  const cleanImageUrl = imageUrl.trim();
   const isMainImageAttached = useMemo(
     () => Boolean(cleanImageUrl && media.images.some((img) => img.url === cleanImageUrl)),
     [cleanImageUrl, media.images]
@@ -276,7 +266,6 @@ export function WalmartEditorModal({
     media.handleClearAllImages();
     setProductUrl(item.productUrl ?? "");
     setProductTitle(item.title ?? "");
-    setImageUrl(item.imageUrl ?? "");
     setThumbFailed(false);
     setFields(buildInitialFieldsFromItem(item));
     setExtraNotes("");
@@ -369,6 +358,12 @@ export function WalmartEditorModal({
         source_url: cleanProductUrl || null,
         include_source_url: appendLinkToBody,
         link_in_first_reply: effectiveLinkInFirstReply,
+        walmart_publish: {
+          source_type: "clearance",
+          product_title: productTitle.trim() || item.title,
+          product_url: cleanProductUrl || item.productUrl,
+          item_id: fields.usItemId.trim() || item.usItemId,
+        },
       });
 
       media.markCommitted();
@@ -409,6 +404,11 @@ export function WalmartEditorModal({
     cleanProductUrl,
     appendLinkToBody,
     effectiveLinkInFirstReply,
+    productTitle,
+    item.title,
+    item.productUrl,
+    item.usItemId,
+    fields.usItemId,
     notify,
     onPublished,
     onClose,
@@ -766,29 +766,10 @@ export function WalmartEditorModal({
                     mono
                   />
                   <WalmartFieldInput
-                    label="熱度標籤 (flag)"
+                    label="熱度標籤"
                     value={fields.flag}
                     onChange={(v) => updateField("flag", v)}
-                    placeholder="例：500+ bought in past month"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <WalmartFieldInput
-                    label="評分與評價"
-                    value={fields.ratingText}
-                    onChange={(v) => updateField("ratingText", v)}
-                    placeholder="例：4.7 / 5（299 則評價）"
-                  />
-                  <WalmartFieldInput
-                    label="高解析主圖網址"
-                    value={imageUrl}
-                    onChange={(v) => {
-                      setImageUrl(v);
-                      setThumbFailed(false);
-                    }}
-                    placeholder="https://i5.walmartimages.ca/..."
-                    mono
+                    placeholder="例：上月 500+ 人購買"
                   />
                 </div>
               </div>

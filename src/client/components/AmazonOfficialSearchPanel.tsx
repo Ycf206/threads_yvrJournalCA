@@ -7,7 +7,9 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  EyeOff,
   Filter,
+  Flame,
   Layers,
   LayoutGrid,
   Loader2,
@@ -1517,15 +1519,23 @@ export function AmazonOfficialSearchPanel({
                 setPage(1);
               }}
               aria-pressed={hidePublished}
-              title="隱藏發佈記錄中已發佈過的商品"
-              className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+              title={
                 hidePublished
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                  ? `已隱藏已發佈商品${publishedMatchCount > 0 ? `（${publishedMatchCount} 項）` : ""}，點擊顯示全部`
+                  : `隱藏已發佈商品${publishedMatchCount > 0 ? `（本清單有 ${publishedMatchCount} 項已發佈）` : ""}`
+              }
+              aria-label={
+                hidePublished
+                  ? `已隱藏已發佈商品${publishedMatchCount > 0 ? `（${publishedMatchCount} 項）` : ""}`
+                  : "隱藏已發佈商品"
+              }
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
+                hidePublished
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
                   : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
               }`}
             >
-              {hidePublished ? "已隱藏已發佈" : "隱藏已發佈"}
-              {publishedMatchCount > 0 ? ` (${publishedMatchCount})` : ""}
+              <EyeOff className="h-4 w-4" />
             </button>
 
             {/* Desktop-only manual refresh button */}
@@ -1811,6 +1821,24 @@ export function AmazonOfficialSearchPanel({
                   typeof item.starRating === "number" && item.starRating > 0;
                 const hasSalesRank =
                   typeof item.salesRank === "number" && item.salesRank > 0;
+                const hasClaimed =
+                  typeof item.dealPercentClaimed === "number" && item.dealPercentClaimed > 0;
+                const sellerLabel = item.merchantName?.trim() || null;
+                const isAmazonSeller = Boolean(
+                  sellerLabel && /amazon/i.test(sellerLabel)
+                );
+                const computedSavingsDisplay = (() => {
+                  if (item.savingsAmountDisplay?.trim()) return item.savingsAmountDisplay.trim();
+                  if (typeof item.priceAmount === "number" && item.savingBasisDisplay) {
+                    const origNum = Number.parseFloat(
+                      item.savingBasisDisplay.replace(/[^0-9.]/g, "")
+                    );
+                    if (Number.isFinite(origNum) && origNum > item.priceAmount) {
+                      return `$${(origNum - item.priceAmount).toFixed(2)}`;
+                    }
+                  }
+                  return null;
+                })();
                 const asinKey = item.asin.trim().toUpperCase();
                 const publishCount = publishCounts[asinKey] ?? 0;
                 const lastPublishedAt = lastPublishedAtByAsin[asinKey];
@@ -1836,7 +1864,7 @@ export function AmazonOfficialSearchPanel({
                         onChange={() => toggleRoundupItem(item)}
                         title="勾選加入特價合輯（2–5 件）"
                         aria-label={`勾選 ${item.title} 加入特價合輯`}
-                        className="mt-1 h-4 w-4 shrink-0 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        className="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                       />
                     )}
                     {showImg && (
@@ -1859,14 +1887,27 @@ export function AmazonOfficialSearchPanel({
                     )}
 
                     <div className="min-w-0 flex-1 space-y-1.5">
+                      {/* Price & Badges Row (aligned with Walmart's clean layout) */}
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         {typeof item.savingsPercent === "number" && item.savingsPercent >= 1 && (
                           <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
                             -{Math.round(item.savingsPercent)}%
                           </span>
                         )}
+                        {sellerLabel && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] leading-none ${
+                              isAmazonSeller
+                                ? "bg-amber-100 font-semibold text-amber-800"
+                                : "bg-slate-100 font-medium text-slate-600"
+                            }`}
+                          >
+                            {isAmazonSeller ? "Sold by Amazon.ca" : sellerLabel}
+                          </span>
+                        )}
                         {item.dealBadge && (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800">
+                          <span className="inline-flex items-center gap-0.5 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-orange-800">
+                            <Flame className="h-2.5 w-2.5" />
                             {item.dealBadge}
                           </span>
                         )}
@@ -1883,6 +1924,11 @@ export function AmazonOfficialSearchPanel({
                         {item.savingBasisDisplay && (
                           <span className="font-mono text-[11px] text-slate-400 line-through">
                             {item.savingBasisDisplay}
+                          </span>
+                        )}
+                        {computedSavingsDisplay && (
+                          <span className="font-mono text-[10px] font-medium text-rose-600">
+                            省 {computedSavingsDisplay}
                           </span>
                         )}
                         <span className="ml-auto font-mono text-[10px] text-slate-400">
@@ -1912,6 +1958,16 @@ export function AmazonOfficialSearchPanel({
                                     ({item.reviewCount.toLocaleString()})
                                   </span>
                                 )}
+                              </span>
+                            )}
+                            {item.brand && (
+                              <span className="rounded-md border border-slate-200/80 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                {item.brand}
+                              </span>
+                            )}
+                            {hasClaimed && (
+                              <span className="rounded-md border border-rose-200/80 bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+                                已搶購 {Math.round(item.dealPercentClaimed!)}%
                               </span>
                             )}
                             {hasSalesRank && (

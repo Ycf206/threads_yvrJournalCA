@@ -1,10 +1,12 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  Award,
   CheckCircle2,
   Eraser,
   ExternalLink,
   Flame,
+  ImagePlus,
   Link2,
   Loader2,
   RefreshCw,
@@ -13,6 +15,7 @@ import {
   Send,
   ShoppingBag,
   Sparkles,
+  Star,
   X,
 } from "lucide-react";
 import {
@@ -509,10 +512,43 @@ export function AmazonEditorModal({
     [deferredPreviewText]
   );
 
+  const resolvedCreatorsItem = liveVerify.item ?? deal?.creators_item ?? null;
+  const resolvedImageUrl = (resolvedCreatorsItem?.imageUrl ?? deal?.image_url ?? "").trim();
+  const [thumbFailed, setThumbFailed] = useState(false);
+
+  useEffect(() => {
+    setThumbFailed(false);
+  }, [resolvedImageUrl]);
+
+  const isMainImageAttached = useMemo(
+    () => Boolean(resolvedImageUrl && media.images.some((img) => img.url === resolvedImageUrl)),
+    [resolvedImageUrl, media.images]
+  );
+
+  const handleAttachMainImage = useCallback(() => {
+    if (!/^https?:\/\//i.test(resolvedImageUrl)) return;
+    if (isMainImageAttached) {
+      notify("info", "商品主圖已加入帖文圖片中");
+      return;
+    }
+    const asinTag = resolvedCreatorsItem?.asin || deal?.asin || "item";
+    media.setImages((prev) => [
+      {
+        id: `amazon-${asinTag}-${Date.now()}`,
+        url: resolvedImageUrl,
+        r2Key: null,
+        sizeKb: null,
+      },
+      ...prev.filter((img) => img.url !== resolvedImageUrl),
+    ]);
+    notify("success", "已將商品高解析主圖加入帖文");
+  }, [resolvedImageUrl, isMainImageAttached, resolvedCreatorsItem?.asin, deal?.asin, media, notify]);
+
   const linkPreview = useLinkPreview({
     detectedUrl: firstUrlInText,
     enabled: effectiveMediaType === "TEXT",
     fallbackTitle: productTitle.trim() || undefined,
+    fallbackImageUrl: resolvedImageUrl || null,
   });
 
   const previewReplyItems = useMemo<PreviewReplyItem[]>(
@@ -871,131 +907,241 @@ export function AmazonEditorModal({
                 </form>
               )}
 
-              {/* Quick Deal Reference Strip */}
-              {deal && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2">
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    {liveVerify.status !== "idle" &&
-                      (() => {
-                        const isPriceChangedOrOos =
-                          liveVerify.status === "verified" &&
-                          Boolean(liveVerify.item) &&
-                          (liveVerify.isOutOfStock ||
-                            liveVerify.priceStatus === "increased" ||
-                            liveVerify.priceStatus === "decreased");
-                        const tooltipText =
-                          liveVerify.status === "loading"
-                            ? "正在核對最新價格與商品資料..."
-                            : liveVerify.status === "verified" && liveVerify.item
-                              ? liveVerify.isOutOfStock
-                                ? "缺貨／暫無售價，建議確認後再發佈"
-                                : liveVerify.priceStatus === "increased"
-                                  ? `價格有變動（較清單上漲：${deal.current_price ?? "—"} → ${liveVerify.item.priceDisplay ?? "—"}）`
-                                  : liveVerify.priceStatus === "decreased"
-                                    ? `價格有變動（較清單更低：${deal.current_price ?? "—"} → ${liveVerify.item.priceDisplay ?? "—"}）`
-                                    : liveVerify.priceStatus === "matched"
-                                      ? `最新價格相符（${liveVerify.item.priceDisplay ?? "已驗證"}）`
-                                      : `已核對最新價格（${liveVerify.item.priceDisplay ?? "已驗證"}）`
-                              : liveVerify.message || "無法核對即時價格，目前使用基礎資料";
+              {/* Quick Deal Reference Strip (upgraded to match Walmart blue strip) */}
+              {(deal || resolvedCreatorsItem) && (() => {
+                const refAsin = resolvedCreatorsItem?.asin || deal?.asin || null;
+                const refPct = resolvedCreatorsItem?.savingsPercent ?? deal?.discount_pct ?? null;
+                const refCurPrice =
+                  structuredFields.currentPrice.trim() ||
+                  resolvedCreatorsItem?.priceDisplay ||
+                  deal?.current_price ||
+                  null;
+                const refOrigPrice =
+                  structuredFields.originalPrice.trim() ||
+                  resolvedCreatorsItem?.savingBasisDisplay ||
+                  deal?.original_price ||
+                  null;
+                const refSavings =
+                  structuredFields.savingsAmount.trim() ||
+                  resolvedCreatorsItem?.savingsAmountDisplay ||
+                  null;
+                const refSeller =
+                  resolvedCreatorsItem?.merchantName?.trim() ||
+                  deal?.merchant_name?.trim() ||
+                  null;
+                const refIsAmazonSeller = Boolean(refSeller && /amazon/i.test(refSeller));
+                const refDealBadge =
+                  resolvedCreatorsItem?.dealBadge || deal?.deal_badge || null;
+                const refClaimed = resolvedCreatorsItem?.dealPercentClaimed ?? null;
+                const refRating = resolvedCreatorsItem?.starRating ?? null;
+                const refReviews = resolvedCreatorsItem?.reviewCount ?? null;
+                const refSalesRank = resolvedCreatorsItem?.salesRank ?? null;
+                const refSalesCat = resolvedCreatorsItem?.salesRankCategory ?? null;
+                const refExternalUrl =
+                  resolvedCreatorsItem?.detailPageUrl ||
+                  deal?.affiliate_url ||
+                  deal?.amazon_url ||
+                  null;
 
-                        return (
-                          <span
-                            tabIndex={0}
-                            aria-label={tooltipText}
-                            className="group relative inline-flex shrink-0 items-center cursor-default outline-none"
-                          >
-                            {liveVerify.status === "loading" ? (
-                              <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                            ) : liveVerify.status === "verified" && liveVerify.item ? (
-                              isPriceChangedOrOos ? (
-                                <AlertCircle
-                                  className={`h-4 w-4 ${
-                                    liveVerify.isOutOfStock ? "text-rose-600" : "text-amber-600"
-                                  }`}
-                                />
-                              ) : (
-                                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                              )
-                            ) : (
-                              <AlertCircle className="h-4 w-4 text-slate-400" />
-                            )}
-                            <span
-                              role="tooltip"
-                              className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100 transition-opacity absolute left-0 top-full z-30 mt-1.5 w-max max-w-[260px] whitespace-normal rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white shadow-lg"
-                            >
-                              {tooltipText}
-                            </span>
-                          </span>
-                        );
-                      })()}
-                    {(liveVerify.item?.savingsPercent ?? deal.discount_pct) &&
-                      (liveVerify.item?.savingsPercent ?? deal.discount_pct ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-0.5 rounded-md bg-rose-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
-                          -{Math.round(liveVerify.item?.savingsPercent ?? deal.discount_pct ?? 0)}%
-                        </span>
-                      )}
-                    {(liveVerify.item?.dealBadge ?? deal.deal_badge) && (
-                      <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-600 px-1.5 py-0.5 text-[11px] font-semibold text-white">
-                        <Flame className="h-3 w-3" />
-                        {liveVerify.item?.dealBadge ?? deal.deal_badge}
-                      </span>
-                    )}
-                    {(liveVerify.item?.priceDisplay ?? deal.current_price) && (
-                      <span className="font-mono font-bold text-emerald-700">
-                        {liveVerify.item?.priceDisplay ?? deal.current_price}
-                      </span>
-                    )}
-                    {(liveVerify.item?.savingBasisDisplay ?? deal.original_price) && (
-                      <span className="font-mono text-slate-400 line-through">
-                        {liveVerify.item?.savingBasisDisplay ?? deal.original_price}
-                      </span>
-                    )}
-                    {deal.asin && (
-                      <span className="font-mono text-[10px] text-slate-500">{deal.asin}</span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {deal.asin && creatorsState.status === "active" && (
-                      <button
-                        type="button"
-                        disabled={liveVerify.status === "loading"}
-                        onClick={() =>
-                          void runLiveVerifyForAsin(deal.asin!, {
-                            silent: false,
-                            forceApply: true,
-                          })
-                        }
-                        title="透過 Amazon API 重新核對即時價錢與標題"
-                        aria-label="重新核對即時價錢與標題"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-300 bg-white text-amber-800 hover:bg-amber-100/70 disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${
-                            liveVerify.status === "loading" ? "animate-spin" : ""
-                          }`}
-                        />
-                      </button>
-                    )}
-                    {(liveVerify.item?.detailPageUrl || deal.affiliate_url || deal.amazon_url) && (
+                return (
+                  <div className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
+                    {resolvedImageUrl && !thumbFailed && (
                       <a
-                        href={
-                          liveVerify.item?.detailPageUrl ||
-                          deal.affiliate_url ||
-                          deal.amazon_url ||
-                          "#"
-                        }
+                        href={resolvedImageUrl}
                         target="_blank"
                         rel="noreferrer"
-                        title="開啟 Amazon.ca 商品頁"
-                        aria-label="開啟 Amazon.ca 商品頁"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800"
+                        title="開啟高解析主圖"
+                        className="shrink-0"
                       >
-                        <ExternalLink className="h-3.5 w-3.5" />
+                        <img
+                          src={resolvedImageUrl}
+                          alt={productTitle || deal?.title || "Amazon 商品"}
+                          onError={() => setThumbFailed(true)}
+                          className="h-14 w-14 rounded-lg border border-amber-200/80 bg-white object-contain p-1"
+                        />
                       </a>
                     )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                        {liveVerify.status !== "idle" &&
+                          (() => {
+                            const isPriceChangedOrOos =
+                              liveVerify.status === "verified" &&
+                              Boolean(liveVerify.item) &&
+                              (liveVerify.isOutOfStock ||
+                                liveVerify.priceStatus === "increased" ||
+                                liveVerify.priceStatus === "decreased");
+                            const tooltipText =
+                              liveVerify.status === "loading"
+                                ? "正在核對最新價格與商品資料..."
+                                : liveVerify.status === "verified" && liveVerify.item
+                                  ? liveVerify.isOutOfStock
+                                    ? "缺貨／暫無售價，建議確認後再發佈"
+                                    : liveVerify.priceStatus === "increased"
+                                      ? `價格有變動（較清單上漲：${deal?.current_price ?? "—"} → ${liveVerify.item.priceDisplay ?? "—"}）`
+                                      : liveVerify.priceStatus === "decreased"
+                                        ? `價格有變動（較清單更低：${deal?.current_price ?? "—"} → ${liveVerify.item.priceDisplay ?? "—"}）`
+                                        : liveVerify.priceStatus === "matched"
+                                          ? `最新價格相符（${liveVerify.item.priceDisplay ?? "已驗證"}）`
+                                          : `已核對最新價格（${liveVerify.item.priceDisplay ?? "已驗證"}）`
+                                  : liveVerify.message || "無法核對即時價格，目前使用基礎資料";
+
+                            return (
+                              <span
+                                tabIndex={0}
+                                aria-label={tooltipText}
+                                className="group relative inline-flex shrink-0 items-center cursor-default outline-none"
+                              >
+                                {liveVerify.status === "loading" ? (
+                                  <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                                ) : liveVerify.status === "verified" && liveVerify.item ? (
+                                  isPriceChangedOrOos ? (
+                                    <AlertCircle
+                                      className={`h-4 w-4 ${
+                                        liveVerify.isOutOfStock ? "text-rose-600" : "text-amber-600"
+                                      }`}
+                                    />
+                                  ) : (
+                                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                                  )
+                                ) : (
+                                  <AlertCircle className="h-4 w-4 text-slate-400" />
+                                )}
+                                <span
+                                  role="tooltip"
+                                  className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 group-focus-visible:visible group-focus-visible:opacity-100 transition-opacity absolute left-0 top-full z-30 mt-1.5 w-max max-w-[260px] whitespace-normal rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-medium leading-snug text-white shadow-lg"
+                                >
+                                  {tooltipText}
+                                </span>
+                              </span>
+                            );
+                          })()}
+                        {typeof refPct === "number" && refPct > 0 && (
+                          <span className="inline-flex items-center rounded-md bg-rose-600 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                            -{Math.round(refPct)}%
+                          </span>
+                        )}
+                        {refCurPrice && (
+                          <span className="font-mono font-bold text-emerald-700">
+                            {refCurPrice}
+                          </span>
+                        )}
+                        {refOrigPrice && (
+                          <span className="font-mono text-slate-400 line-through">
+                            {refOrigPrice}
+                          </span>
+                        )}
+                        {refSavings && (
+                          <span className="font-mono text-[11px] font-medium text-rose-600">
+                            省 {refSavings}
+                          </span>
+                        )}
+                        {refAsin && (
+                          <span className="font-mono text-[10px] text-slate-500">
+                            ASIN: {refAsin}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-600">
+                        {refSeller && (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] ${
+                              refIsAmazonSeller
+                                ? "bg-amber-200/80 font-semibold text-amber-900"
+                                : "bg-slate-200/70 font-medium text-slate-700"
+                            }`}
+                          >
+                            {refIsAmazonSeller ? "Sold by Amazon.ca" : refSeller}
+                          </span>
+                        )}
+                        {refDealBadge && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-orange-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                            <Flame className="h-2.5 w-2.5" />
+                            {refDealBadge}
+                          </span>
+                        )}
+                        {typeof refClaimed === "number" && refClaimed > 0 && (
+                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-medium text-rose-700">
+                            已搶購 {Math.round(refClaimed)}%
+                          </span>
+                        )}
+                        {typeof refRating === "number" && refRating > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-[11px] font-medium text-amber-700">
+                            <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                            {refRating.toFixed(1)}
+                            {typeof refReviews === "number" && refReviews > 0 && (
+                              <span className="font-normal text-slate-400">
+                                ({refReviews.toLocaleString()})
+                              </span>
+                            )}
+                          </span>
+                        )}
+                        {typeof refSalesRank === "number" && refSalesRank > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded bg-white/80 border border-amber-200/80 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                            <Award className="h-2.5 w-2.5 text-amber-600 shrink-0" />
+                            <span className="truncate max-w-[180px]">
+                              暢銷 #{refSalesRank.toLocaleString()}
+                              {refSalesCat ? ` · ${refSalesCat}` : ""}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {resolvedImageUrl && (
+                        <button
+                          type="button"
+                          onClick={handleAttachMainImage}
+                          title={isMainImageAttached ? "商品主圖已加入帖文" : "將高解析主圖加入帖文"}
+                          aria-label="將高解析主圖加入帖文"
+                          className={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition ${
+                            isMainImageAttached
+                              ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                              : "border-amber-300 bg-white text-amber-800 hover:bg-amber-100/70"
+                          }`}
+                        >
+                          <ImagePlus className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      {refAsin && creatorsState.status === "active" && (
+                        <button
+                          type="button"
+                          disabled={liveVerify.status === "loading"}
+                          onClick={() =>
+                            void runLiveVerifyForAsin(refAsin, {
+                              silent: false,
+                              forceApply: true,
+                            })
+                          }
+                          title="透過 Amazon API 重新核對即時價錢與標題"
+                          aria-label="重新核對即時價錢與標題"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-amber-300 bg-white text-amber-800 hover:bg-amber-100/70 disabled:opacity-50"
+                        >
+                          <RefreshCw
+                            className={`h-3.5 w-3.5 ${
+                              liveVerify.status === "loading" ? "animate-spin" : ""
+                            }`}
+                          />
+                        </button>
+                      )}
+                      {refExternalUrl && (
+                        <a
+                          href={refExternalUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="開啟 Amazon.ca 商品頁"
+                          aria-label="開啟 Amazon.ca 商品頁"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Paid Link */}
               <div>
@@ -1424,13 +1570,15 @@ export function AmazonEditorModal({
                 />
               </div>
 
-              {/* Compact attached-image strip (only shown if user pasted screenshots) */}
+              {/* Compact attached-image strip */}
               <ComposerMediaManager
                 variant="compactStrip"
                 images={media.images}
                 uploadingImage={media.uploadingImage}
                 uploadingCount={media.uploadingCount}
                 r2UploadsConfigured={r2UploadsConfigured}
+                suggestedImageUrl={resolvedImageUrl || null}
+                onAddSuggestedImage={handleAttachMainImage}
                 onSelectFiles={media.handleImageFilesSelected}
                 onRemoveImage={media.handleRemoveImage}
                 onMoveImage={media.handleMoveImage}
@@ -1468,6 +1616,10 @@ export function AmazonEditorModal({
                   onRestoreLinkPreview={linkPreview.restoreLinkPreview}
                   onSwitchToLinkCard={media.handleClearAllImages}
                   switchToLinkCardTooltip="移除圖片並改用連結卡片"
+                  onRestoreImage={
+                    resolvedImageUrl && !isMainImageAttached ? handleAttachMainImage : undefined
+                  }
+                  restoreImageLabel="加入商品主圖"
                   replyItems={previewReplyItems}
                 />
               </div>

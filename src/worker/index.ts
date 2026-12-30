@@ -6,7 +6,9 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
+  WALMART_HISTORY_RETENTION_MAX_DAYS,
   WALMART_MIN_DISCOUNT_MAX,
+  formatWalmartFlagZh,
   type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
@@ -24,6 +26,8 @@ import {
   type SystemLog,
   type SystemStatus,
   type WalmartClearanceItem,
+  type WalmartPublishHistorySortBy,
+  type WalmartPublishSourceType,
 } from "../shared/types";
 import { estimateFreeTierQuota } from "../shared/quota";
 import {
@@ -64,6 +68,12 @@ import {
   listAmazonPublishHistory,
   pruneExpiredAmazonPublishHistory,
 } from "./services/amazonHistory";
+import {
+  ensureWalmartHistoryTable,
+  getWalmartPublishCountsByItemId,
+  listWalmartPublishHistory,
+  pruneExpiredWalmartPublishHistory,
+} from "./services/walmartHistory";
 import {
   computeAmazonCreatorsRuntimeState,
   getAmazonCreatorsRuntimeState,
@@ -419,6 +429,7 @@ async function buildSystemStatusFromData(
       lastSuccessAt: settings.amazon_creators_last_success_at,
     }),
     walmartDefaultMinDiscount: settings.walmart_default_min_discount,
+    walmartHistoryRetentionDays: settings.walmart_history_retention_days,
     walmartStyleReference: settings.walmart_style_reference,
     walmartWritingRules: settings.walmart_writing_rules,
     eventStyleReference: settings.event_style_reference,
@@ -753,6 +764,7 @@ app.put("/api/settings", async (c) => {
     amazonHistoryRetentionDays: number;
     amazonCreatorsEnabled: boolean;
     walmartDefaultMinDiscount: number;
+    walmartHistoryRetentionDays: number;
     walmartStyleReference: string;
     walmartWritingRules: string[];
     eventStyleReference: string;
@@ -770,6 +782,7 @@ app.put("/api/settings", async (c) => {
   let updatedLogRetentionDays: number | null = null;
   let updatedFeedRetentionPastDays: number | null = null;
   let updatedAmazonHistoryRetentionDays: number | null = null;
+  let updatedWalmartHistoryRetentionDays: number | null = null;
   if (typeof body.crawlerEnabled === "boolean") {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
   }
@@ -888,6 +901,17 @@ app.put("/api/settings", async (c) => {
     );
     updates.push(["walmart_default_min_discount", String(normalized)]);
   }
+  if (
+    typeof body.walmartHistoryRetentionDays === "number" &&
+    Number.isFinite(body.walmartHistoryRetentionDays)
+  ) {
+    const normalized = Math.max(
+      0,
+      Math.min(WALMART_HISTORY_RETENTION_MAX_DAYS, Math.round(body.walmartHistoryRetentionDays))
+    );
+    updatedWalmartHistoryRetentionDays = normalized;
+    updates.push(["walmart_history_retention_days", String(normalized)]);
+  }
   if (typeof body.walmartStyleReference === "string") {
     updates.push(["walmart_style_reference", body.walmartStyleReference.slice(0, 4000)]);
   }
@@ -938,6 +962,13 @@ app.put("/api/settings", async (c) => {
   if (updatedAmazonHistoryRetentionDays !== null && updatedAmazonHistoryRetentionDays > 0) {
     try {
       await pruneExpiredAmazonPublishHistory(c.env.DB, updatedAmazonHistoryRetentionDays);
+    } catch {
+      // Ignore if table migration is not yet applied
+    }
+  }
+  if (updatedWalmartHistoryRetentionDays !== null && updatedWalmartHistoryRetentionDays > 0) {
+    try {
+      await pruneExpiredWalmartPublishHistory(c.env.DB, updatedWalmartHistoryRetentionDays);
     } catch {
       // Ignore if table migration is not yet applied
     }
@@ -3444,8 +3475,75 @@ app.post("/api/amazon/generate-roundup", async (c) => {
 
 app.get("/api/walmart/clearance", async (c) => {
   const force = c.req.query("force") === "1";
-  const result = await fetchWalmartClearance(c.env.DB, { force });
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const result = await fetchWalmartClearance(c.env.DB, {
+    force,
+    retentionDays: settings.walmart_history_retention_days,
+  });
   return c.json(result);
+});
+
+app.get("/api/walmart/history", async (c) => {
+  const search = c.req.query("search")?.trim() || "";
+  const rawSourceType = c.req.query("sourceType")?.trim() || "";
+  const sourceType: "" | WalmartPublishSourceType =
+    rawSourceType === "clearance" || rawSourceType === "roundup" ? rawSourceType : "";
+  const rawSortBy = c.req.query("sortBy")?.trim() || "";
+  const sortBy: WalmartPublishHistorySortBy =
+    rawSortBy === "oldest" ||
+    rawSortBy === "title_asc" ||
+    rawSortBy === "title_desc" ||
+    rawSortBy === "source"
+      ? rawSortBy
+      : "newest";
+  const limit = Math.max(1, Math.min(100, Number(c.req.query("limit") ?? "30") || 30));
+  const offset = Math.max(0, Number(c.req.query("offset") ?? "0") || 0);
+
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const retentionDays = settings.walmart_history_retention_days;
+  if (retentionDays > 0) {
+    try {
+      await pruneExpiredWalmartPublishHistory(c.env.DB, retentionDays);
+    } catch {
+      // Ignore if table not yet migrated
+    }
+  }
+
+  const listed = await listWalmartPublishHistory(c.env.DB, {
+    search,
+    sourceType,
+    sortBy,
+    limit,
+    offset,
+  });
+  return c.json({
+    ...listed,
+    limit,
+    offset,
+    retentionDays,
+  });
+});
+
+app.get("/api/walmart/history/counts", async (c) => {
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const retentionDays = settings.walmart_history_retention_days;
+  const result = await getWalmartPublishCountsByItemId(c.env.DB, { retentionDays });
+  return c.json(result);
+});
+
+app.delete("/api/walmart/history/:id", async (c) => {
+  const id = c.req.param("id");
+  await ensureWalmartHistoryTable(c.env.DB);
+  const existing = await c.env.DB.prepare(
+    `SELECT id, product_title FROM walmart_publish_history WHERE id = ?`
+  )
+    .bind(id)
+    .first<{ id: string; product_title: string }>();
+  if (!existing) {
+    return c.json({ error: "找不到該筆 Walmart 發佈記錄" }, 404);
+  }
+  await c.env.DB.prepare(`DELETE FROM walmart_publish_history WHERE id = ?`).bind(id).run();
+  return c.json({ ok: true, id });
 });
 
 app.post("/api/walmart/generate", async (c) => {
@@ -3489,7 +3587,8 @@ app.post("/api/walmart/generate", async (c) => {
         : "";
     infoLines.push(`評分：${item.averageRating.toFixed(1)} / 5${rev}`);
   }
-  if (item?.flag) infoLines.push(`商品標記：${item.flag}`);
+  const flagZh = formatWalmartFlagZh(item?.flag);
+  if (flagZh) infoLines.push(`商品標記：${flagZh}`);
   infoLines.push(`庫存狀態：${item?.inStock === false ? "缺貨" : "有現貨"}`);
 
   const productUrl = item?.productUrl?.trim() || null;
@@ -3516,6 +3615,12 @@ app.post("/api/walmart/generate", async (c) => {
       topic_tag: channel?.default_topic_tag || DEFAULT_TOPIC_TAG,
       source_url: productUrl,
       include_source_url: false,
+      walmart_publish: {
+        source_type: "clearance",
+        product_title: title,
+        product_url: productUrl,
+        item_id: item?.usItemId?.trim() || null,
+      },
     };
 
     return c.json({
@@ -3619,6 +3724,17 @@ app.post("/api/walmart/generate-roundup", async (c) => {
       topic_tag: channel?.default_topic_tag || DEFAULT_TOPIC_TAG,
       source_url: items[0]?.productUrl?.trim() || null,
       include_source_url: false,
+      walmart_publish: {
+        source_type: "roundup",
+        product_title: `Walmart Canada 精選 ${items.length} 件清倉合輯`,
+        product_url: items[0]?.productUrl?.trim() || null,
+        item_id: items[0]?.usItemId?.trim() || null,
+        extra_items: items.map((it) => ({
+          item_id: it.usItemId?.trim() || null,
+          product_title: it.title?.trim() || it.usItemId || "Walmart 清倉商品",
+          product_url: it.productUrl?.trim() || null,
+        })),
+      },
     };
 
     return c.json({
@@ -4564,6 +4680,31 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     // Non-critical cache cleanup
   }
 
+  // 1.7 Prune expired Walmart publish history
+  if (settings.walmart_history_retention_days > 0) {
+    try {
+      const prunedWalmartHistory = await pruneExpiredWalmartPublishHistory(
+        env.DB,
+        settings.walmart_history_retention_days
+      );
+      if (prunedWalmartHistory > 0) {
+        await writeLog(
+          env.DB,
+          "info",
+          "walmart",
+          `每日排程自動清理 ${prunedWalmartHistory} 筆超過 ${settings.walmart_history_retention_days} 天的 Walmart 發佈記錄`
+        );
+      }
+    } catch (err) {
+      await writeLog(
+        env.DB,
+        "warn",
+        "walmart",
+        `每日排程清理過期 Walmart 發佈記錄失敗：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
   // 2. Prune expired system logs & snapshots > 90 days
   const prunedLogs = await pruneExpiredLogs(env.DB, settings.log_retention_days);
   if (prunedLogs > 0) {
@@ -4710,7 +4851,34 @@ export default {
     }
 
     if (cron === "5,35 * * * *") {
-      ctx.waitUntil(handleAmazonSearchPrewarm(env));
+      const minuteUtc = new Date(controller.scheduledTime).getUTCMinutes();
+      ctx.waitUntil(
+        (async () => {
+          await handleAmazonSearchPrewarm(env);
+          // Prewarm Walmart.ca Clearance once per hour (on the :05 tick, aligned with 60-min CDN TTL)
+          if (minuteUtc < 30) {
+            try {
+              const wmRes = await fetchWalmartClearance(env.DB, { force: false });
+              console.log(
+                JSON.stringify({
+                  message: "walmart clearance hourly prewarm finished",
+                  ok: wmRes.ok,
+                  itemCount: wmRes.items.length,
+                  cached: wmRes.cached,
+                  blockedByVerification: Boolean(wmRes.blockedByVerification),
+                })
+              );
+            } catch (err) {
+              await writeLog(
+                env.DB,
+                "warn",
+                "walmart",
+                `Walmart 清倉每小時背景預熱例外：${err instanceof Error ? err.message : String(err)}`
+              );
+            }
+          }
+        })()
+      );
       return;
     }
 

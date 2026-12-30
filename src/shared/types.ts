@@ -327,6 +327,17 @@ export interface PostComposeDraft {
       product_url?: string | null;
     }>;
   } | null;
+  walmart_publish?: {
+    source_type: WalmartPublishSourceType;
+    product_title: string;
+    product_url?: string | null;
+    item_id?: string | null;
+    extra_items?: Array<{
+      item_id?: string | null;
+      product_title?: string | null;
+      product_url?: string | null;
+    }>;
+  } | null;
   topic_tag: string;
   source_url: string | null;
   include_source_url: boolean;
@@ -672,6 +683,47 @@ export interface AmazonCreatorsSearchResponse {
   error?: string;
 }
 
+export const WALMART_HISTORY_RETENTION_MAX_DAYS = 3650;
+
+export type WalmartPublishSourceType = "clearance" | "roundup";
+
+export interface WalmartPublishHistoryItem {
+  id: string;
+  source_type: WalmartPublishSourceType;
+  item_id: string | null;
+  product_title: string;
+  product_url: string | null;
+  threads_post_id: string | null;
+  threads_permalink: string | null;
+  post_id: string | null;
+  published_at: string;
+  created_at: string;
+}
+
+export type WalmartPublishHistorySortBy =
+  | "newest"
+  | "oldest"
+  | "title_asc"
+  | "title_desc"
+  | "source";
+
+/** Translates English Walmart popularity flags (e.g. "500+ bought in past month") into Traditional Chinese */
+export function formatWalmartFlagZh(raw: string | null | undefined): string | null {
+  const s = (raw ?? "").trim();
+  if (!s) return null;
+  const boughtMatch = s.match(/^([0-9.,]+\s*[KkMm]?\+?)\s*bought\s+in\s+(?:the\s+)?past\s+month$/i);
+  if (boughtMatch?.[1]) {
+    const qty = boughtMatch[1].replace(/\s+/g, "").toUpperCase();
+    return `上月 ${qty} 人購買`;
+  }
+  const boughtSinceMatch = s.match(/^([0-9.,]+\s*[KkMm]?\+?)\s*bought\s+since\s+yesterday$/i);
+  if (boughtSinceMatch?.[1]) {
+    const qty = boughtSinceMatch[1].replace(/\s+/g, "").toUpperCase();
+    return `昨日以來 ${qty} 人購買`;
+  }
+  return s;
+}
+
 export interface WalmartClearanceItem {
   usItemId: string;
   title: string;
@@ -698,6 +750,7 @@ export interface WalmartClearanceResponse {
   ok: boolean;
   items: WalmartClearanceItem[];
   publishedCounts: Record<string, number>;
+  lastPublishedAt?: Record<string, string>;
   cached: boolean;
   stale?: boolean;
   fetchedAt: string | null;
@@ -730,6 +783,7 @@ export interface SystemStatus {
   amazonHistoryRetentionDays: number;
   amazonCreators: AmazonCreatorsRuntimeState;
   walmartDefaultMinDiscount: number;
+  walmartHistoryRetentionDays: number;
   walmartStyleReference: string;
   walmartWritingRules: string[];
   eventStyleReference: string;

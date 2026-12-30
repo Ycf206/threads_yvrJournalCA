@@ -37,6 +37,29 @@ export interface UseLinkPreviewOptions {
   fallbackImageUrl?: string | null;
 }
 
+const BOT_CHECK_TITLE_RE =
+  /^(?:verify your identity|robot or human|just a moment\.{0,3}|attention required!?|access denied|sorry!\s*something went wrong|captcha|security check|are you a robot\??|pardon our interruption)$/i;
+
+function applyPreviewFallbacks(
+  preview: LinkPreviewData,
+  fallbackTitle?: string,
+  fallbackImageUrl?: string | null
+): LinkPreviewData {
+  const cleanFallbackTitle = fallbackTitle?.trim() || "";
+  const cleanFallbackImage = fallbackImageUrl?.trim() || null;
+  const rawTitle = (preview.title || "").trim();
+  const isBlockedTitle =
+    !rawTitle ||
+    BOT_CHECK_TITLE_RE.test(rawTitle) ||
+    rawTitle.toLowerCase() === (preview.domain || "").toLowerCase();
+
+  return {
+    ...preview,
+    title: isBlockedTitle && cleanFallbackTitle ? cleanFallbackTitle : rawTitle || cleanFallbackTitle || preview.domain,
+    imageUrl: preview.imageUrl || cleanFallbackImage,
+  };
+}
+
 export function useLinkPreview({
   detectedUrl,
   enabled,
@@ -70,7 +93,8 @@ export function useLinkPreview({
 
     const cached = readCachedPreview(activeLinkAttachment);
     if (cached) {
-      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: cached });
+      const mergedCached = applyPreviewFallbacks(cached, fallbackTitle, fallbackImageUrl);
+      setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: mergedCached });
       setLinkPreviewImgFailed(false);
       setLinkPreviewFaviconFailed(false);
       setLoadingLinkPreview(false);
@@ -84,8 +108,9 @@ export function useLinkPreview({
       try {
         const res = await api.getLinkPreview(activeLinkAttachment);
         if (cancelled) return;
-        writeCachedPreview(activeLinkAttachment, res.preview);
-        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: res.preview });
+        const merged = applyPreviewFallbacks(res.preview, fallbackTitle, fallbackImageUrl);
+        writeCachedPreview(activeLinkAttachment, merged);
+        setLinkPreviewState({ requestedUrl: activeLinkAttachment, data: merged });
         setLinkPreviewImgFailed(false);
         setLinkPreviewFaviconFailed(false);
       } catch {

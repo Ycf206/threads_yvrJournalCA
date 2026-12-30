@@ -38,6 +38,7 @@ import {
   FEED_RETENTION_PAST_DAYS_MAX,
   GEMINI_MODELS,
   THINKING_LEVEL_LABELS,
+  WALMART_HISTORY_RETENTION_MAX_DAYS,
   WALMART_MIN_DISCOUNT_MAX,
   type AmazonCaSearchIndex,
   type AmazonCreatorsRuntimeState,
@@ -1705,10 +1706,18 @@ function WalmartSettingsPanel({
     String(status.walmartDefaultMinDiscount)
   );
   const [savingDiscount, setSavingDiscount] = useState(false);
+  const [historyRetentionInput, setHistoryRetentionInput] = useState<string>(
+    String(status.walmartHistoryRetentionDays)
+  );
+  const [savingHistoryRetention, setSavingHistoryRetention] = useState(false);
 
   useEffect(() => {
     setMinDiscountInput(String(status.walmartDefaultMinDiscount));
   }, [status.walmartDefaultMinDiscount]);
+
+  useEffect(() => {
+    setHistoryRetentionInput(String(status.walmartHistoryRetentionDays));
+  }, [status.walmartHistoryRetentionDays]);
 
   function handleDiscountChange(raw: string) {
     const digits = raw.replace(/[^0-9]/g, "").slice(0, 2);
@@ -1744,9 +1753,43 @@ function WalmartSettingsPanel({
     }
   }
 
+  function handleHistoryRetentionChange(raw: string) {
+    const digits = raw.replace(/[^0-9]/g, "").slice(0, 4);
+    setHistoryRetentionInput(digits);
+  }
+
+  async function commitHistoryRetention(raw: string) {
+    const parsed = raw.trim() === "" ? 0 : Math.round(Number(raw));
+    const normalized = Number.isFinite(parsed)
+      ? Math.max(0, Math.min(WALMART_HISTORY_RETENTION_MAX_DAYS, parsed))
+      : status.walmartHistoryRetentionDays;
+    setHistoryRetentionInput(String(normalized));
+    if (normalized === status.walmartHistoryRetentionDays) return;
+
+    setSavingHistoryRetention(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings({ walmartHistoryRetentionDays: normalized });
+      await onRefresh();
+      markAutoSave("saved");
+      notify(
+        "success",
+        normalized === 0
+          ? "已更新 Walmart 發佈記錄保存期限為永久保存"
+          : `已更新 Walmart 發佈記錄保存期限為 ${normalized} 天`
+      );
+    } catch (err) {
+      setHistoryRetentionInput(String(status.walmartHistoryRetentionDays));
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "儲存保存期限失敗");
+    } finally {
+      setSavingHistoryRetention(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
-      <section className="rounded-2xl border border-slate-200 bg-white shadow-xs">
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100">
         <div className="flex items-center justify-between gap-3 px-4 py-3.5">
           <div className="flex items-center gap-2 min-w-0">
             <div className="rounded-lg bg-sky-50 p-1.5 text-sky-600 shrink-0">
@@ -1779,6 +1822,38 @@ function WalmartSettingsPanel({
               className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
             />
             <span className="font-medium text-slate-600">%</span>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600 shrink-0">
+              <ClipboardList className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900 truncate">發佈記錄保存期限</h3>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              title="0 = 永久"
+              aria-label="Walmart 發佈記錄保存天數"
+              disabled={savingHistoryRetention}
+              value={historyRetentionInput}
+              onChange={(e) => handleHistoryRetentionChange(e.target.value)}
+              onBlur={() => void commitHistoryRetention(historyRetentionInput)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitHistoryRetention(historyRetentionInput);
+                }
+              }}
+              placeholder="90"
+              className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+            />
+            <span className="text-xs font-medium text-slate-600">天</span>
           </div>
         </div>
       </section>

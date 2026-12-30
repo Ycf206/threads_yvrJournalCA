@@ -45,6 +45,7 @@ export interface SettingsMap {
   amazon_creators_last_error: string | null;
   amazon_creators_last_success_at: string | null;
   walmart_default_min_discount: number;
+  walmart_history_retention_days: number;
   walmart_style_reference: string;
   walmart_writing_rules: string[];
   event_style_reference: string;
@@ -262,6 +263,13 @@ export function parseSettingsRows(
       const n = Math.round(Number(rawVal));
       if (!Number.isFinite(n)) return DEFAULT_WALMART_MIN_DISCOUNT;
       return Math.max(0, Math.min(WALMART_MIN_DISCOUNT_MAX, n));
+    })(),
+    walmart_history_retention_days: (() => {
+      const rawVal = raw.get("walmart_history_retention_days");
+      if (rawVal === undefined || rawVal.trim() === "") return 90;
+      const n = Math.round(Number(rawVal));
+      if (!Number.isFinite(n)) return 90;
+      return Math.max(0, Math.min(3650, n));
     })(),
     walmart_style_reference: raw.get("walmart_style_reference") ?? "",
     walmart_writing_rules: parseWalmartWritingRules(raw.get("walmart_writing_rules")),
