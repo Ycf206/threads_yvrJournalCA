@@ -3,7 +3,6 @@ import {
   CheckCheck,
   Filter,
   History,
-  Layers,
   ListChecks,
   Loader2,
   Plus,
@@ -14,7 +13,6 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { clusterCrossSourceStories } from "../../shared/storyCluster";
 import {
   EVENT_SOURCE_IDS,
   type Channel,
@@ -75,7 +73,6 @@ interface FeedTabProps {
   onInitialFeedConsumed?: () => void;
   channels: Channel[];
   sources: DataSource[];
-  clusterEnabled: boolean;
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
@@ -94,7 +91,6 @@ export const FeedTab = memo(function FeedTab({
   onInitialFeedConsumed,
   channels,
   sources,
-  clusterEnabled,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
@@ -120,7 +116,6 @@ export const FeedTab = memo(function FeedTab({
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(10);
-  const [expandedClusterIds, setExpandedClusterIds] = useState<Record<string, boolean>>({});
   const listRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollPrevItemsRef = useRef<FeedItem[] | null>(null);
 
@@ -714,13 +709,6 @@ export const FeedTab = memo(function FeedTab({
   }
 
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const clusteredItems = useMemo(
-    () =>
-      clusterEnabled
-        ? clusterCrossSourceStories(items)
-        : items.map((primary) => ({ primary, related: [] as FeedItem[], sharedTokens: [] as string[] })),
-    [clusterEnabled, items]
-  );
 
   return (
     <div className="space-y-4">
@@ -1004,65 +992,7 @@ export const FeedTab = memo(function FeedTab({
           className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
         >
           <div className="divide-y divide-slate-100">
-            {clusteredItems.map((cluster) => {
-              const isExpanded = Boolean(expandedClusterIds[cluster.primary.id]);
-              const clusterAllIds = [cluster.primary.id, ...cluster.related.map((r) => r.id)];
-              return (
-                <div key={cluster.primary.id}>
-                  {renderFeedItemRow(cluster.primary)}
-                  {cluster.related.length > 0 && (
-                    <div className="bg-indigo-50/40 px-3.5 py-1.5 border-t border-indigo-100/70">
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setExpandedClusterIds((prev) => ({
-                              ...prev,
-                              [cluster.primary.id]: !prev[cluster.primary.id],
-                            }))
-                          }
-                          className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left text-[11px] font-medium text-indigo-800 hover:text-indigo-950"
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                            <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                            <span className="truncate">
-                              同事件跨來源（+{cluster.related.length} 篇相關報導：
-                              {[
-                                ...new Set(
-                                  cluster.related.map((r) => r.source_name || "其他來源")
-                                ),
-                              ].join("、")}
-                              ）
-                            </span>
-                          </span>
-                          <span className="shrink-0 text-[10px] font-semibold text-indigo-600">
-                            {isExpanded ? "收起 ▲" : "展開 ▼"}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          disabled={batchDeleting}
-                          onClick={() =>
-                            void handleDeleteMultipleItems(clusterAllIds, "已刪除整組同事件資訊")
-                          }
-                          title={`一鍵刪除整組同事件（共 ${clusterAllIds.length} 則）`}
-                          aria-label={`一鍵刪除整組同事件（共 ${clusterAllIds.length} 則）`}
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-indigo-200/80 bg-white text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
-                      </div>
-
-                      {isExpanded && (
-                        <div className="mt-1.5 divide-y divide-indigo-100/80 rounded-xl border border-indigo-100 bg-white overflow-hidden">
-                          {cluster.related.map((rel) => renderFeedItemRow(rel))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {items.map((item) => renderFeedItemRow(item))}
           </div>
 
           {/* Pagination Footer */}

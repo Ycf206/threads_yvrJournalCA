@@ -598,7 +598,7 @@ export function App() {
       id: "tab-feed",
       group: "前往分頁",
       label: "資訊",
-      hint: "今日最新新聞、跨來源合併與生成",
+      hint: "今日最新新聞與生成",
       keywords: "feed news 資訊 新聞",
       icon: <Newspaper className="h-4 w-4" />,
       onSelect: () => handleSelectTab("feed"),
@@ -889,7 +889,6 @@ export function App() {
                   onInitialFeedConsumed={handleInitialFeedConsumed}
                   channels={channels}
                   sources={sources}
-                  clusterEnabled={status.feedClusterEnabled}
                   refreshSignal={refreshSignal}
                   removedFeedNotice={removedFeedNotice}
                   onOpenPostComposer={openPostComposer}

@@ -396,7 +396,6 @@ async function buildSystemStatusFromData(
 
   return {
     crawlerEnabled: settings.crawler_enabled,
-    feedClusterEnabled: settings.feed_cluster_enabled,
     eventClusterEnabled: settings.event_cluster_enabled,
     feedFilterKeywords: settings.feed_filter_keywords,
     logRetentionDays: settings.log_retention_days,
@@ -746,7 +745,6 @@ app.get("/api/status", async (c) => {
 app.put("/api/settings", async (c) => {
   const body = (await c.req.json().catch(() => null)) as Partial<{
     crawlerEnabled: boolean;
-    feedClusterEnabled: boolean;
     eventClusterEnabled: boolean;
     feedFilterKeywords: string[];
     logRetentionDays: number;
@@ -785,9 +783,6 @@ app.put("/api/settings", async (c) => {
   let updatedWalmartHistoryRetentionDays: number | null = null;
   if (typeof body.crawlerEnabled === "boolean") {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
-  }
-  if (typeof body.feedClusterEnabled === "boolean") {
-    updates.push(["feed_cluster_enabled", String(body.feedClusterEnabled)]);
   }
   if (typeof body.eventClusterEnabled === "boolean") {
     updates.push(["event_cluster_enabled", String(body.eventClusterEnabled)]);

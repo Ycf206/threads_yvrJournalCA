@@ -197,7 +197,6 @@ export const SettingsTab = memo(function SettingsTab({
         <FeedSettingsPanel
           sources={sources}
           crawlerEnabled={status.crawlerEnabled}
-          feedClusterEnabled={status.feedClusterEnabled}
           initialRetentionPastDays={status.feedRetentionPastDays}
           initialFilterKeywords={status.feedFilterKeywords}
           initialWritingRules={status.geminiWritingRules}
@@ -902,7 +901,6 @@ function SystemSettingsPanel({
 function FeedSettingsPanel({
   sources,
   crawlerEnabled,
-  feedClusterEnabled,
   initialRetentionPastDays,
   initialFilterKeywords,
   initialWritingRules,
@@ -913,7 +911,6 @@ function FeedSettingsPanel({
 }: {
   sources: DataSource[];
   crawlerEnabled: boolean;
-  feedClusterEnabled: boolean;
   initialRetentionPastDays: number;
   initialFilterKeywords: string[];
   initialWritingRules: string[];
@@ -922,8 +919,6 @@ function FeedSettingsPanel({
   markAutoSave: (state: "idle" | "saving" | "saved") => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }) {
-  const [clusterEnabled, setClusterEnabled] = useState<boolean>(feedClusterEnabled);
-  const [savingCluster, setSavingCluster] = useState(false);
   const [retentionPastDays, setRetentionPastDays] = useState<number>(initialRetentionPastDays);
   const [retentionPastDaysInput, setRetentionPastDaysInput] = useState<string>(
     String(initialRetentionPastDays)
@@ -934,10 +929,6 @@ function FeedSettingsPanel({
   const [filterInput, setFilterInput] = useState("");
   const [savingFilter, setSavingFilter] = useState(false);
   const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
-
-  useEffect(() => {
-    setClusterEnabled(feedClusterEnabled);
-  }, [feedClusterEnabled]);
 
   useEffect(() => {
     setRetentionPastDays(initialRetentionPastDays);
@@ -1071,24 +1062,6 @@ function FeedSettingsPanel({
     void persistFilterKeywords(next);
   }
 
-  async function handleToggleCluster(next: boolean) {
-    setClusterEnabled(next);
-    setSavingCluster(true);
-    markAutoSave("saving");
-    try {
-      await api.updateSettings({ feedClusterEnabled: next });
-      await onRefreshSources();
-      markAutoSave("saved");
-      notify("success", next ? "已開啟相同資訊跨來源整合" : "已關閉相同資訊跨來源整合");
-    } catch (err) {
-      setClusterEnabled(!next);
-      markAutoSave("idle");
-      notify("error", err instanceof Error ? err.message : "更新跨來源整合設定失敗");
-    } finally {
-      setSavingCluster(false);
-    }
-  }
-
   async function handleRulesChange(nextRules: string[]) {
     const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
     setRulesDraft(cleaned);
@@ -1109,35 +1082,6 @@ function FeedSettingsPanel({
         {/* Left column: Grouped Feed Controls + Filter Keywords */}
         <div className="space-y-4 lg:col-span-5">
           <section className="rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100">
-            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600 shrink-0">
-                  <Layers className="h-4 w-4" />
-                </div>
-                <h3 className="text-sm font-semibold text-slate-900 truncate">
-                  相同資訊跨來源整合
-                </h3>
-              </div>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={clusterEnabled}
-                aria-label="切換相同資訊跨來源整合"
-                disabled={savingCluster}
-                onClick={() => void handleToggleCluster(!clusterEnabled)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors focus:outline-none disabled:opacity-50 ${
-                  clusterEnabled ? "bg-indigo-600" : "bg-slate-300"
-                }`}
-              >
-                <span
-                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                    clusterEnabled ? "translate-x-6" : "translate-x-1"
-                  }`}
-                />
-              </button>
-            </div>
-
             <div className="flex items-center justify-between gap-3 px-4 py-3.5">
               <div className="flex items-center gap-2 min-w-0">
                 <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600 shrink-0">

@@ -763,7 +763,6 @@ export interface WalmartClearanceResponse {
 
 export interface SystemStatus {
   crawlerEnabled: boolean;
-  feedClusterEnabled: boolean;
   eventClusterEnabled: boolean;
   feedFilterKeywords: string[];
   logRetentionDays: number;
