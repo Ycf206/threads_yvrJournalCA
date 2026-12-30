@@ -143,6 +143,109 @@ export function extractWalmartItemIdFromUrl(url: string | null | undefined): str
   return match?.[1]?.trim().toUpperCase() || null;
 }
 
+function extractFulfillmentBadgeTexts(raw: Record<string, unknown>): string[] {
+  const texts: string[] = [];
+  const pushStr = (v: unknown) => {
+    if (typeof v === "string" && v.trim()) texts.push(v.trim());
+  };
+  pushStr(raw.fulfillmentBadge);
+  pushStr(raw.availabilityStatusDisplayValue);
+  if (Array.isArray(raw.fulfillmentBadgeGroups)) {
+    for (const grp of raw.fulfillmentBadgeGroups) {
+      if (!grp || typeof grp !== "object") continue;
+      const g = grp as Record<string, unknown>;
+      pushStr(g.text);
+      pushStr(g.slaText);
+      pushStr(g.fulfillmentText);
+    }
+  }
+  if (Array.isArray(raw.fulfillmentSummary)) {
+    for (const entry of raw.fulfillmentSummary) {
+      if (typeof entry === "string") {
+        pushStr(entry);
+      } else if (entry && typeof entry === "object") {
+        const e = entry as Record<string, unknown>;
+        pushStr(e.text);
+        pushStr(e.displayText);
+        pushStr(e.fulfillment);
+      }
+    }
+  }
+  return texts;
+}
+
+function evaluateWalmartOnlineStock(
+  raw: Record<string, unknown>,
+  priceAmount: number | null
+): { inStock: boolean; availabilityDisplay: string | null } {
+  const availObj = (raw.availabilityStatusV2 as Record<string, unknown> | undefined) ?? {};
+  const availValue = String(availObj.value ?? raw.availabilityStatus ?? "")
+    .trim()
+    .toUpperCase();
+  const availDisplay =
+    typeof availObj.display === "string" && availObj.display.trim()
+      ? availObj.display.trim()
+      : null;
+
+  const imageInfo = (raw.imageInfo as Record<string, unknown> | undefined) ?? {};
+  const hasVariants =
+    Boolean(raw.showOptions) ||
+    (Array.isArray(raw.variantList) && raw.variantList.length > 0);
+  const checkStoreOnly = Boolean(raw.checkStoreAvailabilityATC);
+  const fulfillmentType = String(raw.fulfillmentType ?? "").trim().toUpperCase();
+  const isStoreOnlyFulfillment =
+    fulfillmentType === "STORE" ||
+    fulfillmentType === "IN_STORE" ||
+    fulfillmentType === "STORE_ONLY";
+
+  const badgeTexts = extractFulfillmentBadgeTexts(raw);
+  const badgeCombined = badgeTexts.join(" | ");
+  const hasShippingSignal =
+    /\b(?:shipping|ship\b|deliver(?:y|ed)|arrives|tomorrow|\d+\+?\s*days?)\b/i.test(badgeCombined) &&
+    !/not\s+available\s+for\s+shipping|shipping\s+out\s+of\s+stock/i.test(badgeCombined);
+  const badgeShowsUnavailable =
+    badgeTexts.length > 0 &&
+    !hasShippingSignal &&
+    /\b(?:out\s*of\s*stock|not\s*available|unavailable|check\s*availability|in[- ]?store\s*only|sold\s*out)\b/i.test(
+      badgeCombined
+    );
+
+  const explicitOutOfStock =
+    Boolean(raw.isOutOfStock) ||
+    Boolean(imageInfo.isOutOfStock) ||
+    availValue === "OUT_OF_STOCK" ||
+    availValue === "NOT_AVAILABLE" ||
+    availValue === "UNAVAILABLE" ||
+    availValue === "ONLINE_OUT_OF_STOCK" ||
+    (availDisplay !== null &&
+      /\b(?:out\s*of\s*stock|not\s*available|unavailable|sold\s*out)\b/i.test(availDisplay));
+
+  const storeOnly =
+    checkStoreOnly ||
+    availValue === "IN_STORE_ONLY" ||
+    isStoreOnlyFulfillment ||
+    (availDisplay !== null &&
+      /\b(?:in[- ]?store\s*only|check\s*availability)\b/i.test(availDisplay)) ||
+    badgeShowsUnavailable;
+
+  const cannotAddToCart =
+    !hasVariants && (raw.canAddToCart === false || raw.showAtc === false);
+
+  const inStock =
+    priceAmount !== null && !explicitOutOfStock && !storeOnly && !cannotAddToCart;
+
+  let finalDisplay = availDisplay;
+  if (!inStock) {
+    if (storeOnly && !explicitOutOfStock) {
+      finalDisplay = "僅限門市查詢";
+    } else if (explicitOutOfStock || cannotAddToCart) {
+      finalDisplay = finalDisplay || "缺貨";
+    }
+  }
+
+  return { inStock, availabilityDisplay: finalDisplay };
+}
+
 /**
  * Parses Walmart.ca Clearance SSR HTML (`<script id="__NEXT_DATA__">`).
  * Does NOT attempt to bypass verification/bot challenges — detects and reports them cleanly.
@@ -246,17 +349,10 @@ export function parseWalmartClearanceHtml(html: string): ParsedWalmartResult {
         ? /^walmart(?:\s+canada)?$/i.test(sellerNameRaw)
         : false;
 
-      const availObj = (raw.availabilityStatusV2 as Record<string, unknown> | undefined) ?? {};
-      const availValue = String(availObj.value ?? "").trim().toUpperCase();
-      const availDisplay =
-        typeof availObj.display === "string" && availObj.display.trim()
-          ? availObj.display.trim()
-          : null;
-      const isOutOfStock =
-        Boolean(raw.isOutOfStock) ||
-        availValue === "OUT_OF_STOCK" ||
-        (availDisplay !== null && /out\s*of\s*stock/i.test(availDisplay));
-      const inStock = !isOutOfStock && priceAmount !== null;
+      const { inStock, availabilityDisplay: availDisplay } = evaluateWalmartOnlineStock(
+        raw,
+        priceAmount
+      );
 
       const imageInfo = (raw.imageInfo as Record<string, unknown> | undefined) ?? {};
       const imageUrl =

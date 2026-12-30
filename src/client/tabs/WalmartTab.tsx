@@ -835,8 +835,14 @@ export const WalmartTab = memo(function WalmartTab({
                             </span>
                           ) : null}
                           {!item.inStock && (
-                            <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700">
-                              缺貨
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                                item.availabilityDisplay === "僅限門市查詢"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-100 text-rose-700"
+                              }`}
+                            >
+                              {item.availabilityDisplay === "僅限門市查詢" ? "僅限門市" : "缺貨"}
                             </span>
                           )}
                           {item.priceDisplay && (
