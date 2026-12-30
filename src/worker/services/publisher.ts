@@ -537,7 +537,7 @@ export async function executeDirectPublish(
               (itemId ? `Walmart ${itemId}` : "Walmart 清倉商品");
             const url =
               item.product_url?.trim() ||
-              (itemId ? `https://www.walmart.ca/en/ip/${encodeURIComponent(itemId)}` : null);
+              (itemId ? `https://www.walmart.ca/ip/${encodeURIComponent(itemId)}` : null);
             historyRowsToInsert.push({ itemId, title, url });
           }
         } else {
@@ -556,7 +556,7 @@ export async function executeDirectPublish(
           const productUrl =
             walmartPublishMeta.product_url?.trim() ||
             trimmedSourceUrl ||
-            (itemId ? `https://www.walmart.ca/en/ip/${encodeURIComponent(itemId)}` : null);
+            (itemId ? `https://www.walmart.ca/ip/${encodeURIComponent(itemId)}` : null);
           historyRowsToInsert.push({ itemId, title: productTitle, url: productUrl });
         }
 

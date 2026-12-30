@@ -98,18 +98,25 @@ function formatCadPrice(amount: number | null, fallbackDisplay?: unknown): strin
   return null;
 }
 
-function normalizeWalmartProductUrl(canonicalUrl: unknown, usItemId: string): string {
+export function normalizeWalmartProductUrl(canonicalUrl: unknown, usItemId: string): string {
+  const cleanId = usItemId.trim();
+  if (cleanId) {
+    // Always use the short canonical `/ip/<usItemId>` URL (supported by Walmart.ca web and
+    // iOS/Android App Links via `/.well-known/apple-app-site-association` `'/ip/*'`).
+    // Walmart's raw `canonicalUrl` slugs for long product titles can be truncated or omit the
+    // trailing `/<usItemId>`, which causes 404s on both web and mobile app.
+    return `${WALMART_BASE_URL}/ip/${encodeURIComponent(cleanId)}`;
+  }
   const raw = typeof canonicalUrl === "string" ? canonicalUrl.trim() : "";
   if (raw) {
     try {
       const parsed = new URL(raw, WALMART_BASE_URL);
-      // Strip noisy tracking params (classType, athbdg, etc.) so canonical URLs stay clean & dedupable
       return `${WALMART_BASE_URL}${parsed.pathname}`;
     } catch {
       // fallback below
     }
   }
-  return `${WALMART_BASE_URL}/en/ip/${encodeURIComponent(usItemId)}`;
+  return WALMART_CLEARANCE_URL;
 }
 
 export function normalizeWalmartImageUrl(raw: unknown): string | null {
@@ -139,7 +146,9 @@ export function normalizeWalmartImageUrl(raw: unknown): string | null {
 
 export function extractWalmartItemIdFromUrl(url: string | null | undefined): string | null {
   if (!url) return null;
-  const match = url.match(/walmart\.ca\/(?:en|fr)\/ip\/(?:[^/?#]+\/)?([A-Za-z0-9]{6,24})(?:[/?#]|$)/i);
+  const match = url.match(
+    /walmart\.ca\/(?:(?:en|fr)\/)?ip\/(?:[^/?#]+\/)?([A-Za-z0-9]{6,24})(?:[/?#]|$)/i
+  );
   return match?.[1]?.trim().toUpperCase() || null;
 }
 
@@ -433,6 +442,7 @@ function parseCachedItems(payloadJson: string | null | undefined): WalmartCleara
     if (!Array.isArray(parsed)) return [];
     return (parsed as WalmartClearanceItem[]).map((it) => ({
       ...it,
+      productUrl: normalizeWalmartProductUrl(it.productUrl, it.usItemId),
       imageUrl: normalizeWalmartImageUrl(it.imageUrl),
     }));
   } catch {
