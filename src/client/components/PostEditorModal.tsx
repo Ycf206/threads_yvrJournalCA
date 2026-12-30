@@ -824,7 +824,7 @@ export function PostEditorModal({
                       onClick={() => void handleRegenerate()}
                       title="重新生成活動帖文"
                       aria-label="重新生成活動帖文"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50"
                     >
                       {regenerating ? (
                         <Loader2 className="h-3 w-3 animate-spin" />
@@ -1164,7 +1164,7 @@ export function PostEditorModal({
                           onClick={() => void handleRegenerate()}
                           title={generateTooltip}
                           aria-label={generateTooltip}
-                          className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                          className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50"
                         >
                           {regenerating ? (
                             <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />
@@ -1230,7 +1230,7 @@ export function PostEditorModal({
                       onClick={() => void handleRegenerate()}
                       title={generateTooltip}
                       aria-label={generateTooltip}
-                      className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50"
+                      className="inline-flex h-9 w-9 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50"
                     >
                       {regenerating ? (
                         <Loader2 className="h-4 w-4 sm:h-3.5 sm:w-3.5 animate-spin" />

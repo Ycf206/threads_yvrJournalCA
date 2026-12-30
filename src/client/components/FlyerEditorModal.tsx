@@ -968,7 +968,7 @@ export function FlyerEditorModal({
                         : `生成帖文${selectedIds.size > 0 ? `（${selectedIds.size} 項）` : ""}`
                     }
                     aria-label={content.trim() ? "重新生成" : "生成帖文"}
-                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-xs transition hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50"
                   >
                     {generating ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />

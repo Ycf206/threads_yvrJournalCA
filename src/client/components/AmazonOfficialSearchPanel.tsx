@@ -11,6 +11,7 @@ import {
   Layers,
   LayoutGrid,
   Loader2,
+  PackageCheck,
   RefreshCw,
   Search,
   Send,
@@ -1490,14 +1491,23 @@ export function AmazonOfficialSearchPanel({
                 setPage(1);
               }}
               aria-pressed={hideOutOfStock}
-              className={`shrink-0 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+              title={
                 hideOutOfStock
-                  ? "border-rose-300 bg-rose-50 text-rose-700"
+                  ? `僅顯示有現貨${outOfStockCount > 0 ? `（已隱藏 ${outOfStockCount} 項缺貨）` : ""}，點擊顯示全部`
+                  : `僅顯示有現貨${outOfStockCount > 0 ? `（含 ${outOfStockCount} 項缺貨）` : ""}`
+              }
+              aria-label={
+                hideOutOfStock
+                  ? `僅顯示有現貨${outOfStockCount > 0 ? `（已隱藏 ${outOfStockCount} 項缺貨）` : ""}`
+                  : "僅顯示有現貨"
+              }
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
+                hideOutOfStock
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                   : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
               }`}
             >
-              {hideOutOfStock ? "已隱藏缺貨" : "隱藏缺貨"}
-              {outOfStockCount > 0 ? ` (${outOfStockCount})` : ""}
+              <PackageCheck className="h-4 w-4" />
             </button>
 
             <button
@@ -1725,7 +1735,7 @@ export function AmazonOfficialSearchPanel({
                   : `生成特價合輯（已選 ${selectedRoundupItems.length} 件）`
               }
               aria-label={`生成特價合輯（${selectedRoundupItems.length} 件）`}
-              className="relative inline-flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-xs transition hover:from-indigo-700 hover:to-violet-700 active:scale-95 disabled:opacity-50"
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50"
             >
               {generatingRoundup ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -1933,7 +1943,7 @@ export function AmazonOfficialSearchPanel({
                             onClick={() => onSelectItemForEditor(toSyntheticDeal(item))}
                             title="以此商品生成 Amazon 帖文"
                             aria-label="以此商品生成 Amazon 帖文"
-                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
+                            className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                           </button>

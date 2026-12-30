@@ -198,7 +198,7 @@ export function RestoreArchivedModal({
                       onClick={() => void runAction(item.id, "regenerate")}
                       title="還原並重新生成帖文"
                       aria-label="還原並重新生成帖文"
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700 disabled:opacity-50"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50"
                     >
                       {isBusy && busyMode === "regenerate" ? (
                         <Loader2 className="h-4 w-4 animate-spin" />

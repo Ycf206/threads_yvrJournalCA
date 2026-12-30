@@ -3520,6 +3520,7 @@ app.post("/api/walmart/generate", async (c) => {
 
     return c.json({
       ok: true,
+      content: generated.content,
       draft,
       model: generated.model,
     });

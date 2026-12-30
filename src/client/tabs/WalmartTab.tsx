@@ -91,6 +91,7 @@ function formatUpdatedAge(iso: string | null, nowMs: number): string | null {
 interface WalmartTabProps {
   defaultMinDiscount: number;
   refreshSignal: number;
+  onOpenWalmartEditor: (item: WalmartClearanceItem) => void;
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
   onOpenSettings: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -99,6 +100,7 @@ interface WalmartTabProps {
 export const WalmartTab = memo(function WalmartTab({
   defaultMinDiscount,
   refreshSignal,
+  onOpenWalmartEditor,
   onOpenPostComposer,
   onOpenSettings,
   notify,
@@ -133,8 +135,7 @@ export const WalmartTab = memo(function WalmartTab({
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(readPageSizePref);
 
-  // Generation & Roundup selection
-  const [generatingItemId, setGeneratingItemId] = useState<string | null>(null);
+  // Roundup selection
   const [selectedRoundupMap, setSelectedRoundupMap] = useState<
     Record<string, WalmartClearanceItem>
   >({});
@@ -333,20 +334,6 @@ export const WalmartTab = memo(function WalmartTab({
     });
   }
 
-  async function handleGenerateSingle(item: WalmartClearanceItem) {
-    if (generatingItemId) return;
-    setGeneratingItemId(item.usItemId);
-    try {
-      const res = await api.generateWalmartPost({ item });
-      onOpenPostComposer(res.draft);
-      notify("success", `已以 ${res.model} 生成 Walmart 清倉帖文草稿`);
-    } catch (err) {
-      notify("error", err instanceof Error ? err.message : "生成 Walmart 帖文失敗");
-    } finally {
-      setGeneratingItemId(null);
-    }
-  }
-
   async function handleGenerateRoundup() {
     if (selectedRoundupItems.length < 2 || generatingRoundup) return;
     setGeneratingRoundup(true);
@@ -375,6 +362,10 @@ export const WalmartTab = memo(function WalmartTab({
   const refreshTooltip = updatedAgeText
     ? `手動更新 Walmart 清倉清單（${updatedAgeText}）`
     : "手動更新 Walmart 清倉清單";
+
+  const inStockTooltip = onlyInStock
+    ? `僅顯示有現貨${filterStats.outOfStockCount > 0 ? `（已隱藏 ${filterStats.outOfStockCount} 項缺貨）` : ""}，點擊顯示全部`
+    : `僅顯示有現貨${filterStats.outOfStockCount > 0 ? `（含 ${filterStats.outOfStockCount} 項缺貨）` : ""}`;
 
   return (
     <div className="space-y-3.5">
@@ -444,18 +435,6 @@ export const WalmartTab = memo(function WalmartTab({
               <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
             </button>
 
-            {/* Mobile Open Walmart Link */}
-            <a
-              href={sourceUrl}
-              target="_blank"
-              rel="noreferrer"
-              title="開啟 Walmart.ca 清倉專區"
-              aria-label="開啟 Walmart.ca 清倉專區"
-              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-sky-600 hover:bg-sky-50"
-            >
-              <ExternalLink className="h-4 w-4" />
-            </a>
-
             {/* Mobile Settings Button */}
             <button
               type="button"
@@ -511,7 +490,7 @@ export const WalmartTab = memo(function WalmartTab({
               </select>
             </div>
 
-            {/* Only In Stock Toggle */}
+            {/* Unified Icon-Only In-Stock Toggle */}
             <button
               type="button"
               onClick={() => {
@@ -523,15 +502,15 @@ export const WalmartTab = memo(function WalmartTab({
                 setPage(1);
               }}
               aria-pressed={onlyInStock}
-              title="只顯示有現貨商品"
-              className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+              title={inStockTooltip}
+              aria-label={inStockTooltip}
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
                 onlyInStock
-                  ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
                   : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
               }`}
             >
-              <PackageCheck className="h-3.5 w-3.5" />
-              <span>有現貨</span>
+              <PackageCheck className="h-4 w-4" />
             </button>
 
             {/* Only Sold by Walmart Toggle */}
@@ -591,17 +570,6 @@ export const WalmartTab = memo(function WalmartTab({
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
             </button>
-
-            <a
-              href={sourceUrl}
-              target="_blank"
-              rel="noreferrer"
-              title="開啟 Walmart.ca 清倉專區"
-              aria-label="開啟 Walmart.ca 清倉專區"
-              className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-sky-600 hover:bg-sky-50"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-            </a>
 
             <button
               type="button"
@@ -764,7 +732,6 @@ export const WalmartTab = memo(function WalmartTab({
               const showImg = Boolean(item.imageUrl) && !brokenImages[key];
               const isSelected = Boolean(selectedRoundupMap[key]);
               const pubCount = publishedCounts[key] ?? 0;
-              const isGenerating = generatingItemId === item.usItemId;
 
               return (
                 <article
@@ -887,17 +854,12 @@ export const WalmartTab = memo(function WalmartTab({
                       <div className="flex shrink-0 items-center justify-end gap-1.5 sm:pt-0.5">
                         <button
                           type="button"
-                          disabled={Boolean(generatingItemId)}
-                          onClick={() => void handleGenerateSingle(item)}
+                          onClick={() => onOpenWalmartEditor(item)}
                           title="以此 Walmart 商品生成 Threads 帖文"
                           aria-label="以此 Walmart 商品生成 Threads 帖文"
-                          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white hover:from-sky-700 hover:to-indigo-700 active:scale-95 transition disabled:opacity-50"
+                          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
                         >
-                          {isGenerating ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Sparkles className="h-3.5 w-3.5" />
-                          )}
+                          <Sparkles className="h-3.5 w-3.5" />
                         </button>
                       </div>
                     </div>

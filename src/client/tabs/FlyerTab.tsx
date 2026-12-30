@@ -388,7 +388,7 @@ export const FlyerTab = memo(function FlyerTab({
                 onClick={() => onOpenFlyerEditor(flyer)}
                 title="挑選傳單產品並編輯發佈 Threads 帖文"
                 aria-label="生成帖文"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 text-white hover:from-indigo-700 hover:to-violet-700"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
               >
                 <Sparkles className="h-3.5 w-3.5" />
               </button>

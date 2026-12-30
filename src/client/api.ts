@@ -660,10 +660,13 @@ export const api = {
     channelId?: string | null;
     customInstruction?: string;
   }) =>
-    request<{ ok: boolean; draft: PostComposeDraft; model: string }>("/api/walmart/generate", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    request<{ ok: boolean; content: string; draft: PostComposeDraft; model: string }>(
+      "/api/walmart/generate",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
   generateWalmartRoundup: (payload: {
     items: WalmartClearanceItem[];
     channelId?: string | null;

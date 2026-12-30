@@ -25,6 +25,7 @@ import type {
   Post,
   PostComposeDraft,
   SystemStatus,
+  WalmartClearanceItem,
 } from "../shared/types";
 import { api, ApiError, type FeedResponse } from "./api";
 import { BackToTopButton } from "./components/BackToTopButton";
@@ -42,6 +43,9 @@ const FlyerEditorModal = lazy(() =>
 );
 const AmazonEditorModal = lazy(() =>
   import("./components/AmazonEditorModal").then((m) => ({ default: m.AmazonEditorModal }))
+);
+const WalmartEditorModal = lazy(() =>
+  import("./components/WalmartEditorModal").then((m) => ({ default: m.WalmartEditorModal }))
 );
 const EventsTab = lazy(() =>
   import("./tabs/EventsTab").then((m) => ({ default: m.EventsTab }))
@@ -117,6 +121,8 @@ export function App() {
     open: boolean;
     deal: AmazonDeal | null;
   }>({ open: false, deal: null });
+  const [activeWalmartItemForEditor, setActiveWalmartItemForEditor] =
+    useState<WalmartClearanceItem | null>(null);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -319,6 +325,10 @@ export function App() {
 
   const handleOpenAmazonEditor = useCallback((deal: AmazonDeal | null) => {
     setAmazonEditorState({ open: true, deal });
+  }, []);
+
+  const handleOpenWalmartEditor = useCallback((item: WalmartClearanceItem) => {
+    setActiveWalmartItemForEditor(item);
   }, []);
 
   const handleOpenFlyerEditor = useCallback((flyer: FlippFlyer) => {
@@ -931,6 +941,7 @@ export function App() {
                     <WalmartTab
                       defaultMinDiscount={status.walmartDefaultMinDiscount}
                       refreshSignal={refreshSignal}
+                      onOpenWalmartEditor={handleOpenWalmartEditor}
                       onOpenPostComposer={openPostComposer}
                       onOpenSettings={openWalmartSettings}
                       notify={notify}
@@ -1130,6 +1141,33 @@ export function App() {
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             amazonCreatorsState={status.amazonCreators}
             onClose={() => setAmazonEditorState({ open: false, deal: null })}
+            onPublished={() => {
+              void loadBootstrap({ silent: true });
+              setRefreshSignal((s) => s + 1);
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
+      {activeWalmartItemForEditor && status && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
+              <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+                載入 Walmart 編輯器中...
+              </div>
+            </div>
+          }
+        >
+          <WalmartEditorModal
+            key={activeWalmartItemForEditor.usItemId}
+            item={activeWalmartItemForEditor}
+            channels={channels}
+            username={status.threadsToken.username ?? "yvr_journal.ca"}
+            r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+            onClose={() => setActiveWalmartItemForEditor(null)}
             onPublished={() => {
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);
