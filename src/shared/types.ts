@@ -117,6 +117,9 @@ export interface AmazonDeal {
   api_enriched_at?: string | null;
   // Client-only transient Creators API payload when launched directly from Product Search
   creators_item?: AmazonCreatorsItemSummary | null;
+  // Client-only transient pre-filled extra promo options when launched from Curated Deals
+  initial_deal_options?: AmazonDealOptions | null;
+  curated_source_url?: string | null;
 }
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
@@ -405,6 +408,48 @@ export interface AmazonStructuredFields {
   dealStartTime?: string;
   dealEndTime?: string;
   extraPromo?: string;
+}
+
+export interface AmazonCuratedDealItem {
+  id: number;
+  asin: string;
+  title: string;
+  rawTitle: string;
+  postUrl: string;
+  amazonUrl: string;
+  imageUrl: string | null;
+  publishedAt: string;
+  categories: string[];
+  dealPrice: number | null;
+  dealPriceDisplay: string | null;
+  listingPrice: number | null;
+  listingPriceDisplay: string | null;
+  originalPrice: number | null;
+  originalPriceDisplay: string | null;
+  savingsAmount: number | null;
+  discountPercent: number | null;
+  hasCoupon: boolean;
+  couponFinalPrice: string | null;
+  couponAmount: number | null;
+  couponNote: string | null;
+  promoCode: string | null;
+  otherPromoNote: string | null;
+  primeOnly: boolean;
+  summaryText: string;
+  publishCount?: number;
+  lastPublishedAt?: string | null;
+}
+
+export interface AmazonCuratedDealsResponse {
+  ok: boolean;
+  sourceName: string;
+  sourceUrl: string;
+  items: AmazonCuratedDealItem[];
+  fetchedAt: string | null;
+  expiresAt: string | null;
+  cached: boolean;
+  stale?: boolean;
+  error?: string | null;
 }
 
 export interface LinkPreviewData {

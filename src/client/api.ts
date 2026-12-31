@@ -5,6 +5,7 @@ import type {
   AmazonCreatorsSearchResponse,
   AmazonCreatorsSortBy,
   AmazonCreatorsTestResult,
+  AmazonCuratedDealsResponse,
   AmazonDeal,
   AmazonDealOptions,
   AmazonPublishHistoryItem,
@@ -590,6 +591,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getAmazonCuratedDeals: (options?: { force?: boolean }) =>
+    request<AmazonCuratedDealsResponse>(
+      options?.force ? "/api/amazon/curated?force=1" : "/api/amazon/curated"
+    ),
   resetAmazonCreatorsCooldown: () =>
     request<{ ok: boolean; creatorsState: AmazonCreatorsRuntimeState }>(
       "/api/amazon/creators/reset-cooldown",

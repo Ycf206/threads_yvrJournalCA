@@ -85,6 +85,7 @@ import {
   searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
 } from "./services/amazonCreators";
+import { fetchAmazonCuratedDeals } from "./services/amazonCurated";
 import { computeDedupeKeys } from "./services/dedupe";
 import {
   checkGeminiFileSearchStatus,
@@ -3192,6 +3193,16 @@ app.post("/api/amazon/creators/reset-cooldown", async (c) => {
   return c.json({ ok: true, creatorsState });
 });
 
+app.get("/api/amazon/curated", async (c) => {
+  const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const result = await fetchAmazonCuratedDeals(c.env, c.env.DB, {
+    force,
+    retentionDays: settings.amazon_history_retention_days,
+  });
+  return c.json(result, 200);
+});
+
 app.get("/api/amazon/history", async (c) => {
   const search = c.req.query("search")?.trim() || "";
   const rawSourceType = c.req.query("sourceType")?.trim() || "";
@@ -4850,7 +4861,7 @@ export default {
       ctx.waitUntil(
         (async () => {
           await handleAmazonSearchPrewarm(env);
-          // Prewarm Walmart.ca Clearance once per hour (on the :05 tick, aligned with 60-min CDN TTL)
+          // Prewarm Walmart.ca Clearance & Amazon Curated Deals once per hour (on the :05 tick, aligned with 60-min TTL)
           if (minuteUtc < 30) {
             try {
               const wmRes = await fetchWalmartClearance(env.DB, { force: false });
@@ -4869,6 +4880,25 @@ export default {
                 "warn",
                 "walmart",
                 `Walmart 清倉每小時背景預熱例外：${err instanceof Error ? err.message : String(err)}`
+              );
+            }
+
+            try {
+              const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, { force: false });
+              console.log(
+                JSON.stringify({
+                  message: "amazon curated deals hourly prewarm finished",
+                  ok: curatedRes.ok,
+                  itemCount: curatedRes.items.length,
+                  cached: curatedRes.cached,
+                })
+              );
+            } catch (err) {
+              await writeLog(
+                env.DB,
+                "warn",
+                "amazon",
+                `Amazon 精選情報每小時背景預熱例外：${err instanceof Error ? err.message : String(err)}`
               );
             }
           }

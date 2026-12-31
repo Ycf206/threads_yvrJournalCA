@@ -81,6 +81,22 @@ const EMPTY_DEAL_OPTIONS: Required<AmazonDealOptions> = {
   otherPromoText: "",
 };
 
+function buildInitialDealOptionsFromDeal(
+  deal: AmazonDeal | null
+): Required<AmazonDealOptions> {
+  const init = deal?.initial_deal_options;
+  if (!init) return { ...EMPTY_DEAL_OPTIONS };
+  return {
+    useCoupon: Boolean(init.useCoupon),
+    couponFinalPrice: init.couponFinalPrice?.trim() ?? "",
+    usePromoCode: Boolean(init.usePromoCode),
+    promoCode: init.promoCode?.trim() ?? "",
+    promoDiscountAmount: init.promoDiscountAmount?.trim() ?? "",
+    useOtherPromo: Boolean(init.useOtherPromo),
+    otherPromoText: init.otherPromoText?.trim() ?? "",
+  };
+}
+
 function findShoppingChannel(channels: Channel[]): Channel | null {
   return (
     channels.find(
@@ -276,9 +292,9 @@ export function AmazonEditorModal({
   );
 
   // 額外優惠選項（勾選：頁面優惠券、結帳輸入優惠碼、其他優惠）
-  const [dealOptions, setDealOptions] = useState<Required<AmazonDealOptions>>({
-    ...EMPTY_DEAL_OPTIONS,
-  });
+  const [dealOptions, setDealOptions] = useState<Required<AmazonDealOptions>>(() =>
+    buildInitialDealOptionsFromDeal(deal)
+  );
   const dealMetrics = useMemo(
     () => computeAmazonDealMetrics(structuredFields, dealOptions),
     [structuredFields, dealOptions]
@@ -333,7 +349,7 @@ export function AmazonEditorModal({
       }
 
       if (item.detailPageUrl && (forceApply || !paidLinkDirtyRef.current)) {
-        setPaidLink((cur) => (forceApply || !cur.trim() ? item.detailPageUrl! : cur));
+        setPaidLink(item.detailPageUrl);
       }
 
       if (forceApply || !structuredDirtyRef.current) {
@@ -582,7 +598,7 @@ export function AmazonEditorModal({
         ? buildStructuredFieldsFromCreatorsItem(liveVerify.item)
         : buildInitialStructuredFieldsFromDeal(deal)
     );
-    setDealOptions({ ...EMPTY_DEAL_OPTIONS });
+    setDealOptions(buildInitialDealOptionsFromDeal(deal));
     setProductInfo(liveVerify.featuresText || extractFeaturesOnlyFromDeal(deal));
     setContent("");
     history.resetHistory("");
