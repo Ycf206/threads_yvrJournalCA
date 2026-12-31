@@ -79,6 +79,7 @@ import {
   pruneExpiredWalmartPublishHistory,
 } from "./services/walmartHistory";
 import {
+  applyAmazonPartnerTagToUrl,
   computeAmazonCreatorsRuntimeState,
   getAmazonCreatorsRuntimeState,
   lookupAmazonCreatorsItem,
@@ -2858,7 +2859,12 @@ app.post("/api/posts/:id/restore-source", async (c) => {
       current_price: null,
       original_price: null,
       deal_badge: null,
-      amazon_url: histRow?.product_url || trimmedUrl || `https://www.amazon.ca/dp/${asin}`,
+      amazon_url:
+        applyAmazonPartnerTagToUrl(
+          histRow?.product_url || trimmedUrl,
+          asin,
+          c.env.AMAZON_PARTNER_TAG
+        ) || `https://www.amazon.ca/dp/${asin}`,
       image_url: null,
       pub_date: nowIso,
       fetched_date: todayDate,
@@ -3287,7 +3293,11 @@ app.post("/api/amazon/generate", async (c) => {
     return c.json({ error: "請輸入 Amazon 產品標題、價格資訊或商品重點" }, 400);
   }
 
-  const paidLink = body.paidLink?.trim() ?? "";
+  const rawPaidLink = body.paidLink?.trim() ?? "";
+  const paidLink =
+    (rawPaidLink
+      ? applyAmazonPartnerTagToUrl(rawPaidLink, null, c.env.AMAZON_PARTNER_TAG)
+      : "") || rawPaidLink;
   const dealOptions: AmazonDealOptions | undefined =
     body.dealOptions && typeof body.dealOptions === "object"
       ? {
@@ -3413,7 +3423,8 @@ app.post("/api/amazon/generate-roundup", async (c) => {
     let currentReply = "";
     items.forEach((it, idx) => {
       const asin = it.asin?.trim().toUpperCase() || "";
-      const url = it.detailPageUrl?.trim() || (asin ? `https://www.amazon.ca/dp/${asin}` : "");
+      const url =
+        applyAmazonPartnerTagToUrl(it.detailPageUrl, asin, c.env.AMAZON_PARTNER_TAG) || "";
       if (!url) return;
       const shortTitle = (it.title?.trim() || asin).slice(0, 48);
       const priceSuffix = it.priceDisplay ? ` (${it.priceDisplay})` : "";

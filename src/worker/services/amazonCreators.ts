@@ -400,6 +400,66 @@ export function normalizeCreatorsItemSummary(rawItem: unknown): AmazonCreatorsIt
   };
 }
 
+/**
+ * Ensures any Amazon.ca / Amazon.com product URL carries the currently configured AMAZON_PARTNER_TAG,
+ * preventing stale cached store IDs from lingering after secret rotation.
+ */
+export function applyAmazonPartnerTagToUrl(
+  rawUrl: string | null | undefined,
+  asin?: string | null,
+  partnerTag?: string | null
+): string | null {
+  const cleanTag = partnerTag?.trim() ?? "";
+  const cleanAsin = asin?.trim().toUpperCase() ?? "";
+  const raw = rawUrl?.trim() ?? "";
+
+  if (!raw) {
+    if (!cleanAsin) return null;
+    return cleanTag
+      ? `https://www.amazon.ca/dp/${cleanAsin}?tag=${encodeURIComponent(cleanTag)}&linkCode=osi&th=1&psc=1`
+      : `https://www.amazon.ca/dp/${cleanAsin}`;
+  }
+
+  if (!cleanTag) return raw;
+
+  try {
+    const parsed = new URL(raw);
+    if (/(^|\.)amazon\.(ca|com)$/i.test(parsed.hostname)) {
+      for (const key of Array.from(parsed.searchParams.keys())) {
+        if (key.toLowerCase() === "tag") parsed.searchParams.delete(key);
+      }
+      parsed.searchParams.set("tag", cleanTag);
+      return parsed.toString();
+    }
+  } catch {
+    if (cleanAsin) {
+      return `https://www.amazon.ca/dp/${cleanAsin}?tag=${encodeURIComponent(cleanTag)}&linkCode=osi&th=1&psc=1`;
+    }
+  }
+  return raw;
+}
+
+export function retagCreatorsItem(
+  item: AmazonCreatorsItemSummary,
+  partnerTag?: string | null
+): AmazonCreatorsItemSummary {
+  const nextUrl = applyAmazonPartnerTagToUrl(item.detailPageUrl, item.asin, partnerTag);
+  if (nextUrl === item.detailPageUrl) return item;
+  return {
+    ...item,
+    detailPageUrl: nextUrl,
+  };
+}
+
+export function retagCreatorsItems(
+  items: AmazonCreatorsItemSummary[],
+  partnerTag?: string | null
+): AmazonCreatorsItemSummary[] {
+  const cleanTag = partnerTag?.trim() ?? "";
+  if (!cleanTag || items.length === 0) return items;
+  return items.map((it) => retagCreatorsItem(it, cleanTag));
+}
+
 interface TokenFetchSuccess {
   accessToken: string;
   expiresIn: number;
@@ -703,9 +763,12 @@ export async function testAmazonCreatorsConnection(
   const resultContainer =
     plan.operation === "getItems" ? asRecord(root?.itemsResult) : asRecord(root?.searchResult);
   const rawItems = Array.isArray(resultContainer?.items) ? resultContainer.items : [];
-  const items = rawItems
-    .map((entry) => normalizeCreatorsItemSummary(entry))
-    .filter((entry): entry is AmazonCreatorsItemSummary => Boolean(entry));
+  const items = retagCreatorsItems(
+    rawItems
+      .map((entry) => normalizeCreatorsItemSummary(entry))
+      .filter((entry): entry is AmazonCreatorsItemSummary => Boolean(entry)),
+    partnerTag
+  );
 
   const apiErrors = Array.isArray(root?.errors) ? root.errors : [];
   const totalResultCount = asNumber(resultContainer?.totalResultCount);
@@ -1219,7 +1282,10 @@ export async function getAmazonCreatorsItemsBatch(
     for (const rawItem of rawItems) {
       const normalized = normalizeCreatorsItemSummary(rawItem);
       if (normalized) {
-        itemsByAsin.set(normalized.asin.toUpperCase(), normalized);
+        itemsByAsin.set(
+          normalized.asin.toUpperCase(),
+          retagCreatorsItem(normalized, partnerTag)
+        );
       }
     }
   }
@@ -1278,11 +1344,12 @@ export async function lookupAmazonCreatorsItem(
     };
   }
 
+  const partnerTag = env.AMAZON_PARTNER_TAG!.trim();
   const resp = await invokeCreatorsCatalogEndpoint(env, "getItems", {
     itemIds: [asin],
     itemIdType: "ASIN",
     marketplace: AMAZON_CA_MARKETPLACE,
-    partnerTag: env.AMAZON_PARTNER_TAG!.trim(),
+    partnerTag,
     resources: [...CREATORS_DEFAULT_RESOURCES],
   });
 
@@ -1309,7 +1376,8 @@ export async function lookupAmazonCreatorsItem(
   const root = asRecord(resp.rawJson);
   const itemsResult = asRecord(root?.itemsResult);
   const rawItems = Array.isArray(itemsResult?.items) ? itemsResult.items : [];
-  const item = rawItems.length > 0 ? normalizeCreatorsItemSummary(rawItems[0]) : null;
+  const rawNormalized = rawItems.length > 0 ? normalizeCreatorsItemSummary(rawItems[0]) : null;
+  const item = rawNormalized ? retagCreatorsItem(rawNormalized, partnerTag) : null;
 
   if (!item) {
     return {
@@ -1545,6 +1613,8 @@ export async function searchAmazonCreatorsItems(
     usedFallbackKeyword = fallbackKw;
   }
 
+  const currentPartnerTag = env.AMAZON_PARTNER_TAG!.trim();
+
   // Two-tier cache key: L1 in-isolate memory (5m) + L2 global D1 amazon_search_cache (30m / 35m pre-warmed)
   const edgeCacheKey = [
     searchIndex,
@@ -1561,7 +1631,7 @@ export async function searchAmazonCreatorsItems(
     if (l1Cached && l1Cached.expiresAtMs > nowMs) {
       return {
         ok: true,
-        items: l1Cached.items,
+        items: retagCreatorsItems(l1Cached.items, currentPartnerTag),
         totalResultCount: l1Cached.totalResultCount,
         itemPage: l1Cached.itemPage,
         usedFallbackKeyword: l1Cached.usedFallbackKeyword,
@@ -1574,13 +1644,15 @@ export async function searchAmazonCreatorsItems(
 
     const d1Cached = await readAmazonSearchCacheD1(db, edgeCacheKey, nowMs);
     if (d1Cached) {
+      const retaggedItems = retagCreatorsItems(d1Cached.items, currentPartnerTag);
       storeInL1SearchCache(edgeCacheKey, {
         ...d1Cached,
+        items: retaggedItems,
         expiresAtMs: Math.min(d1Cached.expiresAtMs, nowMs + SEARCH_L1_CACHE_TTL_MS),
       });
       return {
         ok: true,
-        items: d1Cached.items,
+        items: retaggedItems,
         totalResultCount: d1Cached.totalResultCount,
         itemPage: d1Cached.itemPage,
         usedFallbackKeyword: d1Cached.usedFallbackKeyword,
@@ -1612,7 +1684,7 @@ export async function searchAmazonCreatorsItems(
     itemCount,
     itemPage,
     marketplace: AMAZON_CA_MARKETPLACE,
-    partnerTag: env.AMAZON_PARTNER_TAG!.trim(),
+    partnerTag: currentPartnerTag,
     resources: [...CREATORS_SEARCH_RESOURCES],
   };
 
@@ -1731,9 +1803,12 @@ export async function searchAmazonCreatorsItems(
   const root = asRecord(resp.rawJson);
   const searchResult = asRecord(root?.searchResult);
   const rawItems = Array.isArray(searchResult?.items) ? searchResult.items : [];
-  const items = rawItems
-    .map((entry) => normalizeCreatorsItemSummary(entry))
-    .filter((entry): entry is AmazonCreatorsItemSummary => Boolean(entry));
+  const items = retagCreatorsItems(
+    rawItems
+      .map((entry) => normalizeCreatorsItemSummary(entry))
+      .filter((entry): entry is AmazonCreatorsItemSummary => Boolean(entry)),
+    currentPartnerTag
+  );
   const totalResultCount = asNumber(searchResult?.totalResultCount);
 
   const fetchedAtIso = now.toISOString();

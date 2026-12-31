@@ -6,7 +6,11 @@ import type {
 } from "../../shared/types";
 import type { WorkerEnv } from "../types";
 import { writeLog } from "../lib/logger";
-import { getAmazonCreatorsItemsBatch } from "./amazonCreators";
+import {
+  applyAmazonPartnerTagToUrl,
+  getAmazonCreatorsItemsBatch,
+  retagCreatorsItem,
+} from "./amazonCreators";
 import { getAmazonPublishCountsByAsin } from "./amazonHistory";
 
 export const SOFARSOCHEAP_SOURCE_NAME = "SoFarSoCheap 精選情報";
@@ -724,6 +728,20 @@ async function ensureCuratedCacheTable(db: D1Database): Promise<void> {
     .run();
 }
 
+function retagLiveCheck(
+  liveCheck: AmazonCuratedLiveCheck | null | undefined,
+  partnerTag?: string | null
+): AmazonCuratedLiveCheck | null {
+  if (!liveCheck) return null;
+  if (!liveCheck.creatorsItem) return liveCheck;
+  const retaggedCreators = retagCreatorsItem(liveCheck.creatorsItem, partnerTag);
+  if (retaggedCreators === liveCheck.creatorsItem) return liveCheck;
+  return {
+    ...liveCheck,
+    creatorsItem: retaggedCreators,
+  };
+}
+
 function parseCachedItems(
   payloadJson: string,
   partnerTag?: string | null
@@ -731,12 +749,21 @@ function parseCachedItems(
   try {
     const parsed = JSON.parse(payloadJson);
     if (!Array.isArray(parsed)) return [];
-    return (parsed as AmazonCuratedDealItem[]).map((item) => ({
-      ...item,
-      couponPercentOff: typeof item.couponPercentOff === "number" ? item.couponPercentOff : null,
-      liveCheck: item.liveCheck ?? null,
-      amazonUrl: buildCleanAmazonCaUrl(item.asin, partnerTag),
-    }));
+    return (parsed as AmazonCuratedDealItem[]).map((item) => {
+      const liveCheck = retagLiveCheck(item.liveCheck, partnerTag);
+      const preferredUrl =
+        applyAmazonPartnerTagToUrl(
+          liveCheck?.creatorsItem?.detailPageUrl || item.amazonUrl,
+          item.asin,
+          partnerTag
+        ) ?? buildCleanAmazonCaUrl(item.asin, partnerTag);
+      return {
+        ...item,
+        couponPercentOff: typeof item.couponPercentOff === "number" ? item.couponPercentOff : null,
+        liveCheck,
+        amazonUrl: preferredUrl,
+      };
+    });
   } catch {
     return [];
   }
@@ -782,6 +809,7 @@ async function runBatchLiveCheckOnItems(
 }> {
   const nowMs = now.getTime();
   const checkedAtIso = now.toISOString();
+  const partnerTag = env.AMAZON_PARTNER_TAG?.trim() || null;
   const forceLiveCheck = Boolean(options?.forceLiveCheck);
   const prevByAsin = new Map<string, AmazonCuratedDealItem>();
   for (const prev of options?.previousItems ?? []) {
@@ -833,18 +861,32 @@ async function runBatchLiveCheckOnItems(
     }
     const reused = reusableLiveChecks.get(key);
     if (reused) {
+      const retaggedReused = retagLiveCheck(reused, partnerTag)!;
       return {
         ...item,
-        amazonUrl: reused.creatorsItem?.detailPageUrl || item.amazonUrl,
-        liveCheck: reused,
+        amazonUrl:
+          applyAmazonPartnerTagToUrl(
+            retaggedReused.creatorsItem?.detailPageUrl || item.amazonUrl,
+            item.asin,
+            partnerTag
+          ) ?? item.amazonUrl,
+        liveCheck: retaggedReused,
       };
     }
     const wasQueried = queriedSet.has(key);
-    const creatorsItem = itemsByAsin.get(key);
+    const rawCreatorsItem = itemsByAsin.get(key);
+    const creatorsItem = rawCreatorsItem
+      ? retagCreatorsItem(rawCreatorsItem, partnerTag)
+      : undefined;
     const liveCheck = evaluateCuratedLiveCheck(item, creatorsItem, wasQueried, checkedAtIso);
     return {
       ...item,
-      amazonUrl: creatorsItem?.detailPageUrl || item.amazonUrl,
+      amazonUrl:
+        applyAmazonPartnerTagToUrl(
+          creatorsItem?.detailPageUrl || item.amazonUrl,
+          item.asin,
+          partnerTag
+        ) ?? item.amazonUrl,
       liveCheck,
     };
   });
