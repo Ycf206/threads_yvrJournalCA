@@ -190,7 +190,6 @@ export function AmazonCuratedDealsPanel({
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState(false);
   const [retentionDays, setRetentionDays] = useState<number>(7);
-  const [liveCheckedCount, setLiveCheckedCount] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -300,7 +299,6 @@ export function AmazonCuratedDealsPanel({
         if (typeof res.retentionDays === "number") {
           setRetentionDays(res.retentionDays);
         }
-        setLiveCheckedCount(res.liveCheckedCount ?? 0);
         setErrorMsg(
           res.ok ? (res.stale && res.error ? res.error : null) : res.error || "無法載入精選情報"
         );
@@ -1071,17 +1069,11 @@ export function AmazonCuratedDealsPanel({
           </div>
         )}
 
-        {/* Integrated Pagination Footer (matches Product Search) */}
+        {/* Integrated Pagination Footer (unified across Amazon sub-tabs) */}
         {!loading && matched.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
-            <span className="inline-flex flex-wrap items-center gap-1.5">
-              第 {safePage}/{totalPages} 頁 · 共 {matched.length.toLocaleString()} 項符合
-              {retentionDays > 0 && (
-                <span className="text-[11px] text-slate-400">· 近 {retentionDays} 天</span>
-              )}
-              {liveCheckedCount > 0 && (
-                <span className="text-[11px] text-slate-400">· 已核價 {liveCheckedCount} 項</span>
-              )}
+            <span className="font-mono text-[11px] tabular-nums">
+              共 {matched.length.toLocaleString()} 件
             </span>
 
             {totalPages > 1 && (

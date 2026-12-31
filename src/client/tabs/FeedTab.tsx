@@ -707,6 +707,10 @@ export const FeedTab = memo(function FeedTab({
       {/* Mobile-friendly Search & Collapsible Filter Toolbar */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
         <div className="flex items-center gap-1.5 sm:gap-2 lg:flex-1">
+          <span className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] font-medium text-slate-600">
+            共 {total} 則
+          </span>
+
           <div className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -851,10 +855,6 @@ export const FeedTab = memo(function FeedTab({
           >
             <ListChecks className="h-4 w-4" />
           </button>
-
-          <span className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] font-medium text-slate-600">
-            共 {total} 則
-          </span>
 
           <button
             type="button"

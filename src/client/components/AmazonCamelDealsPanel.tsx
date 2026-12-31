@@ -971,10 +971,9 @@ export function AmazonCamelDealsPanel({
 
         {/* Pagination Footer */}
         {filteredItems.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
             <span className="font-mono text-[11px] tabular-nums">
-              {todayDate ? `${todayDate} · ` : ""}共 {filteredItems.length} 件（第 {safePage} /{" "}
-              {totalPages} 頁）
+              共 {filteredItems.length.toLocaleString()} 件
             </span>
 
             {totalPages > 1 && (

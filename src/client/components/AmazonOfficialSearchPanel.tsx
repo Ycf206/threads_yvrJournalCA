@@ -2110,27 +2110,21 @@ export function AmazonOfficialSearchPanel({
         {/* Pagination footer */}
         {!searching && (items.length > 0 || filteredStats.rawCount > 0 || page > 1) && (
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
-            <span className="inline-flex flex-wrap items-center gap-1.5">
-              {hasExactTotal ? (
-                <>
-                  第 {page}/{maxPages} 頁
-                  {filteredStats.knownTotalCount !== null
-                    ? ` · 共 ${filteredStats.knownTotalCount.toLocaleString()} 項符合`
-                    : ""}
-                </>
+            <span className="inline-flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              {hasExactTotal && filteredStats.knownTotalCount !== null ? (
+                <>共 {filteredStats.knownTotalCount.toLocaleString()} 件</>
               ) : scanningTotal ? (
                 <>
-                  <span>第 {page} 頁</span>
-                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                  <span>
+                    共 {(filteredStats.discoveredCount || items.length).toLocaleString()} 件
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-sans text-[11px] text-slate-400">
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    計算總數中
-                    {filteredStats.discoveredCount > 0
-                      ? `（已找到 ${filteredStats.discoveredCount} 項）`
-                      : "…"}
+                    計算總數中…
                   </span>
                 </>
               ) : (
-                <>第 {page}/{maxPages} 頁</>
+                <>共 {(filteredStats.discoveredCount || items.length).toLocaleString()} 件</>
               )}
             </span>
 

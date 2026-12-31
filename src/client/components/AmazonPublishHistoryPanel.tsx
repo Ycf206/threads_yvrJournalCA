@@ -459,8 +459,8 @@ export const AmazonPublishHistoryPanel = memo(function AmazonPublishHistoryPanel
 
         {/* Pagination Footer */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
-          <span>
-            共 {total} 筆{totalPages > 1 ? ` · 第 ${page}/${totalPages} 頁` : ""}
+          <span className="font-mono text-[11px] tabular-nums">
+            共 {total.toLocaleString()} 件
           </span>
 
           {totalPages > 1 && (
