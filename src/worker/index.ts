@@ -3325,12 +3325,10 @@ app.post("/api/amazon/generate", async (c) => {
     body.dealOptions && typeof body.dealOptions === "object"
       ? {
           useCoupon: Boolean(body.dealOptions.useCoupon),
-          couponDiscountAmount: String(body.dealOptions.couponDiscountAmount ?? "").trim().slice(0, 40),
           couponFinalPrice: String(body.dealOptions.couponFinalPrice ?? "").trim().slice(0, 40),
           usePromoCode: Boolean(body.dealOptions.usePromoCode),
           promoCode: String(body.dealOptions.promoCode ?? "").trim().slice(0, 80),
           promoDiscountAmount: String(body.dealOptions.promoDiscountAmount ?? "").trim().slice(0, 40),
-          promoFinalPrice: String(body.dealOptions.promoFinalPrice ?? "").trim().slice(0, 40),
           useOtherPromo: Boolean(body.dealOptions.useOtherPromo),
           otherPromoText: String(body.dealOptions.otherPromoText ?? "").trim().slice(0, 240),
         }
@@ -4877,7 +4875,7 @@ export default {
       ctx.waitUntil(
         (async () => {
           await handleAmazonSearchPrewarm(env);
-          // Prewarm Walmart.ca Clearance & Amazon Curated Deals once per hour (on the :05 tick, aligned with 60-min TTL)
+          // Prewarm Walmart.ca Clearance once per hour (on the :05 tick, aligned with 60-min CDN TTL)
           if (minuteUtc < 30) {
             try {
               const wmRes = await fetchWalmartClearance(env.DB, { force: false });
@@ -4898,31 +4896,6 @@ export default {
                 `Walmart 清倉每小時背景預熱例外：${err instanceof Error ? err.message : String(err)}`
               );
             }
-
-            try {
-              const settings = await getAllSettings(env.DB, env);
-              const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, {
-                force: false,
-                historyRetentionDays: settings.amazon_history_retention_days,
-                curatedRetentionDays: settings.amazon_curated_retention_days,
-              });
-              console.log(
-                JSON.stringify({
-                  message: "amazon curated deals hourly prewarm finished",
-                  ok: curatedRes.ok,
-                  itemCount: curatedRes.items.length,
-                  liveCheckedCount: curatedRes.liveCheckedCount ?? 0,
-                  cached: curatedRes.cached,
-                })
-              );
-            } catch (err) {
-              await writeLog(
-                env.DB,
-                "warn",
-                "amazon",
-                `Amazon 精選情報每小時背景預熱例外：${err instanceof Error ? err.message : String(err)}`
-              );
-            }
           }
         })()
       );
@@ -4930,14 +4903,43 @@ export default {
     }
 
     ctx.waitUntil(
-      runScheduledCrawl(env.DB, env).catch((err) =>
-        writeLog(
-          env.DB,
-          "error",
-          "crawler",
-          `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
-        )
-      )
+      (async () => {
+        await runScheduledCrawl(env.DB, env).catch((err) =>
+          writeLog(
+            env.DB,
+            "error",
+            "crawler",
+            `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+          )
+        );
+
+        // Poll Amazon Curated Deals (SoFarSoCheap) every 10 minutes (1 WP JSON request;
+        // newly spotted promo codes are live-checked immediately, unchanged items refresh every 30 min).
+        try {
+          const settings = await getAllSettings(env.DB, env);
+          const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, {
+            force: false,
+            historyRetentionDays: settings.amazon_history_retention_days,
+            curatedRetentionDays: settings.amazon_curated_retention_days,
+          });
+          console.log(
+            JSON.stringify({
+              message: "amazon curated deals 10-min sync finished",
+              ok: curatedRes.ok,
+              itemCount: curatedRes.items.length,
+              liveCheckedCount: curatedRes.liveCheckedCount ?? 0,
+              cached: curatedRes.cached,
+            })
+          );
+        } catch (err) {
+          await writeLog(
+            env.DB,
+            "warn",
+            "amazon",
+            `Amazon 精選情報排程同步例外：${err instanceof Error ? err.message : String(err)}`
+          );
+        }
+      })()
     );
   },
 } satisfies ExportedHandler<WorkerEnv>;

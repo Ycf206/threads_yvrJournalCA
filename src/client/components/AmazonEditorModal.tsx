@@ -28,10 +28,8 @@ import {
 } from "../../shared/types";
 import {
   computeAmazonDealMetrics,
-  formatNumericPriceInput,
   parsePositivePrice,
   reconcileCuratedPromoOptions,
-  roundCurrency,
 } from "../../shared/amazonPromo";
 import { api } from "../api";
 import {
@@ -79,12 +77,10 @@ const EMPTY_STRUCTURED_FIELDS: Required<AmazonStructuredFields> = {
 
 const EMPTY_DEAL_OPTIONS: Required<AmazonDealOptions> = {
   useCoupon: false,
-  couponDiscountAmount: "",
   couponFinalPrice: "",
   usePromoCode: false,
   promoCode: "",
   promoDiscountAmount: "",
-  promoFinalPrice: "",
   useOtherPromo: false,
   otherPromoText: "",
 };
@@ -113,12 +109,10 @@ function buildInitialDealOptionsFromDeal(
   if (!init) return { ...EMPTY_DEAL_OPTIONS };
   return {
     useCoupon: Boolean(init.useCoupon),
-    couponDiscountAmount: init.couponDiscountAmount?.trim() ?? "",
     couponFinalPrice: init.couponFinalPrice?.trim() ?? "",
     usePromoCode: Boolean(init.usePromoCode),
     promoCode: init.promoCode?.trim() ?? "",
     promoDiscountAmount: init.promoDiscountAmount?.trim() ?? "",
-    promoFinalPrice: init.promoFinalPrice?.trim() ?? "",
     useOtherPromo: Boolean(init.useOtherPromo),
     otherPromoText: init.otherPromoText?.trim() ?? "",
   };
@@ -363,111 +357,6 @@ export function AmazonEditorModal({
       setStructuredFields((prev) => ({ ...prev, [key]: value }));
     },
     []
-  );
-
-  // Mutual-sync promo input handlers: typing either 折扣金額 ($) or 折後價格 ($) automatically
-  // computes its counterpart (and keeps stacked promo code in sync with page coupon).
-  const handleCouponDiscountChange = useCallback(
-    (val: string) => {
-      dealOptionsDirtyRef.current = true;
-      setDealOptions((prev) => {
-        const next: Required<AmazonDealOptions> = { ...prev, couponDiscountAmount: val };
-        const base =
-          parsePositivePrice(structuredFields.currentPrice) ??
-          parsePositivePrice(structuredFields.originalPrice);
-        const disc = parsePositivePrice(val);
-        if (base !== null && disc !== null && disc < base) {
-          const couponFinal = roundCurrency(base - disc);
-          next.couponFinalPrice = formatNumericPriceInput(couponFinal);
-          if (next.usePromoCode) {
-            const pFinal = parsePositivePrice(next.promoFinalPrice);
-            const pDisc = parsePositivePrice(next.promoDiscountAmount);
-            if (pFinal !== null && pFinal < couponFinal) {
-              next.promoDiscountAmount = formatNumericPriceInput(couponFinal - pFinal);
-            } else if (pDisc !== null && pDisc < couponFinal) {
-              next.promoFinalPrice = formatNumericPriceInput(couponFinal - pDisc);
-            }
-          }
-        } else if (!val.trim()) {
-          next.couponFinalPrice = "";
-        }
-        return next;
-      });
-    },
-    [structuredFields.currentPrice, structuredFields.originalPrice]
-  );
-
-  const handleCouponFinalPriceChange = useCallback(
-    (val: string) => {
-      dealOptionsDirtyRef.current = true;
-      setDealOptions((prev) => {
-        const next: Required<AmazonDealOptions> = { ...prev, couponFinalPrice: val };
-        const base =
-          parsePositivePrice(structuredFields.currentPrice) ??
-          parsePositivePrice(structuredFields.originalPrice);
-        const cFinal = parsePositivePrice(val);
-        if (base !== null && cFinal !== null && cFinal < base) {
-          next.couponDiscountAmount = formatNumericPriceInput(base - cFinal);
-          if (next.usePromoCode) {
-            const pFinal = parsePositivePrice(next.promoFinalPrice);
-            const pDisc = parsePositivePrice(next.promoDiscountAmount);
-            if (pFinal !== null && pFinal < cFinal) {
-              next.promoDiscountAmount = formatNumericPriceInput(cFinal - pFinal);
-            } else if (pDisc !== null && pDisc < cFinal) {
-              next.promoFinalPrice = formatNumericPriceInput(cFinal - pDisc);
-            }
-          }
-        } else if (!val.trim()) {
-          next.couponDiscountAmount = "";
-        }
-        return next;
-      });
-    },
-    [structuredFields.currentPrice, structuredFields.originalPrice]
-  );
-
-  const handlePromoDiscountChange = useCallback(
-    (val: string) => {
-      dealOptionsDirtyRef.current = true;
-      setDealOptions((prev) => {
-        const next: Required<AmazonDealOptions> = { ...prev, promoDiscountAmount: val };
-        const base =
-          parsePositivePrice(structuredFields.currentPrice) ??
-          parsePositivePrice(structuredFields.originalPrice);
-        const couponFinal = prev.useCoupon ? parsePositivePrice(prev.couponFinalPrice) : null;
-        const promoBase = couponFinal ?? base;
-        const pDisc = parsePositivePrice(val);
-        if (promoBase !== null && pDisc !== null && pDisc < promoBase) {
-          next.promoFinalPrice = formatNumericPriceInput(promoBase - pDisc);
-        } else if (!val.trim()) {
-          next.promoFinalPrice = "";
-        }
-        return next;
-      });
-    },
-    [structuredFields.currentPrice, structuredFields.originalPrice]
-  );
-
-  const handlePromoFinalPriceChange = useCallback(
-    (val: string) => {
-      dealOptionsDirtyRef.current = true;
-      setDealOptions((prev) => {
-        const next: Required<AmazonDealOptions> = { ...prev, promoFinalPrice: val };
-        const base =
-          parsePositivePrice(structuredFields.currentPrice) ??
-          parsePositivePrice(structuredFields.originalPrice);
-        const couponFinal = prev.useCoupon ? parsePositivePrice(prev.couponFinalPrice) : null;
-        const promoBase = couponFinal ?? base;
-        const pFinal = parsePositivePrice(val);
-        if (promoBase !== null && pFinal !== null && pFinal < promoBase) {
-          next.promoDiscountAmount = formatNumericPriceInput(promoBase - pFinal);
-        } else if (!val.trim()) {
-          next.promoDiscountAmount = "";
-        }
-        return next;
-      });
-    },
-    [structuredFields.currentPrice, structuredFields.originalPrice]
   );
 
   const applyCreatorsItemToFields = useCallback(
@@ -1547,43 +1436,26 @@ export function AmazonEditorModal({
                     </label>
                     {dealOptions.useCoupon && (
                       <div className="mt-2 space-y-1.5">
-                        <div className="grid grid-cols-2 gap-2">
-                          <StructuredFieldInput
-                            label="折扣金額 ($)"
-                            value={dealOptions.couponDiscountAmount}
-                            onChange={handleCouponDiscountChange}
-                            mono
-                            inputMode="decimal"
-                          />
-                          <StructuredFieldInput
-                            label="折後價格 ($)"
-                            value={dealOptions.couponFinalPrice}
-                            onChange={handleCouponFinalPriceChange}
-                            mono
-                            inputMode="decimal"
-                          />
-                        </div>
-                        {(dealMetrics.coupon.extraOffDisplay || dealMetrics.coupon.finalPriceDisplay) &&
-                          !dealMetrics.coupon.invalidNotLowerThanCurrent && (
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-emerald-700">
-                              {dealMetrics.coupon.extraOffDisplay && (
-                                <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono">
-                                  額外 {dealMetrics.coupon.extraOffDisplay}
-                                  {dealMetrics.coupon.extraPctOffDisplay
-                                    ? ` (${dealMetrics.coupon.extraPctOffDisplay})`
-                                    : ""}
-                                </span>
-                              )}
-                              {dealMetrics.coupon.finalPriceDisplay && (
-                                <span className="text-slate-500">
-                                  券後 {dealMetrics.coupon.finalPriceDisplay}
-                                </span>
-                              )}
-                            </div>
-                          )}
+                        <StructuredFieldInput
+                          label="折後金額 ($)"
+                          value={dealOptions.couponFinalPrice}
+                          onChange={(v) => {
+                            dealOptionsDirtyRef.current = true;
+                            setDealOptions((prev) => ({ ...prev, couponFinalPrice: v }));
+                          }}
+                          mono
+                          inputMode="decimal"
+                        />
+                        {dealMetrics.coupon.displayLabel && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                            <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono">
+                              {dealMetrics.coupon.displayLabel}
+                            </span>
+                          </div>
+                        )}
                         {dealMetrics.coupon.invalidNotLowerThanCurrent && (
                           <p className="text-[11px] text-amber-600">
-                            折後價格與折扣金額需低於產品現價，才能計算額外優惠
+                            折後金額需低於產品現價，才能計算優惠券 $ OFF
                           </p>
                         )}
                       </div>
@@ -1606,79 +1478,42 @@ export function AmazonEditorModal({
                     </label>
                     {dealOptions.usePromoCode && (
                       <div className="mt-2 space-y-1.5">
-                        <StructuredFieldInput
-                          label="優惠碼"
-                          value={dealOptions.promoCode}
-                          onChange={(v) => {
-                            dealOptionsDirtyRef.current = true;
-                            setDealOptions((prev) => ({ ...prev, promoCode: v }));
-                          }}
-                          mono
-                        />
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <StructuredFieldInput
+                            label="優惠碼"
+                            value={dealOptions.promoCode}
+                            onChange={(v) => {
+                              dealOptionsDirtyRef.current = true;
+                              setDealOptions((prev) => ({ ...prev, promoCode: v }));
+                            }}
+                            mono
+                          />
                           <StructuredFieldInput
                             label="折扣金額 ($)"
                             value={dealOptions.promoDiscountAmount}
-                            onChange={handlePromoDiscountChange}
-                            mono
-                            inputMode="decimal"
-                          />
-                          <StructuredFieldInput
-                            label="折後價格 ($)"
-                            value={dealOptions.promoFinalPrice}
-                            onChange={handlePromoFinalPriceChange}
+                            onChange={(v) => {
+                              dealOptionsDirtyRef.current = true;
+                              setDealOptions((prev) => ({ ...prev, promoDiscountAmount: v }));
+                            }}
                             mono
                             inputMode="decimal"
                           />
                         </div>
-                        {(dealMetrics.promoCode.extraPctOffDisplay ||
-                          dealMetrics.promoCode.discountAmountDisplay ||
-                          dealMetrics.promoCode.afterPromoPriceDisplay) &&
-                          !dealMetrics.promoCode.invalidNotLowerThanBase && (
-                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-emerald-700">
-                              {dealMetrics.promoCode.extraPctOffDisplay && (
-                                <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono">
-                                  額外 {dealMetrics.promoCode.extraPctOffDisplay}
-                                  {dealMetrics.promoCode.discountAmountDisplay
-                                    ? ` (-${dealMetrics.promoCode.discountAmountDisplay})`
-                                    : ""}
-                                </span>
-                              )}
-                              {dealMetrics.promoCode.afterPromoPriceDisplay && (
-                                <span className="text-slate-500">
-                                  折後 {dealMetrics.promoCode.afterPromoPriceDisplay}
-                                </span>
-                              )}
-                            </div>
-                          )}
+                        {dealMetrics.promoCode.displayLabel && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                            <span className="rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono">
+                              {dealMetrics.promoCode.displayLabel}
+                            </span>
+                          </div>
+                        )}
                         {dealMetrics.promoCode.invalidNotLowerThanBase && (
                           <p className="text-[11px] text-amber-600">
-                            折扣金額與折後價格需低於{dealOptions.useCoupon ? "券後價格" : "商品現價"}
+                            折扣金額需低於商品原價／現價，才能計算折扣 % OFF
                           </p>
                         )}
                       </div>
                     )}
                   </div>
-
-                  {/* Combined Stacked Promo Summary (when both Page Coupon + Promo Code are active) */}
-                  {dealMetrics.combined.isStacked &&
-                    dealMetrics.combined.finalPriceDisplay &&
-                    dealMetrics.combined.totalExtraSavingsDisplay && (
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
-                        <span>
-                          雙重疊加合共省{" "}
-                          <strong className="font-mono">
-                            {dealMetrics.combined.totalExtraSavingsDisplay}
-                          </strong>
-                          {dealMetrics.combined.totalDiscountPctDisplay
-                            ? `（${dealMetrics.combined.totalDiscountPctDisplay}）`
-                            : ""}
-                        </span>
-                        <span className="font-mono font-bold text-emerald-900">
-                          最終 {dealMetrics.combined.finalPriceDisplay}
-                        </span>
-                      </div>
-                    )}
 
                   {/* 3. 其他優惠 */}
                   <div className="rounded-lg border border-slate-200 bg-white px-2.5 py-2">

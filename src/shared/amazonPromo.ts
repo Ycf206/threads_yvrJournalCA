@@ -15,7 +15,7 @@ export function roundCurrency(value: number): number {
 
 /**
  * Formats a positive numeric string suitable for clean form inputs
- * without a "$" prefix and without trailing ".00" (e.g. 95 -> "95", 55.1 -> "55.10").
+ * without a "$" prefix and without trailing ".00" (e.g. 95 -> "95", 134.89 -> "134.89").
  */
 export function formatNumericPriceInput(value: number): string {
   const rounded = roundCurrency(value);
@@ -28,7 +28,7 @@ export function formatNumericPriceInput(value: number): string {
 
 /**
  * Formats a positive dollar figure cleanly without trailing ".00" for whole numbers
- * (e.g. 10 -> "$10", 10.5 -> "$10.50", 148.16 -> "$148.16").
+ * (e.g. 10 -> "$10", 10.5 -> "$10.50", 55.1 -> "$55.10").
  */
 export function formatDollarAmount(value: number): string {
   const rounded = roundCurrency(value);
@@ -39,7 +39,7 @@ export function formatDollarAmount(value: number): string {
 }
 
 /**
- * Formats a percentage off value (e.g. 25 -> "25% OFF", 0.5 -> "0.5% OFF").
+ * Formats a percentage off value (e.g. 50 -> "50% OFF", 0.5 -> "0.5% OFF").
  */
 export function formatPercentOff(pct: number): string {
   if (pct >= 1) {
@@ -53,45 +53,38 @@ export interface ComputedAmazonDealMetrics {
   currentPriceNum: number | null;
   originalPriceNum: number | null;
   basePriceNum: number | null;
+  hasExistingSiteDiscount: boolean;
   coupon: {
-    discountAmountNum: number | null;
-    discountAmountDisplay: string | null;
-    extraSavingsNum: number | null;
-    extraOffDisplay: string | null;
-    extraDiscountPct: number | null;
-    extraPctOffDisplay: string | null;
     finalPriceNum: number | null;
     finalPriceDisplay: string | null;
+    extraSavingsNum: number | null;
+    /** e.g. "$55.10 OFF" */
+    extraOffDisplay: string | null;
+    /** True when product already has a site discount before coupon */
+    isExtra: boolean;
+    /** e.g. "$55.10 OFF" or "額外 $5.23 OFF" */
+    displayLabel: string | null;
     invalidNotLowerThanCurrent: boolean;
   };
   promoCode: {
-    /** Baseline before applying promo code (= coupon.finalPriceNum when stacked, else basePriceNum) */
-    promoBaseNum: number | null;
     discountAmountNum: number | null;
     discountAmountDisplay: string | null;
     extraDiscountPct: number | null;
+    /** e.g. "50% OFF" */
     extraPctOffDisplay: string | null;
-    afterPromoPriceNum: number | null;
-    afterPromoPriceDisplay: string | null;
+    /** True when product already has a site discount OR page coupon is also checked */
+    isExtra: boolean;
+    /** e.g. "額外 50% OFF" (if stacked) or "50% OFF" (if sole discount) */
+    displayLabel: string | null;
     invalidNotLowerThanBase: boolean;
-  };
-  combined: {
-    isStacked: boolean;
-    finalPriceNum: number | null;
-    finalPriceDisplay: string | null;
-    totalExtraSavingsNum: number | null;
-    totalExtraSavingsDisplay: string | null;
-    totalDiscountPct: number | null;
-    totalDiscountPctDisplay: string | null;
   };
 }
 
 /**
- * Computes Amazon extra promotion math faithfully matching Amazon.ca Checkout:
- *   Items (basePriceNum, e.g. $189.99)
- *   - Your Coupon Savings (coupon.discountAmountNum, e.g. -$55.10)  => coupon.finalPriceNum ($134.89)
- *   - Promotion applied   (promoCode.discountAmountNum, e.g. -$95)  => promoCode.afterPromoPriceNum ($39.89)
- * Note: Amazon calculates promotion percentage against the pre-coupon Items price ($95 / $189.99 = 50% OFF).
+ * Computes Amazon extra promotion display labels matching Amazon.ca Checkout:
+ * - Page coupon (1 input: 折後金額): "$X OFF" = currentPrice - couponFinalPrice
+ * - Promo code (2 inputs: 優惠碼 + 折扣金額): "額外(如有) X% OFF" = promoDiscountAmount / basePrice * 100
+ *   (where basePrice is the pre-coupon / pre-code Amazon Items price, e.g. $189.99 -> $95 / $189.99 = 50% OFF).
  */
 export function computeAmazonDealMetrics(
   structuredFields?: AmazonStructuredFields,
@@ -101,179 +94,94 @@ export function computeAmazonDealMetrics(
   const originalPriceNum = parsePositivePrice(structuredFields?.originalPrice);
   const basePriceNum = currentPriceNum ?? originalPriceNum;
 
-  // 1. Page coupon (頁面優惠券): supports either or both discountAmount ($) and finalPrice ($)
-  const rawCouponDiscount = dealOptions?.useCoupon
-    ? parsePositivePrice(dealOptions.couponDiscountAmount)
-    : null;
-  const rawCouponFinal = dealOptions?.useCoupon
+  const hasExistingSiteDiscount = Boolean(
+    (originalPriceNum !== null && currentPriceNum !== null && originalPriceNum > currentPriceNum) ||
+      parsePositivePrice(structuredFields?.discountPercent) !== null
+  );
+
+  // 1. Page coupon: user enters final price after coupon; compute "$X OFF" = basePrice - couponFinalPrice
+  const couponFinalPriceNum = dealOptions?.useCoupon
     ? parsePositivePrice(dealOptions.couponFinalPrice)
     : null;
+  const couponFinalPriceDisplay =
+    couponFinalPriceNum !== null ? formatDollarAmount(couponFinalPriceNum) : null;
 
-  let couponDiscountNum: number | null = rawCouponDiscount;
-  let couponFinalNum: number | null = rawCouponFinal;
-  let couponInvalid = false;
+  let couponExtraSavingsNum: number | null = null;
+  let couponExtraOffDisplay: string | null = null;
+  let couponInvalidNotLower = false;
 
-  if (dealOptions?.useCoupon && basePriceNum !== null) {
-    if (rawCouponDiscount !== null && rawCouponFinal === null) {
-      if (rawCouponDiscount < basePriceNum) {
-        couponFinalNum = roundCurrency(basePriceNum - rawCouponDiscount);
-      } else {
-        couponInvalid = true;
-      }
-    } else if (rawCouponFinal !== null && rawCouponDiscount === null) {
-      if (rawCouponFinal < basePriceNum) {
-        couponDiscountNum = roundCurrency(basePriceNum - rawCouponFinal);
-      } else {
-        couponInvalid = true;
-      }
-    } else if (rawCouponDiscount !== null && rawCouponFinal !== null) {
-      if (rawCouponFinal >= basePriceNum || rawCouponDiscount >= basePriceNum) {
-        couponInvalid = true;
-      }
+  if (couponFinalPriceNum !== null && basePriceNum !== null) {
+    const diff = roundCurrency(basePriceNum - couponFinalPriceNum);
+    if (diff > 0) {
+      couponExtraSavingsNum = diff;
+      couponExtraOffDisplay = `${formatDollarAmount(diff)} OFF`;
+    } else {
+      couponInvalidNotLower = true;
     }
   }
 
-  const couponDiscountDisplay =
-    couponDiscountNum !== null ? formatDollarAmount(couponDiscountNum) : null;
-  const couponExtraOffDisplay =
-    !couponInvalid && couponDiscountNum !== null
-      ? `${formatDollarAmount(couponDiscountNum)} OFF`
-      : null;
-  const couponFinalDisplay =
-    couponFinalNum !== null ? formatDollarAmount(couponFinalNum) : null;
-  const couponExtraPct =
-    !couponInvalid && couponDiscountNum !== null && basePriceNum !== null && basePriceNum > 0
-      ? (couponDiscountNum / basePriceNum) * 100
-      : null;
-  const couponExtraPctDisplay =
-    couponExtraPct !== null && couponExtraPct > 0 ? formatPercentOff(couponExtraPct) : null;
+  const couponIsExtra = hasExistingSiteDiscount;
+  const couponDisplayLabel = couponExtraOffDisplay
+    ? `${couponIsExtra ? "額外 " : ""}${couponExtraOffDisplay}`
+    : null;
 
-  // 2. Checkout promo code (結帳輸入優惠碼): stacks after page coupon if present
-  const promoBaseNum =
-    dealOptions?.useCoupon && !couponInvalid && couponFinalNum !== null
-      ? couponFinalNum
-      : basePriceNum;
-
-  const rawPromoDiscount = dealOptions?.usePromoCode
+  // 2. Checkout promo code: user enters discount dollar amount; compute "X% OFF" = discountAmount / basePrice * 100
+  const promoDiscountNum = dealOptions?.usePromoCode
     ? parsePositivePrice(dealOptions.promoDiscountAmount)
     : null;
-  const rawPromoFinal = dealOptions?.usePromoCode
-    ? parsePositivePrice(dealOptions.promoFinalPrice)
-    : null;
+  const promoDiscountDisplay =
+    promoDiscountNum !== null ? formatDollarAmount(promoDiscountNum) : null;
 
-  let promoDiscountNum: number | null = rawPromoDiscount;
-  let promoFinalNum: number | null = rawPromoFinal;
-  let promoInvalid = false;
+  let promoExtraPct: number | null = null;
+  let promoExtraPctOffDisplay: string | null = null;
+  let promoInvalidNotLower = false;
 
-  if (dealOptions?.usePromoCode && promoBaseNum !== null) {
-    if (rawPromoDiscount !== null && rawPromoFinal === null) {
-      if (rawPromoDiscount < promoBaseNum) {
-        promoFinalNum = roundCurrency(promoBaseNum - rawPromoDiscount);
-      } else {
-        promoInvalid = true;
-      }
-    } else if (rawPromoFinal !== null && rawPromoDiscount === null) {
-      if (rawPromoFinal < promoBaseNum) {
-        promoDiscountNum = roundCurrency(promoBaseNum - rawPromoFinal);
-      } else {
-        promoInvalid = true;
-      }
-    } else if (rawPromoDiscount !== null && rawPromoFinal !== null) {
-      if (rawPromoFinal >= promoBaseNum || rawPromoDiscount >= promoBaseNum) {
-        promoInvalid = true;
-      }
+  if (promoDiscountNum !== null && basePriceNum !== null) {
+    if (promoDiscountNum < basePriceNum) {
+      promoExtraPct = (promoDiscountNum / basePriceNum) * 100;
+      promoExtraPctOffDisplay = formatPercentOff(promoExtraPct);
+    } else {
+      promoInvalidNotLower = true;
     }
   }
 
-  const promoDiscountDisplay =
-    promoDiscountNum !== null ? formatDollarAmount(promoDiscountNum) : null;
-  const promoFinalDisplay =
-    promoFinalNum !== null ? formatDollarAmount(promoFinalNum) : null;
-  // Amazon checkout promotion percentage is evaluated against the pre-coupon Items price
-  const promoPctDenominator = basePriceNum ?? promoBaseNum;
-  const promoExtraPct =
-    !promoInvalid &&
-    promoDiscountNum !== null &&
-    promoPctDenominator !== null &&
-    promoPctDenominator > 0
-      ? (promoDiscountNum / promoPctDenominator) * 100
-      : null;
-  const promoExtraPctDisplay =
-    promoExtraPct !== null && promoExtraPct > 0 ? formatPercentOff(promoExtraPct) : null;
-
-  // 3. Combined stacked summary
-  const isStacked = Boolean(dealOptions?.useCoupon && dealOptions?.usePromoCode);
-  const combinedFinalNum =
-    dealOptions?.usePromoCode && !promoInvalid && promoFinalNum !== null
-      ? promoFinalNum
-      : dealOptions?.useCoupon && !couponInvalid && couponFinalNum !== null
-        ? couponFinalNum
-        : null;
-  const combinedFinalDisplay =
-    combinedFinalNum !== null ? formatDollarAmount(combinedFinalNum) : null;
-
-  const totalExtraSavingsRaw =
-    (dealOptions?.useCoupon && !couponInvalid ? (couponDiscountNum ?? 0) : 0) +
-    (dealOptions?.usePromoCode && !promoInvalid ? (promoDiscountNum ?? 0) : 0);
-  const totalExtraSavingsNum = totalExtraSavingsRaw > 0 ? roundCurrency(totalExtraSavingsRaw) : null;
-  const totalExtraSavingsDisplay =
-    totalExtraSavingsNum !== null ? formatDollarAmount(totalExtraSavingsNum) : null;
-
-  const referenceOrig =
-    originalPriceNum !== null && basePriceNum !== null && originalPriceNum > basePriceNum
-      ? originalPriceNum
-      : basePriceNum;
-  const totalDiscountPct =
-    referenceOrig !== null &&
-    combinedFinalNum !== null &&
-    combinedFinalNum < referenceOrig &&
-    referenceOrig > 0
-      ? ((referenceOrig - combinedFinalNum) / referenceOrig) * 100
-      : null;
-  const totalDiscountPctDisplay =
-    totalDiscountPct !== null && totalDiscountPct > 0 ? formatPercentOff(totalDiscountPct) : null;
+  const promoIsExtra = hasExistingSiteDiscount || Boolean(dealOptions?.useCoupon);
+  const promoDisplayLabel = promoExtraPctOffDisplay
+    ? `${promoIsExtra ? "額外 " : ""}${promoExtraPctOffDisplay}`
+    : null;
 
   return {
     currentPriceNum,
     originalPriceNum,
     basePriceNum,
+    hasExistingSiteDiscount,
     coupon: {
-      discountAmountNum: couponDiscountNum,
-      discountAmountDisplay: couponDiscountDisplay,
-      extraSavingsNum: couponInvalid ? null : couponDiscountNum,
+      finalPriceNum: couponFinalPriceNum,
+      finalPriceDisplay: couponFinalPriceDisplay,
+      extraSavingsNum: couponExtraSavingsNum,
       extraOffDisplay: couponExtraOffDisplay,
-      extraDiscountPct: couponExtraPct,
-      extraPctOffDisplay: couponExtraPctDisplay,
-      finalPriceNum: couponFinalNum,
-      finalPriceDisplay: couponFinalDisplay,
-      invalidNotLowerThanCurrent: couponInvalid,
+      isExtra: couponIsExtra,
+      displayLabel: couponDisplayLabel,
+      invalidNotLowerThanCurrent: couponInvalidNotLower,
     },
     promoCode: {
-      promoBaseNum,
       discountAmountNum: promoDiscountNum,
       discountAmountDisplay: promoDiscountDisplay,
       extraDiscountPct: promoExtraPct,
-      extraPctOffDisplay: promoExtraPctDisplay,
-      afterPromoPriceNum: promoFinalNum,
-      afterPromoPriceDisplay: promoFinalDisplay,
-      invalidNotLowerThanBase: promoInvalid,
-    },
-    combined: {
-      isStacked,
-      finalPriceNum: combinedFinalNum,
-      finalPriceDisplay: combinedFinalDisplay,
-      totalExtraSavingsNum,
-      totalExtraSavingsDisplay,
-      totalDiscountPct,
-      totalDiscountPctDisplay,
+      extraPctOffDisplay: promoExtraPctOffDisplay,
+      isExtra: promoIsExtra,
+      displayLabel: promoDisplayLabel,
+      invalidNotLowerThanBase: promoInvalidNotLower,
     },
   };
 }
 
 /**
- * Auto-populates exact coupon & promo-code discountAmount / finalPrice pairs once the live Amazon
- * Items price is known (e.g. Monster Headphones: livePrice $189.99, coupon $55.10 -> couponFinal $134.89,
- * promoCode 01F1GQPM, targetFinal $39.89 -> promoDiscount $95).
+ * Auto-populates the exact 1 coupon field (couponFinalPrice) and 2 promo code fields (promoCode, promoDiscountAmount)
+ * from SoFarSoCheap deal metadata + live Amazon Items price:
+ *   e.g. Monster Headphones: livePrice $189.99, coupon $55.10, promoCode 01F1GQPM, targetFinal $39.89
+ *   -> useCoupon: true, couponFinalPrice: "134.89" (yields $55.10 OFF)
+ *   -> usePromoCode: true, promoCode: "01F1GQPM", promoDiscountAmount: "95" (yields 額外 50% OFF)
  */
 export function reconcileCuratedPromoOptions(params: {
   livePriceNum: number | null;
@@ -318,22 +226,15 @@ export function reconcileCuratedPromoOptions(params: {
       resolvedCouponFinal = roundCurrency(livePriceNum - resolvedCouponDiscount);
     } else if (!hasPromoCode && typeof targetFinalPrice === "number" && targetFinalPrice > 0) {
       resolvedCouponFinal = roundCurrency(targetFinalPrice);
-      if (resolvedCouponDiscount === null && livePriceNum !== null && resolvedCouponFinal < livePriceNum) {
-        resolvedCouponDiscount = roundCurrency(livePriceNum - resolvedCouponFinal);
-      }
     }
   }
 
-  let resolvedPromoFinal: number | null = null;
   let resolvedPromoDiscount: number | null = null;
-  if (hasPromoCode) {
-    if (typeof targetFinalPrice === "number" && Number.isFinite(targetFinalPrice) && targetFinalPrice > 0) {
-      resolvedPromoFinal = roundCurrency(targetFinalPrice);
-    }
+  if (hasPromoCode && typeof targetFinalPrice === "number" && Number.isFinite(targetFinalPrice) && targetFinalPrice > 0) {
     const promoBase =
       hasCoupon && resolvedCouponFinal !== null ? resolvedCouponFinal : livePriceNum;
-    if (promoBase !== null && resolvedPromoFinal !== null && resolvedPromoFinal < promoBase) {
-      resolvedPromoDiscount = roundCurrency(promoBase - resolvedPromoFinal);
+    if (promoBase !== null && targetFinalPrice < promoBase) {
+      resolvedPromoDiscount = roundCurrency(promoBase - targetFinalPrice);
     }
   }
 
@@ -341,16 +242,12 @@ export function reconcileCuratedPromoOptions(params: {
 
   return {
     useCoupon: hasCoupon,
-    couponDiscountAmount:
-      resolvedCouponDiscount !== null ? formatNumericPriceInput(resolvedCouponDiscount) : "",
     couponFinalPrice:
       resolvedCouponFinal !== null ? formatNumericPriceInput(resolvedCouponFinal) : "",
     usePromoCode: hasPromoCode,
     promoCode: hasPromoCode ? (promoCode?.trim().toUpperCase() ?? "") : "",
     promoDiscountAmount:
       resolvedPromoDiscount !== null ? formatNumericPriceInput(resolvedPromoDiscount) : "",
-    promoFinalPrice:
-      resolvedPromoFinal !== null ? formatNumericPriceInput(resolvedPromoFinal) : "",
     useOtherPromo: Boolean(cleanOther),
     otherPromoText: cleanOther,
   };

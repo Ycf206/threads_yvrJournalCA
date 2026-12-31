@@ -15,8 +15,9 @@ const SOFARSOCHEAP_WP_API_URL =
   "https://www.sofarsocheap.com/wp-json/wp/v2/posts?categories=1554&per_page=30&_embed=wp:featuredmedia&_fields=id,date_gmt,link,title,content,categories,_links,_embedded";
 const CURATED_CACHE_KEY = "sofarsocheap_amazon_v2";
 
-const CURATED_CACHE_TTL_MS = 60 * 60 * 1000;
-const CURATED_MANUAL_REFRESH_COOLDOWN_MS = 30 * 1000;
+const CURATED_CACHE_TTL_MS = 10 * 60 * 1000;
+const CURATED_LIVE_CHECK_TTL_MS = 30 * 60 * 1000;
+const CURATED_MANUAL_REFRESH_COOLDOWN_MS = 15 * 1000;
 const CURATED_FETCH_TIMEOUT_MS = 15_000;
 const PRICE_TOLERANCE = 0.05;
 
@@ -769,48 +770,93 @@ async function runBatchLiveCheckOnItems(
   db: D1Database,
   allItems: AmazonCuratedDealItem[],
   retentionDays: number,
-  now: Date
+  now: Date,
+  options?: {
+    previousItems?: AmazonCuratedDealItem[];
+    forceLiveCheck?: boolean;
+  }
 ): Promise<{
   items: AmazonCuratedDealItem[];
   liveCheckedCount: number;
   liveCheckNote: string | null;
 }> {
+  const nowMs = now.getTime();
   const checkedAtIso = now.toISOString();
-  const activeItems = applyRetentionFilter(allItems, retentionDays, now.getTime());
-  const activeAsinSet = new Set(activeItems.map((it) => it.asin.toUpperCase()));
-  const asinsToCheck = Array.from(activeAsinSet);
-
-  if (asinsToCheck.length === 0) {
-    return { items: allItems, liveCheckedCount: 0, liveCheckNote: null };
+  const forceLiveCheck = Boolean(options?.forceLiveCheck);
+  const prevByAsin = new Map<string, AmazonCuratedDealItem>();
+  for (const prev of options?.previousItems ?? []) {
+    prevByAsin.set(prev.asin.toUpperCase(), prev);
   }
 
-  const batchRes = await getAmazonCreatorsItemsBatch(env, db, asinsToCheck, {
-    maxBatches: 3,
-    interBatchDelayMs: 1100,
-    now,
-  });
+  const activeItems = applyRetentionFilter(allItems, retentionDays, nowMs);
+  const activeAsinSet = new Set(activeItems.map((it) => it.asin.toUpperCase()));
 
-  const queriedSet = new Set(batchRes.queriedAsins.map((a) => a.toUpperCase()));
+  const reusableLiveChecks = new Map<string, AmazonCuratedLiveCheck>();
+  const asinsToQuery: string[] = [];
+
+  for (const item of activeItems) {
+    const key = item.asin.toUpperCase();
+    const prevLive = prevByAsin.get(key)?.liveCheck ?? null;
+    const prevCheckedMs = prevLive?.checkedAt ? Date.parse(prevLive.checkedAt) : 0;
+    const canReuse =
+      !forceLiveCheck &&
+      Boolean(prevLive) &&
+      prevLive!.status !== "unchecked" &&
+      Number.isFinite(prevCheckedMs) &&
+      nowMs - prevCheckedMs < CURATED_LIVE_CHECK_TTL_MS;
+    if (canReuse && prevLive) {
+      reusableLiveChecks.set(key, prevLive);
+    } else {
+      asinsToQuery.push(key);
+    }
+  }
+
+  let itemsByAsin = new Map<string, AmazonCreatorsItemSummary>();
+  let queriedSet = new Set<string>();
+  let liveCheckNote: string | null = null;
+
+  if (asinsToQuery.length > 0) {
+    const batchRes = await getAmazonCreatorsItemsBatch(env, db, asinsToQuery, {
+      maxBatches: 3,
+      interBatchDelayMs: 1100,
+      now,
+    });
+    itemsByAsin = batchRes.itemsByAsin;
+    queriedSet = new Set(batchRes.queriedAsins.map((a) => a.toUpperCase()));
+    liveCheckNote = batchRes.degraded ? batchRes.fallbackReason : null;
+  }
+
   const updated = allItems.map((item) => {
     const key = item.asin.toUpperCase();
     if (!activeAsinSet.has(key)) {
       return item;
     }
+    const reused = reusableLiveChecks.get(key);
+    if (reused) {
+      return {
+        ...item,
+        amazonUrl: reused.creatorsItem?.detailPageUrl || item.amazonUrl,
+        liveCheck: reused,
+      };
+    }
     const wasQueried = queriedSet.has(key);
-    const creatorsItem = batchRes.itemsByAsin.get(key);
+    const creatorsItem = itemsByAsin.get(key);
     const liveCheck = evaluateCuratedLiveCheck(item, creatorsItem, wasQueried, checkedAtIso);
     return {
       ...item,
-      // Prefer official Creators API detailPageUrl when available (already tagged with user's Partner Tag)
       amazonUrl: creatorsItem?.detailPageUrl || item.amazonUrl,
       liveCheck,
     };
   });
 
+  const liveCheckedCount = updated.filter(
+    (it) => activeAsinSet.has(it.asin.toUpperCase()) && it.liveCheck && it.liveCheck.status !== "unchecked"
+  ).length;
+
   return {
     items: updated,
-    liveCheckedCount: queriedSet.size,
-    liveCheckNote: batchRes.degraded ? batchRes.fallbackReason : null,
+    liveCheckedCount,
+    liveCheckNote,
   };
 }
 
@@ -872,7 +918,7 @@ export async function fetchAmazonCuratedDeals(
     };
   }
 
-  // 2. Manual refresh anti-spam guard (30s)
+  // 2. Manual refresh anti-spam guard (15s)
   if (
     force &&
     cachedRow &&
@@ -899,7 +945,7 @@ export async function fetchAmazonCuratedDeals(
     };
   }
 
-  // 3. Single-subrequest WordPress REST JSON fetch + batch Amazon Creators API live price/stock check
+  // 3. Single-subrequest WordPress REST JSON fetch + smart delta batch Creators API live check
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), CURATED_FETCH_TIMEOUT_MS);
   try {
@@ -929,13 +975,19 @@ export async function fetchAmazonCuratedDeals(
       parsedItems.push(item);
     }
 
-    // Batch-verify live price & stock via Amazon Creators API (10 ASINs/call, only for within-retention items)
+    // Batch-verify live price & stock via Amazon Creators API:
+    // - Newly discovered deals are checked IMMEDIATELY
+    // - Unchanged deals reuse their liveCheck for 30 min (unless manual force=true)
     const liveResult = await runBatchLiveCheckOnItems(
       env,
       db,
       parsedItems,
       curatedRetentionDays,
-      now
+      now,
+      {
+        previousItems: cachedItems,
+        forceLiveCheck: force,
+      }
     );
 
     const expiresAtIso = new Date(nowMs + CURATED_CACHE_TTL_MS).toISOString();

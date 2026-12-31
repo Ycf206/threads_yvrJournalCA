@@ -393,16 +393,12 @@ export interface FlippFlyer {
 /** Optional extra discount options for Amazon deal post generation */
 export interface AmazonDealOptions {
   useCoupon?: boolean;
-  /** Dollar discount amount from the page coupon (numeric string, e.g. "55.10") */
-  couponDiscountAmount?: string;
-  /** Final price after applying the page coupon (numeric string, e.g. "134.89") */
+  /** Final price after applying the page coupon (numeric string, e.g. "134.89"); used to compute "$X OFF" */
   couponFinalPrice?: string;
   usePromoCode?: boolean;
   promoCode?: string;
-  /** Discount dollar amount from the checkout promo code (numeric string, e.g. "95") */
+  /** Discount dollar amount from the checkout promo code (numeric string, e.g. "95"); used to compute "X% OFF" */
   promoDiscountAmount?: string;
-  /** Final price after applying the checkout promo code (numeric string, e.g. "39.89") */
-  promoFinalPrice?: string;
   useOtherPromo?: boolean;
   otherPromoText?: string;
 }
