@@ -1,7 +1,6 @@
 import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
-  AMAZON_CURATED_RETENTION_MAX_DAYS,
   DEFAULT_WALMART_MIN_DISCOUNT,
   WALMART_MIN_DISCOUNT_MAX,
   cloneDefaultGlobalPostStyle,
@@ -31,7 +30,6 @@ export interface SettingsMap {
   amazon_search_default_category: AmazonCaSearchIndex;
   amazon_search_default_min_discount: number;
   amazon_history_retention_days: number;
-  amazon_curated_retention_days: number;
   amazon_creators_enabled: boolean;
   amazon_creators_cooldown_until: string | null;
   amazon_creators_cooldown_reason: "ineligible" | "rate_limit" | "error" | null;
@@ -160,13 +158,6 @@ export function parseSettingsRows(
       const n = Math.round(Number(rawVal));
       if (!Number.isFinite(n)) return 90;
       return Math.max(0, Math.min(3650, n));
-    })(),
-    amazon_curated_retention_days: (() => {
-      const rawVal = raw.get("amazon_curated_retention_days");
-      if (rawVal === undefined || rawVal.trim() === "") return 7;
-      const n = Math.round(Number(rawVal));
-      if (!Number.isFinite(n)) return 7;
-      return Math.max(0, Math.min(AMAZON_CURATED_RETENTION_MAX_DAYS, n));
     })(),
     amazon_creators_enabled: (raw.get("amazon_creators_enabled") ?? "true") !== "false",
     amazon_creators_cooldown_until: raw.get("amazon_creators_cooldown_until")?.trim() || null,

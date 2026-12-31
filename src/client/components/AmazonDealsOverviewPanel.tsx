@@ -10,7 +10,6 @@ import {
   Filter,
   Flame,
   Layers,
-  LayoutGrid,
   Loader2,
   PackageCheck,
   RefreshCw,
@@ -378,16 +377,15 @@ export function AmazonDealsOverviewPanel({
   const [camelError, setCamelError] = useState<string | null>(null);
   const [camelPage, setCamelPage] = useState(1);
 
-  // Right column state: Curated Deals (SoFarSoCheap)
+  // Right column state: Curated Deals (SoFarSoCheap, today-only)
   const [curatedItems, setCuratedItems] = useState<AmazonCuratedDealItem[]>([]);
+  const [curatedTodayDate, setCuratedTodayDate] = useState<string>("");
   const [curatedFetchedAt, setCuratedFetchedAt] = useState<string | null>(null);
   const [curatedFromCache, setCuratedFromCache] = useState(false);
-  const [curatedRetentionDays, setCuratedRetentionDays] = useState<number>(7);
   const [curatedLoading, setCuratedLoading] = useState(true);
   const [curatedRefreshing, setCuratedRefreshing] = useState(false);
   const [curatedError, setCuratedError] = useState<string | null>(null);
   const [curatedPage, setCuratedPage] = useState(1);
-  const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
   const [onlyWithPromo, setOnlyWithPromo] = useState(false);
 
   // Shared controls across BOTH columns
@@ -539,11 +537,9 @@ export function AmazonDealsOverviewPanel({
       try {
         const res = await api.getAmazonCuratedDeals({ force: isForce });
         setCuratedItems(res.items ?? []);
+        setCuratedTodayDate(res.todayDate || "");
         setCuratedFetchedAt(res.fetchedAt ?? null);
         setCuratedFromCache(Boolean(res.cached));
-        if (typeof res.retentionDays === "number") {
-          setCuratedRetentionDays(res.retentionDays);
-        }
         setCuratedError(
           res.ok ? (res.stale && res.error ? res.error : null) : res.error || "無法載入精選情報"
         );
@@ -696,19 +692,6 @@ export function AmazonDealsOverviewPanel({
     }
   }, [selectedRoundupItems, onOpenRoundupComposer, generatingRoundup, notify]);
 
-  // Curated category options
-  const categoryOptions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of curatedItems) {
-      for (const cat of item.categories) {
-        counts.set(cat, (counts.get(cat) ?? 0) + 1);
-      }
-    }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-      .map(([name, count]) => ({ name, count }));
-  }, [curatedItems]);
-
   const promoCount = useMemo(
     () => curatedItems.filter((it) => it.hasCoupon || Boolean(it.promoCode)).length,
     [curatedItems]
@@ -804,7 +787,6 @@ export function AmazonDealsOverviewPanel({
 
       if (hideUnavailable && isUnavailable) return false;
       if (hidePublished && isPub) return false;
-      if (selectedCategory !== "ALL" && !item.categories.includes(selectedCategory)) return false;
       if (onlyWithPromo && !item.hasCoupon && !item.promoCode) return false;
       if (minDiscount > 0) {
         const pct = item.discountPercent ?? item.liveCheck?.liveSavingsPercent ?? 0;
@@ -870,7 +852,6 @@ export function AmazonDealsOverviewPanel({
     sortBy,
     hideUnavailable,
     hidePublished,
-    selectedCategory,
     onlyWithPromo,
     publishedCountsByAsin,
   ]);
@@ -907,14 +888,15 @@ export function AmazonDealsOverviewPanel({
     minDiscount > 0 || sortBy !== "newest" || hideUnavailable || hidePublished;
 
   const camelAgeLabel = formatCacheAge(camelFetchedAt, nowTick);
-  const camelRefreshTooltip = camelAgeLabel
-    ? `手動更新即時降價（${camelAgeLabel}${camelFromCache ? " · 快取" : ""}）`
-    : "手動更新即時降價";
-
   const curatedAgeLabel = formatCacheAge(curatedFetchedAt, nowTick);
-  const curatedRefreshTooltip = curatedAgeLabel
-    ? `手動更新精選情報（${curatedAgeLabel}${curatedFromCache ? " · 快取" : ""}）`
-    : "手動更新精選情報";
+  const refreshAllTooltip = (() => {
+    const parts: string[] = [];
+    if (camelAgeLabel) parts.push(`即時：${camelAgeLabel}${camelFromCache ? "（快取）" : ""}`);
+    if (curatedAgeLabel) parts.push(`精選：${curatedAgeLabel}${curatedFromCache ? "（快取）" : ""}`);
+    return parts.length > 0
+      ? `同步更新即時降價與精選情報（${parts.join(" · ")}）`
+      : "同步更新即時降價與精選情報";
+  })();
 
   return (
     <div className="space-y-3">
@@ -974,8 +956,8 @@ export function AmazonDealsOverviewPanel({
               type="button"
               disabled={isAnyRefreshing || isAnyLoading}
               onClick={() => void handleRefreshAll()}
-              title="同步更新即時降價與精選情報"
-              aria-label="同步更新即時降價與精選情報"
+              title={refreshAllTooltip}
+              aria-label={refreshAllTooltip}
               className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
             >
               <RefreshCw className={`h-4 w-4 ${isAnyRefreshing ? "animate-spin" : ""}`} />
@@ -1084,8 +1066,8 @@ export function AmazonDealsOverviewPanel({
               type="button"
               disabled={isAnyRefreshing || isAnyLoading}
               onClick={() => void handleRefreshAll()}
-              title="同步更新即時降價與精選情報"
-              aria-label="同步更新即時降價與精選情報"
+              title={refreshAllTooltip}
+              aria-label={refreshAllTooltip}
               className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isAnyRefreshing ? "animate-spin" : ""}`} />
@@ -1153,7 +1135,7 @@ export function AmazonDealsOverviewPanel({
           ref={camelListRef}
           className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-rose-50/50 px-3.5 py-2.5">
+          <div className="flex min-h-12 items-center justify-between gap-2 border-b border-slate-200 bg-rose-50/50 px-3.5 py-2.5">
             <div className="flex min-w-0 items-center gap-2">
               <div className="rounded-lg bg-rose-100 p-1.5 text-rose-600 shrink-0">
                 <TrendingDown className="h-3.5 w-3.5" />
@@ -1163,17 +1145,6 @@ export function AmazonDealsOverviewPanel({
                 {filteredCamel.length}
               </span>
             </div>
-
-            <button
-              type="button"
-              disabled={camelRefreshing || camelLoading}
-              onClick={() => void loadCamelDeals({ force: true })}
-              title={camelRefreshTooltip}
-              aria-label={camelRefreshTooltip}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${camelRefreshing ? "animate-spin" : ""}`} />
-            </button>
           </div>
 
           {camelError && (
@@ -1430,103 +1401,38 @@ export function AmazonDealsOverviewPanel({
           ref={curatedListRef}
           className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
         >
-          <div className="border-b border-slate-200 bg-amber-50/50 px-3.5 py-2.5 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <div className="rounded-lg bg-amber-100 p-1.5 text-amber-600 shrink-0">
-                  <Flame className="h-3.5 w-3.5" />
-                </div>
-                <h2 className="truncate text-sm font-semibold text-slate-900">精選情報</h2>
-                <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800 border border-amber-200/80 tabular-nums">
-                  {filteredCurated.length}
-                </span>
+          <div className="flex min-h-12 items-center justify-between gap-2 border-b border-slate-200 bg-amber-50/50 px-3.5 py-2.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="rounded-lg bg-amber-100 p-1.5 text-amber-600 shrink-0">
+                <Flame className="h-3.5 w-3.5" />
               </div>
-
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOnlyWithPromo((prev) => !prev);
-                    setCuratedPage(1);
-                  }}
-                  aria-pressed={onlyWithPromo}
-                  title={
-                    onlyWithPromo
-                      ? `僅顯示含頁面優惠券／優惠碼（${promoCount} 項），點擊顯示全部`
-                      : `僅顯示含頁面優惠券／優惠碼（目前 ${promoCount} 項）`
-                  }
-                  aria-label="僅顯示含優惠券或優惠碼"
-                  className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition active:scale-95 ${
-                    onlyWithPromo
-                      ? "border-amber-300 bg-amber-100 text-amber-800 hover:bg-amber-200/70"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
-                  }`}
-                >
-                  <Ticket className="h-3.5 w-3.5" />
-                </button>
-
-                <button
-                  type="button"
-                  disabled={curatedRefreshing || curatedLoading}
-                  onClick={() => void loadCuratedDeals({ force: true })}
-                  title={curatedRefreshTooltip}
-                  aria-label={curatedRefreshTooltip}
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${curatedRefreshing ? "animate-spin" : ""}`} />
-                </button>
-              </div>
+              <h2 className="truncate text-sm font-semibold text-slate-900">精選情報</h2>
+              <span className="rounded-full bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-800 border border-amber-200/80 tabular-nums">
+                {filteredCurated.length}
+              </span>
             </div>
 
-            {categoryOptions.length > 0 && (
-              <div
-                role="tablist"
-                aria-label="精選情報分類"
-                className="flex min-w-0 items-center gap-1 overflow-x-auto pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={selectedCategory === "ALL"}
-                  title={`全部分類（${curatedItems.length} 項）`}
-                  aria-label="全部分類"
-                  onClick={() => {
-                    setSelectedCategory("ALL");
-                    setCuratedPage(1);
-                  }}
-                  className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-medium transition ${
-                    selectedCategory === "ALL"
-                      ? "bg-slate-900 text-white shadow-xs"
-                      : "bg-white/90 text-slate-600 border border-slate-200/80 hover:bg-slate-100"
-                  }`}
-                >
-                  <LayoutGrid className="h-3 w-3" />
-                </button>
-                {categoryOptions.map((cat) => {
-                  const active = selectedCategory === cat.name;
-                  return (
-                    <button
-                      key={cat.name}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      title={`${cat.name}（${cat.count} 項）`}
-                      onClick={() => {
-                        setSelectedCategory(cat.name);
-                        setCuratedPage(1);
-                      }}
-                      className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
-                        active
-                          ? "bg-slate-900 text-white shadow-xs"
-                          : "bg-white/90 text-slate-600 border border-slate-200/80 hover:bg-slate-100"
-                      }`}
-                    >
-                      {cat.name}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setOnlyWithPromo((prev) => !prev);
+                setCuratedPage(1);
+              }}
+              aria-pressed={onlyWithPromo}
+              title={
+                onlyWithPromo
+                  ? `僅顯示含頁面優惠券／優惠碼（${promoCount} 項），點擊顯示全部`
+                  : `僅顯示含頁面優惠券／優惠碼（目前 ${promoCount} 項）`
+              }
+              aria-label="僅顯示含優惠券或優惠碼"
+              className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition active:scale-95 ${
+                onlyWithPromo
+                  ? "border-amber-300 bg-amber-100 text-amber-800 hover:bg-amber-200/70"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Ticket className="h-3.5 w-3.5" />
+            </button>
           </div>
 
           {curatedError && (
@@ -1538,14 +1444,14 @@ export function AmazonDealsOverviewPanel({
           {curatedLoading && curatedItems.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-12 text-xs text-slate-500">
               <Loader2 className="h-4 w-4 animate-spin text-amber-600" />
-              <span>正在載入精選情報...</span>
+              <span>正在載入今日精選情報...</span>
             </div>
           ) : curatedPageItems.length === 0 ? (
             <div className="px-4 py-12 text-center space-y-2">
               <Flame className="mx-auto h-7 w-7 text-slate-300" />
               <p className="text-xs font-medium text-slate-600">
-                {curatedItems.length === 0 && curatedRetentionDays > 0
-                  ? `近 ${curatedRetentionDays} 天內暫無精選情報`
+                {curatedItems.length === 0
+                  ? `今日${curatedTodayDate ? `（${curatedTodayDate}）` : ""}暫無精選情報`
                   : "找不到符合篩選條件的精選情報"}
               </p>
             </div>

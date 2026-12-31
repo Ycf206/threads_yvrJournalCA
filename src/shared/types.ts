@@ -477,7 +477,7 @@ export interface AmazonCuratedDealsResponse {
   expiresAt: string | null;
   cached: boolean;
   stale?: boolean;
-  retentionDays?: number;
+  todayDate?: string;
   liveCheckedCount?: number;
   liveCheckNote?: string | null;
   error?: string | null;
@@ -716,8 +716,6 @@ export const AMAZON_SEARCH_MIN_DISCOUNT_MAX = 99;
 
 export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
 
-export const AMAZON_CURATED_RETENTION_MAX_DAYS = 90;
-
 export type AmazonPublishSourceType = "search" | "curated" | "camel" | "manual";
 
 export interface AmazonPublishHistoryItem {
@@ -879,7 +877,6 @@ export interface SystemStatus {
   amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
   amazonHistoryRetentionDays: number;
-  amazonCuratedRetentionDays: number;
   amazonCreators: AmazonCreatorsRuntimeState;
   walmartDefaultMinDiscount: number;
   walmartHistoryRetentionDays: number;

@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types";
 import type { WorkerEnv } from "../types";
 import { writeLog } from "../lib/logger";
+import { getVancouverDateString } from "../lib/time";
 import {
   applyAmazonPartnerTagToUrl,
   getAmazonCreatorsItemsBatch,
@@ -699,18 +700,14 @@ export function evaluateCuratedLiveCheck(
   };
 }
 
-function applyRetentionFilter(
+function filterTodayCuratedItems(
   items: AmazonCuratedDealItem[],
-  retentionDays: number,
-  nowMs: number
+  todayDate: string
 ): AmazonCuratedDealItem[] {
-  if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
-    return items;
-  }
-  const cutoffMs = nowMs - retentionDays * 24 * 60 * 60 * 1000;
   return items.filter((item) => {
-    const ts = Date.parse(item.publishedAt);
-    return !Number.isFinite(ts) || ts >= cutoffMs;
+    const ms = Date.parse(item.publishedAt);
+    if (!Number.isFinite(ms)) return false;
+    return getVancouverDateString(new Date(ms)) === todayDate;
   });
 }
 
@@ -795,8 +792,7 @@ async function enrichWithPublishHistory(
 async function runBatchLiveCheckOnItems(
   env: WorkerEnv,
   db: D1Database,
-  allItems: AmazonCuratedDealItem[],
-  retentionDays: number,
+  todayItems: AmazonCuratedDealItem[],
   now: Date,
   options?: {
     previousItems?: AmazonCuratedDealItem[];
@@ -816,13 +812,10 @@ async function runBatchLiveCheckOnItems(
     prevByAsin.set(prev.asin.toUpperCase(), prev);
   }
 
-  const activeItems = applyRetentionFilter(allItems, retentionDays, nowMs);
-  const activeAsinSet = new Set(activeItems.map((it) => it.asin.toUpperCase()));
-
   const reusableLiveChecks = new Map<string, AmazonCuratedLiveCheck>();
   const asinsToQuery: string[] = [];
 
-  for (const item of activeItems) {
+  for (const item of todayItems) {
     const key = item.asin.toUpperCase();
     const prevLive = prevByAsin.get(key)?.liveCheck ?? null;
     const prevCheckedMs = prevLive?.checkedAt ? Date.parse(prevLive.checkedAt) : 0;
@@ -854,11 +847,8 @@ async function runBatchLiveCheckOnItems(
     liveCheckNote = batchRes.degraded ? batchRes.fallbackReason : null;
   }
 
-  const updated = allItems.map((item) => {
+  const updated = todayItems.map((item) => {
     const key = item.asin.toUpperCase();
-    if (!activeAsinSet.has(key)) {
-      return item;
-    }
     const reused = reusableLiveChecks.get(key);
     if (reused) {
       const retaggedReused = retagLiveCheck(reused, partnerTag)!;
@@ -892,7 +882,7 @@ async function runBatchLiveCheckOnItems(
   });
 
   const liveCheckedCount = updated.filter(
-    (it) => activeAsinSet.has(it.asin.toUpperCase()) && it.liveCheck && it.liveCheck.status !== "unchecked"
+    (it) => it.liveCheck && it.liveCheck.status !== "unchecked"
   ).length;
 
   return {
@@ -908,16 +898,15 @@ export async function fetchAmazonCuratedDeals(
   options?: {
     force?: boolean;
     historyRetentionDays?: number;
-    curatedRetentionDays?: number;
   }
 ): Promise<AmazonCuratedDealsResponse> {
   const force = Boolean(options?.force);
   const historyRetentionDays = options?.historyRetentionDays ?? 0;
-  const curatedRetentionDays = options?.curatedRetentionDays ?? 7;
   const partnerTag = env.AMAZON_PARTNER_TAG?.trim() || null;
   const now = new Date();
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
+  const todayDate = getVancouverDateString(now);
 
   try {
     await ensureCuratedCacheTable(db);
@@ -935,25 +924,30 @@ export async function fetchAmazonCuratedDeals(
     cachedRow = null;
   }
 
-  const cachedItems = cachedRow ? parseCachedItems(cachedRow.payload_json, partnerTag) : [];
+  const cachedItems = cachedRow
+    ? filterTodayCuratedItems(parseCachedItems(cachedRow.payload_json, partnerTag), todayDate)
+    : [];
   const fetchedAtMs = cachedRow?.fetched_at ? Date.parse(cachedRow.fetched_at) : 0;
   const expiresAtMs = cachedRow?.expires_at ? Date.parse(cachedRow.expires_at) : 0;
+  const cachedDateVancouver =
+    cachedRow?.fetched_at && Number.isFinite(fetchedAtMs)
+      ? getVancouverDateString(new Date(fetchedAtMs))
+      : null;
 
-  // 1. Fresh cache hit (respect current curatedRetentionDays immediately!)
-  if (!force && cachedRow && cachedItems.length > 0 && expiresAtMs > nowMs) {
-    const visibleCached = applyRetentionFilter(cachedItems, curatedRetentionDays, nowMs);
-    const liveCheckedCount = visibleCached.filter(
+  // 1. Fresh same-day cache hit (always strictly filtered to today's Vancouver date)
+  if (!force && cachedRow && cachedDateVancouver === todayDate && expiresAtMs > nowMs) {
+    const liveCheckedCount = cachedItems.filter(
       (it) => it.liveCheck && it.liveCheck.status !== "unchecked"
     ).length;
     return {
       ok: true,
       sourceName: SOFARSOCHEAP_SOURCE_NAME,
       sourceUrl: SOFARSOCHEAP_PAGE_URL,
-      items: await enrichWithPublishHistory(db, visibleCached, historyRetentionDays),
+      todayDate,
+      items: await enrichWithPublishHistory(db, cachedItems, historyRetentionDays),
       fetchedAt: cachedRow.fetched_at,
       expiresAt: cachedRow.expires_at,
       cached: true,
-      retentionDays: curatedRetentionDays,
       liveCheckedCount,
       liveCheckNote: null,
       error: null,
@@ -964,30 +958,29 @@ export async function fetchAmazonCuratedDeals(
   if (
     force &&
     cachedRow &&
-    cachedItems.length > 0 &&
+    cachedDateVancouver === todayDate &&
     fetchedAtMs > 0 &&
     nowMs - fetchedAtMs < CURATED_MANUAL_REFRESH_COOLDOWN_MS
   ) {
-    const visibleCached = applyRetentionFilter(cachedItems, curatedRetentionDays, nowMs);
-    const liveCheckedCount = visibleCached.filter(
+    const liveCheckedCount = cachedItems.filter(
       (it) => it.liveCheck && it.liveCheck.status !== "unchecked"
     ).length;
     return {
       ok: true,
       sourceName: SOFARSOCHEAP_SOURCE_NAME,
       sourceUrl: SOFARSOCHEAP_PAGE_URL,
-      items: await enrichWithPublishHistory(db, visibleCached, historyRetentionDays),
+      todayDate,
+      items: await enrichWithPublishHistory(db, cachedItems, historyRetentionDays),
       fetchedAt: cachedRow.fetched_at,
       expiresAt: cachedRow.expires_at,
       cached: true,
-      retentionDays: curatedRetentionDays,
       liveCheckedCount,
       liveCheckNote: null,
       error: null,
     };
   }
 
-  // 3. Single-subrequest WordPress REST JSON fetch + smart delta batch Creators API live check
+  // 3. Single-subrequest WordPress REST JSON fetch + smart delta batch Creators API live check (today-only)
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), CURATED_FETCH_TIMEOUT_MS);
   try {
@@ -1017,20 +1010,14 @@ export async function fetchAmazonCuratedDeals(
       parsedItems.push(item);
     }
 
-    // Batch-verify live price & stock via Amazon Creators API:
-    // - Newly discovered deals are checked IMMEDIATELY
-    // - Unchanged deals reuse their liveCheck for 30 min (unless manual force=true)
-    const liveResult = await runBatchLiveCheckOnItems(
-      env,
-      db,
-      parsedItems,
-      curatedRetentionDays,
-      now,
-      {
-        previousItems: cachedItems,
-        forceLiveCheck: force,
-      }
-    );
+    // Strictly retain only today's (America/Vancouver) deals; discard previous days' products
+    const todayParsedItems = filterTodayCuratedItems(parsedItems, todayDate);
+
+    // Batch-verify live price & stock via Amazon Creators API for today's deals only
+    const liveResult = await runBatchLiveCheckOnItems(env, db, todayParsedItems, now, {
+      previousItems: cachedItems,
+      forceLiveCheck: force,
+    });
 
     const expiresAtIso = new Date(nowMs + CURATED_CACHE_TTL_MS).toISOString();
     try {
@@ -1050,16 +1037,15 @@ export async function fetchAmazonCuratedDeals(
       // Non-fatal cache write error
     }
 
-    const visibleItems = applyRetentionFilter(liveResult.items, curatedRetentionDays, nowMs);
     return {
       ok: true,
       sourceName: SOFARSOCHEAP_SOURCE_NAME,
       sourceUrl: SOFARSOCHEAP_PAGE_URL,
-      items: await enrichWithPublishHistory(db, visibleItems, historyRetentionDays),
+      todayDate,
+      items: await enrichWithPublishHistory(db, liveResult.items, historyRetentionDays),
       fetchedAt: nowIso,
       expiresAt: expiresAtIso,
       cached: false,
-      retentionDays: curatedRetentionDays,
       liveCheckedCount: liveResult.liveCheckedCount,
       liveCheckNote: liveResult.liveCheckNote,
       error: null,
@@ -1074,20 +1060,19 @@ export async function fetchAmazonCuratedDeals(
     );
 
     if (cachedItems.length > 0 && cachedRow) {
-      const visibleCached = applyRetentionFilter(cachedItems, curatedRetentionDays, nowMs);
-      const liveCheckedCount = visibleCached.filter(
+      const liveCheckedCount = cachedItems.filter(
         (it) => it.liveCheck && it.liveCheck.status !== "unchecked"
       ).length;
       return {
         ok: true,
         sourceName: SOFARSOCHEAP_SOURCE_NAME,
         sourceUrl: SOFARSOCHEAP_PAGE_URL,
-        items: await enrichWithPublishHistory(db, visibleCached, historyRetentionDays),
+        todayDate,
+        items: await enrichWithPublishHistory(db, cachedItems, historyRetentionDays),
         fetchedAt: cachedRow.fetched_at,
         expiresAt: cachedRow.expires_at,
         cached: true,
         stale: true,
-        retentionDays: curatedRetentionDays,
         liveCheckedCount,
         liveCheckNote: null,
         error: `即時更新失敗（${errMsg}），已先顯示快取資料`,
@@ -1098,11 +1083,11 @@ export async function fetchAmazonCuratedDeals(
       ok: false,
       sourceName: SOFARSOCHEAP_SOURCE_NAME,
       sourceUrl: SOFARSOCHEAP_PAGE_URL,
+      todayDate,
       items: [],
       fetchedAt: null,
       expiresAt: null,
       cached: false,
-      retentionDays: curatedRetentionDays,
       liveCheckedCount: 0,
       liveCheckNote: null,
       error: `暫時無法取得精選情報：${errMsg}`,

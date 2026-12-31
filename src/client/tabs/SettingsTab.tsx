@@ -21,7 +21,6 @@ import {
   Edit3,
   Eraser,
   Filter,
-  Flame,
   Gauge,
   KeyRound,
   Layers,
@@ -44,7 +43,6 @@ import {
 } from "lucide-react";
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
-  AMAZON_CURATED_RETENTION_MAX_DAYS,
   AMAZON_HISTORY_RETENTION_MAX_DAYS,
   AMAZON_SEARCH_MIN_DISCOUNT_MAX,
   FEED_RETENTION_PAST_DAYS_MAX,
@@ -1226,20 +1224,12 @@ function AmazonSettingsPanel({
     String(status.amazonHistoryRetentionDays)
   );
   const [savingHistoryRetention, setSavingHistoryRetention] = useState(false);
-  const [curatedRetentionDays, setCuratedRetentionDays] = useState<number>(
-    status.amazonCuratedRetentionDays
-  );
-  const [curatedRetentionInput, setCuratedRetentionInput] = useState<string>(
-    String(status.amazonCuratedRetentionDays)
-  );
-  const [savingCuratedRetention, setSavingCuratedRetention] = useState(false);
   const [autoGenerateOnOpen, setAutoGenerateOnOpen] = useState<boolean>(() =>
     readAmazonAutoGeneratePref()
   );
 
   const defaultDiscountDebounceRef = useRef<number | null>(null);
   const historyRetentionDebounceRef = useRef<number | null>(null);
-  const curatedRetentionDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     setCreatorsState(status.amazonCreators);
@@ -1248,8 +1238,6 @@ function AmazonSettingsPanel({
     setSearchDefaultDiscountInput(String(status.amazonSearchDefaultMinDiscount));
     setHistoryRetentionDays(status.amazonHistoryRetentionDays);
     setHistoryRetentionInput(String(status.amazonHistoryRetentionDays));
-    setCuratedRetentionDays(status.amazonCuratedRetentionDays);
-    setCuratedRetentionInput(String(status.amazonCuratedRetentionDays));
   }, [status]);
 
   useEffect(() => {
@@ -1259,9 +1247,6 @@ function AmazonSettingsPanel({
       }
       if (historyRetentionDebounceRef.current) {
         window.clearTimeout(historyRetentionDebounceRef.current);
-      }
-      if (curatedRetentionDebounceRef.current) {
-        window.clearTimeout(curatedRetentionDebounceRef.current);
       }
     };
   }, []);
@@ -1432,67 +1417,6 @@ function AmazonSettingsPanel({
     void handleChangeHistoryRetentionDays(parsed);
   }
 
-  async function handleChangeCuratedRetentionDays(nextRaw: number) {
-    const next = Math.max(0, Math.min(AMAZON_CURATED_RETENTION_MAX_DAYS, Math.round(nextRaw)));
-    if (next === curatedRetentionDays) {
-      setCuratedRetentionInput(String(next));
-      return;
-    }
-    const prev = curatedRetentionDays;
-    setCuratedRetentionDays(next);
-    setCuratedRetentionInput(String(next));
-    setSavingCuratedRetention(true);
-    markAutoSave("saving");
-    try {
-      await api.updateSettings({ amazonCuratedRetentionDays: next });
-      await onRefresh();
-      markAutoSave("saved");
-      const label = next === 0 ? "不限（全部顯示）" : `${next} 天`;
-      notify("success", `已將精選情報項目保存期設為「${label}」`);
-    } catch (err) {
-      setCuratedRetentionDays(prev);
-      setCuratedRetentionInput(String(prev));
-      markAutoSave("idle");
-      notify("error", err instanceof Error ? err.message : "更新精選情報項目保存期失敗");
-    } finally {
-      setSavingCuratedRetention(false);
-    }
-  }
-
-  function handleCuratedRetentionInputChange(rawValue: string) {
-    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 2);
-    setCuratedRetentionInput(cleaned);
-    if (curatedRetentionDebounceRef.current) {
-      window.clearTimeout(curatedRetentionDebounceRef.current);
-      curatedRetentionDebounceRef.current = null;
-    }
-    if (cleaned === "") return;
-    const parsed = Number(cleaned);
-    if (!Number.isFinite(parsed)) return;
-    curatedRetentionDebounceRef.current = window.setTimeout(() => {
-      curatedRetentionDebounceRef.current = null;
-      void handleChangeCuratedRetentionDays(parsed);
-    }, 550);
-  }
-
-  function commitCuratedRetentionInput(rawValue: string) {
-    if (curatedRetentionDebounceRef.current) {
-      window.clearTimeout(curatedRetentionDebounceRef.current);
-      curatedRetentionDebounceRef.current = null;
-    }
-    const trimmed = rawValue.trim();
-    if (trimmed === "") {
-      setCuratedRetentionInput(String(curatedRetentionDays));
-      return;
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      setCuratedRetentionInput(String(curatedRetentionDays));
-      return;
-    }
-    void handleChangeCuratedRetentionDays(parsed);
-  }
-
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
@@ -1565,44 +1489,6 @@ function AmazonSettingsPanel({
                   <span className="font-medium text-slate-600">%</span>
                 </div>
               </div>
-            </div>
-          </div>
-
-          {/* Curated Deals Retention (applies only to 精選情報 items) */}
-          <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600 shrink-0">
-                <Flame className="h-4 w-4" />
-              </div>
-              <h3
-                title="僅套用於 Amazon「精選情報」清單項目（0 = 不限）"
-                className="text-sm font-semibold text-slate-900 truncate"
-              >
-                精選情報項目保存期
-              </h3>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                title="僅套用於精選情報（0 = 不限，上限 90 天）"
-                aria-label="精選情報項目保存天數"
-                disabled={savingCuratedRetention}
-                value={curatedRetentionInput}
-                onChange={(e) => handleCuratedRetentionInputChange(e.target.value)}
-                onBlur={() => commitCuratedRetentionInput(curatedRetentionInput)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitCuratedRetentionInput(curatedRetentionInput);
-                  }
-                }}
-                placeholder="7"
-                className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-              />
-              <span className="text-xs font-medium text-slate-600">天</span>
             </div>
           </div>
 
