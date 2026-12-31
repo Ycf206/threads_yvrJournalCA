@@ -11,6 +11,7 @@ import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPan
 import { AmazonPublishHistoryPanel } from "../components/AmazonPublishHistoryPanel";
 
 interface AmazonTabProps {
+  isActive: boolean;
   initialSearchDefaultCategory: AmazonCaSearchIndex;
   initialSearchDefaultMinDiscount: number;
   initialHistoryRetentionDays: number;
@@ -23,6 +24,7 @@ interface AmazonTabProps {
 }
 
 export const AmazonTab = memo(function AmazonTab({
+  isActive,
   initialSearchDefaultCategory,
   initialSearchDefaultMinDiscount,
   initialHistoryRetentionDays,
@@ -35,18 +37,36 @@ export const AmazonTab = memo(function AmazonTab({
 }: AmazonTabProps) {
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
-  const [viewMode, setViewMode] = useState<"search" | "curated" | "history">("search");
+  const [viewMode, setViewMode] = useState<"curated" | "search" | "history">("curated");
   const [historyVersion, setHistoryVersion] = useState(0);
 
   useEffect(() => {
     setCreatorsState(initialCreatorsState);
   }, [initialCreatorsState]);
 
+  useEffect(() => {
+    if (isActive) {
+      setViewMode("curated");
+    }
+  }, [isActive]);
+
   return (
     <div className="space-y-3.5">
-      {/* Top Mode Bar: Product Search | Curated Deals | Publish History + Quick Actions */}
+      {/* Top Mode Bar: Curated Deals | Product Search | Publish History + Quick Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
+          <button
+            type="button"
+            onClick={() => setViewMode("curated")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              viewMode === "curated"
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            <span>精選情報</span>
+          </button>
           <button
             type="button"
             onClick={() => setViewMode("search")}
@@ -67,18 +87,6 @@ export const AmazonTab = memo(function AmazonTab({
                     : "bg-slate-300"
               }`}
             />
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("curated")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              viewMode === "curated"
-                ? "bg-slate-900 text-white"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
-          >
-            <Flame className="h-3.5 w-3.5" />
-            <span>精選情報</span>
           </button>
           <button
             type="button"
@@ -117,7 +125,14 @@ export const AmazonTab = memo(function AmazonTab({
         </div>
       </div>
 
-      {viewMode === "search" ? (
+      {viewMode === "curated" ? (
+        <AmazonCuratedDealsPanel
+          historyRefreshKey={refreshSignal + historyVersion}
+          onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
+          onOpenRoundupComposer={onOpenPostComposer}
+          notify={notify}
+        />
+      ) : viewMode === "search" ? (
         <AmazonOfficialSearchPanel
           creatorsState={creatorsState}
           defaultCategory={initialSearchDefaultCategory}
@@ -127,13 +142,6 @@ export const AmazonTab = memo(function AmazonTab({
           onOpenRoundupComposer={onOpenPostComposer}
           onStateChange={setCreatorsState}
           onOpenSettings={onOpenSettings}
-          notify={notify}
-        />
-      ) : viewMode === "curated" ? (
-        <AmazonCuratedDealsPanel
-          historyRefreshKey={refreshSignal + historyVersion}
-          onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
-          onOpenRoundupComposer={onOpenPostComposer}
           notify={notify}
         />
       ) : (

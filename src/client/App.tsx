@@ -920,6 +920,7 @@ export function App() {
                 <div className={activeTab === "amazon" ? undefined : "hidden"}>
                   <Suspense fallback={<TabSkeleton />}>
                     <AmazonTab
+                      isActive={activeTab === "amazon"}
                       initialSearchDefaultCategory={status.amazonSearchDefaultCategory}
                       initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
                       initialHistoryRetentionDays={status.amazonHistoryRetentionDays}
