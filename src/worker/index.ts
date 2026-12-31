@@ -90,6 +90,7 @@ import {
   searchAmazonCreatorsItems,
   testAmazonCreatorsConnection,
 } from "./services/amazonCreators";
+import { fetchAmazonCamelDeals, prunePastDayCamelDeals } from "./services/amazonCamel";
 import { fetchAmazonCuratedDeals } from "./services/amazonCurated";
 import { computeDedupeKeys } from "./services/dedupe";
 import { dedupeAndMergeEvents, type EventDedupeLike } from "./services/eventDedupe";
@@ -3145,172 +3146,13 @@ app.get("/api/amazon/curated", async (c) => {
   return c.json(result, 200);
 });
 
-const DEFAULT_CAMEL_TEST_RSS_URL = "https://ca.camelcamelcamel.com/top_drops/feed?t=recent&";
-
-async function runCamelRssWorkerProbe(
-  db: D1Database,
-  rawUrl?: string | null
-): Promise<{
-  ok: boolean;
-  url: string;
-  httpStatus: number | null;
-  latencyMs: number;
-  contentType: string | null;
-  server: string | null;
-  cfRay: string | null;
-  cfCacheStatus: string | null;
-  isRssXml: boolean;
-  itemCount: number;
-  sampleItems: Array<{ title: string; link: string; pubDate: string }>;
-  snippet: string | null;
-  error: string | null;
-}> {
-  const candidate = (rawUrl ?? "").trim() || DEFAULT_CAMEL_TEST_RSS_URL;
-  let targetUrl: URL;
-  try {
-    targetUrl = new URL(candidate);
-  } catch {
-    return {
-      ok: false,
-      url: candidate,
-      httpStatus: null,
-      latencyMs: 0,
-      contentType: null,
-      server: null,
-      cfRay: null,
-      cfCacheStatus: null,
-      isRssXml: false,
-      itemCount: 0,
-      sampleItems: [],
-      snippet: null,
-      error: "網址格式不正確",
-    };
-  }
-  if (targetUrl.protocol !== "https:" || targetUrl.hostname.toLowerCase() !== "ca.camelcamelcamel.com") {
-    return {
-      ok: false,
-      url: candidate,
-      httpStatus: null,
-      latencyMs: 0,
-      contentType: null,
-      server: null,
-      cfRay: null,
-      cfCacheStatus: null,
-      isRssXml: false,
-      itemCount: 0,
-      sampleItems: [],
-      snippet: null,
-      error: "僅允許測試 https://ca.camelcamelcamel.com/ 網域",
-    };
-  }
-
-  const startedAt = Date.now();
-  try {
-    const res = await fetch(targetUrl.toString(), {
-      method: "GET",
-      headers: {
-        "User-Agent": "Mozilla/5.0 (compatible; YVRJournalBot/1.0)",
-        Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
-      },
-      signal: AbortSignal.timeout(12_000),
-    });
-    const latencyMs = Date.now() - startedAt;
-    const body = await res.text();
-    const contentType = res.headers.get("content-type");
-    const server = res.headers.get("server");
-    const cfRay = res.headers.get("cf-ray");
-    const cfCacheStatus = res.headers.get("cf-cache-status");
-    const isRssXml = /<rss\b/i.test(body);
-
-    const itemBlocks = isRssXml ? body.match(/<item\b[\s\S]*?<\/item>/gi) ?? [] : [];
-    const extractTag = (block: string, tag: string) => {
-      const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i"));
-      if (!m) return "";
-      return m[1]
-        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
-        .replace(/&amp;/g, "&")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&quot;/g, '"')
-        .replace(/&#39;/g, "'")
-        .trim();
-    };
-    const sampleItems = itemBlocks.slice(0, 5).map((block) => ({
-      title: extractTag(block, "title"),
-      link: extractTag(block, "link"),
-      pubDate: extractTag(block, "pubDate"),
-    }));
-
-    const ok = res.ok && isRssXml;
-    const snippet = ok ? null : body.replace(/\s+/g, " ").trim().slice(0, 320);
-    const error = ok
-      ? null
-      : !res.ok
-        ? `HTTP ${res.status}`
-        : "回傳 200 但內容不是有效的 RSS XML";
-
-    await writeLog(
-      db,
-      ok ? "success" : "warn",
-      "amazon",
-      ok
-        ? `Worker 實測 CamelCamelCamel RSS 成功（HTTP ${res.status} · ${itemBlocks.length} 筆 · ${latencyMs}ms）`
-        : `Worker 實測 CamelCamelCamel RSS 失敗（${error} · ${latencyMs}ms）`,
-      { url: targetUrl.toString(), httpStatus: res.status, cfRay, server, contentType }
-    );
-
-    return {
-      ok,
-      url: targetUrl.toString(),
-      httpStatus: res.status,
-      latencyMs,
-      contentType,
-      server,
-      cfRay,
-      cfCacheStatus,
-      isRssXml,
-      itemCount: itemBlocks.length,
-      sampleItems,
-      snippet,
-      error,
-    };
-  } catch (err) {
-    const latencyMs = Date.now() - startedAt;
-    const error = err instanceof Error ? err.message : String(err);
-    await writeLog(
-      db,
-      "error",
-      "amazon",
-      `Worker 實測 CamelCamelCamel RSS 例外：${error}`,
-      { url: targetUrl.toString(), latencyMs }
-    );
-    return {
-      ok: false,
-      url: targetUrl.toString(),
-      httpStatus: null,
-      latencyMs,
-      contentType: null,
-      server: null,
-      cfRay: null,
-      cfCacheStatus: null,
-      isRssXml: false,
-      itemCount: 0,
-      sampleItems: [],
-      snippet: null,
-      error,
-    };
-  }
-}
-
-app.get("/api/amazon/test-camel-rss", async (c) => {
-  const url = c.req.query("url");
-  const result = await runCamelRssWorkerProbe(c.env.DB, url);
-  return c.json(result, 200);
-});
-
-app.post("/api/amazon/test-camel-rss", async (c) => {
-  const body = (await c.req.json().catch(() => ({}))) as { url?: string };
-  const result = await runCamelRssWorkerProbe(c.env.DB, body.url);
+app.get("/api/amazon/camel", async (c) => {
+  const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const result = await fetchAmazonCamelDeals(c.env, c.env.DB, {
+    force,
+    historyRetentionDays: settings.amazon_history_retention_days,
+  });
   return c.json(result, 200);
 });
 
@@ -3318,7 +3160,10 @@ app.get("/api/amazon/history", async (c) => {
   const search = c.req.query("search")?.trim() || "";
   const rawSourceType = c.req.query("sourceType")?.trim() || "";
   const sourceType: "" | AmazonPublishSourceType =
-    rawSourceType === "search" || rawSourceType === "curated" || rawSourceType === "manual"
+    rawSourceType === "search" ||
+    rawSourceType === "curated" ||
+    rawSourceType === "camel" ||
+    rawSourceType === "manual"
       ? rawSourceType
       : "";
   const rawSortBy = c.req.query("sortBy")?.trim() || "";
@@ -4750,12 +4595,13 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
       .bind(todayDate)
       .run();
     const purgedFlyers = Number(flyerArchivedRes?.meta?.changes ?? 0);
-    if (purgedFlyers > 0) {
+    const purgedCamel = await prunePastDayCamelDeals(env.DB, todayDate);
+    if (purgedFlyers > 0 || purgedCamel > 0) {
       await writeLog(
         env.DB,
         "info",
         "system",
-        `每日排程永久刪除已過期防重複紀錄：Flipp 過期傳單 ${purgedFlyers} 筆`
+        `每日排程清除過期紀錄：Flipp 過期傳單 ${purgedFlyers} 筆、CamelCamelCamel 昨日降價 ${purgedCamel} 筆`
       );
     }
   } catch (err) {
@@ -5025,6 +4871,33 @@ export default {
               cached: curatedRes.cached,
             })
           );
+
+          // Poll CamelCamelCamel CA recent price drops every 10 minutes (single RSS request, today-only retention)
+          try {
+            const camelRes = await fetchAmazonCamelDeals(env, env.DB, {
+              force: false,
+              historyRetentionDays: settings.amazon_history_retention_days,
+            });
+            console.log(
+              JSON.stringify({
+                message: "amazon camel recent deals 10-min sync finished",
+                ok: camelRes.ok,
+                itemCount: camelRes.items.length,
+                enrichedCount: camelRes.enrichedCount ?? 0,
+                prunedCount: camelRes.prunedCount ?? 0,
+                cached: camelRes.cached,
+              })
+            );
+          } catch (camelErr) {
+            await writeLog(
+              env.DB,
+              "warn",
+              "amazon",
+              `CamelCamelCamel 即時降價排程同步例外：${
+                camelErr instanceof Error ? camelErr.message : String(camelErr)
+              }`
+            );
+          }
         } catch (err) {
           await writeLog(
             env.DB,

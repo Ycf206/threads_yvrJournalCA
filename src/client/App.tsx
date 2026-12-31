@@ -275,7 +275,9 @@ export function App() {
   );
 
   const openFeedSettings = useCallback(() => openSettingsSubTab("feed"), [openSettingsSubTab]);
-  const openEventsSettings = useCallback(() => openSettingsSubTab("events"), [openSettingsSubTab]);
+  const handleEventClusterChange = useCallback((enabled: boolean) => {
+    setStatus((prev) => (prev ? { ...prev, eventClusterEnabled: enabled } : prev));
+  }, []);
   const openAmazonSettings = useCallback(() => openSettingsSubTab("amazon"), [openSettingsSubTab]);
   const openWalmartSettings = useCallback(() => openSettingsSubTab("walmart"), [openSettingsSubTab]);
   const openPostStyleSettings = useCallback(() => openSettingsSubTab("styles"), [openSettingsSubTab]);
@@ -660,15 +662,6 @@ export function App() {
       onSelect: () => openSettingsSubTab("feed"),
     },
     {
-      id: "tab-settings-events",
-      group: "前往分頁",
-      label: "設定：活動",
-      hint: "相同活動跨來源整合設定",
-      keywords: "events settings 活動 設定",
-      icon: <CalendarDays className="h-4 w-4" />,
-      onSelect: () => openSettingsSubTab("events"),
-    },
-    {
       id: "tab-settings-amazon",
       group: "前往分頁",
       label: "設定：Amazon",
@@ -880,10 +873,10 @@ export function App() {
                       channels={channels}
                       sources={sources}
                       clusterEnabled={status.eventClusterEnabled}
+                      onClusterEnabledChange={handleEventClusterChange}
                       refreshSignal={refreshSignal}
                       removedFeedNotice={removedFeedNotice}
                       onOpenPostComposer={openPostComposer}
-                      onOpenSettings={openEventsSettings}
                       onDataMutated={handleDataMutated}
                       notify={notify}
                     />

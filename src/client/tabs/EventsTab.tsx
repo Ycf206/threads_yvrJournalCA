@@ -16,7 +16,6 @@ import {
   MapPin,
   RefreshCw,
   Search,
-  Settings,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -422,10 +421,10 @@ interface EventsTabProps {
   channels: Channel[];
   sources: DataSource[];
   clusterEnabled: boolean;
+  onClusterEnabledChange: (enabled: boolean) => void;
   refreshSignal: number;
   removedFeedNotice?: { seq: number; ids: string[] };
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
-  onOpenSettings: () => void;
   onDataMutated: () => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
@@ -434,10 +433,10 @@ export const EventsTab = memo(function EventsTab({
   channels,
   sources,
   clusterEnabled,
+  onClusterEnabledChange,
   refreshSignal,
   removedFeedNotice,
   onOpenPostComposer,
-  onOpenSettings,
   onDataMutated,
   notify,
 }: EventsTabProps) {
@@ -465,6 +464,25 @@ export const EventsTab = memo(function EventsTab({
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [savingCluster, setSavingCluster] = useState(false);
+
+  async function handleToggleCluster() {
+    if (savingCluster) return;
+    const next = !clusterEnabled;
+    setSavingCluster(true);
+    try {
+      await api.updateSettings({ eventClusterEnabled: next });
+      onClusterEnabledChange(next);
+      notify(
+        "success",
+        next ? "已開啟相同活動跨來源整合" : "已關閉相同活動跨來源整合"
+      );
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "更新跨來源活動整合設定失敗");
+    } finally {
+      setSavingCluster(false);
+    }
+  }
 
   const [sourceId, setSourceId] = useState("");
   const [search, setSearch] = useState("");
@@ -1225,12 +1243,26 @@ export const EventsTab = memo(function EventsTab({
 
           <button
             type="button"
-            onClick={onOpenSettings}
-            title="活動分頁設定"
-            aria-label="活動分頁設定"
-            className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            disabled={savingCluster}
+            onClick={() => void handleToggleCluster()}
+            aria-pressed={clusterEnabled}
+            title={
+              clusterEnabled
+                ? "相同活動跨來源整合：已開啟（點擊關閉）"
+                : "相同活動跨來源整合：已關閉（點擊開啟）"
+            }
+            aria-label="切換相同活動跨來源整合"
+            className={`inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 disabled:opacity-50 ${
+              clusterEnabled
+                ? "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
           >
-            <Settings className="h-4 w-4" />
+            {savingCluster ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Layers className="h-4 w-4" />
+            )}
           </button>
         </div>
 
@@ -1279,12 +1311,26 @@ export const EventsTab = memo(function EventsTab({
 
           <button
             type="button"
-            onClick={onOpenSettings}
-            title="活動分頁設定"
-            aria-label="活動分頁設定"
-            className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            disabled={savingCluster}
+            onClick={() => void handleToggleCluster()}
+            aria-pressed={clusterEnabled}
+            title={
+              clusterEnabled
+                ? "相同活動跨來源整合：已開啟（點擊關閉）"
+                : "相同活動跨來源整合：已關閉（點擊開啟）"
+            }
+            aria-label="切換相同活動跨來源整合"
+            className={`hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 disabled:opacity-50 ${
+              clusterEnabled
+                ? "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
           >
-            <Settings className="h-4 w-4" />
+            {savingCluster ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Layers className="h-4 w-4" />
+            )}
           </button>
         </div>
       </div>

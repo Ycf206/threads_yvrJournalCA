@@ -436,7 +436,10 @@ export async function executeDirectPublish(
       try {
         const rawSource = amazonPublishMeta.source_type;
         const sourceType: AmazonPublishSourceType =
-          rawSource === "search" || rawSource === "curated" || rawSource === "manual"
+          rawSource === "search" ||
+          rawSource === "curated" ||
+          rawSource === "camel" ||
+          rawSource === "manual"
             ? rawSource
             : "manual";
 

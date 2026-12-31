@@ -114,6 +114,8 @@ export interface AmazonDeal {
   // Client-only transient pre-filled extra promo options when launched from Curated Deals
   initial_deal_options?: AmazonDealOptions | null;
   curated_source_url?: string | null;
+  camel_url?: string | null;
+  publish_source_type?: AmazonPublishSourceType;
   curated_meta?: {
     hasCoupon?: boolean;
     couponAmount?: number | null;
@@ -481,6 +483,48 @@ export interface AmazonCuratedDealsResponse {
   error?: string | null;
 }
 
+export interface AmazonCamelDealItem {
+  id: string;
+  asin: string;
+  title: string;
+  rawTitle: string;
+  priceSummary: string;
+  discountPercent: number | null;
+  savingsAmount: number | null;
+  currentPrice: number | null;
+  originalPrice: number | null;
+  currentPriceDisplay: string | null;
+  originalPriceDisplay: string | null;
+  savingsDisplay: string | null;
+  camelUrl: string;
+  amazonUrl: string;
+  imageUrl: string | null;
+  brand: string | null;
+  dealBadge: string | null;
+  features: string[];
+  isOutOfStock: boolean;
+  pubDate: string;
+  fetchedDate: string;
+  fetchedAt: string;
+  enrichedAt: string | null;
+  creatorsItem?: AmazonCreatorsItemSummary | null;
+  publishCount?: number;
+  lastPublishedAt?: string | null;
+}
+
+export interface AmazonCamelDealsResponse {
+  ok: boolean;
+  sourceName: string;
+  sourceUrl: string;
+  todayDate: string;
+  items: AmazonCamelDealItem[];
+  fetchedAt: string | null;
+  cached: boolean;
+  prunedCount?: number;
+  enrichedCount?: number;
+  error?: string | null;
+}
+
 export interface LinkPreviewData {
   url: string;
   domain: string;
@@ -674,7 +718,7 @@ export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
 
 export const AMAZON_CURATED_RETENTION_MAX_DAYS = 90;
 
-export type AmazonPublishSourceType = "search" | "curated" | "manual";
+export type AmazonPublishSourceType = "search" | "curated" | "camel" | "manual";
 
 export interface AmazonPublishHistoryItem {
   id: string;

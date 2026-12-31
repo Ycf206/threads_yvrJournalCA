@@ -34,6 +34,10 @@ const SOURCE_META: Record<
     label: "精選情報",
     badgeClass: "bg-amber-100 text-amber-800 border-amber-200/80",
   },
+  camel: {
+    label: "即時降價",
+    badgeClass: "bg-rose-100 text-rose-800 border-rose-200/80",
+  },
   manual: {
     label: "手動新增",
     badgeClass: "bg-slate-100 text-slate-700 border-slate-200/80",
@@ -50,8 +54,9 @@ const SOURCE_FILTER_OPTIONS: ReadonlyArray<{
   label: string;
 }> = [
   { value: "", label: "全部來源" },
-  { value: "search", label: "產品搜尋" },
   { value: "curated", label: "精選情報" },
+  { value: "camel", label: "即時降價" },
+  { value: "search", label: "產品搜尋" },
   { value: "manual", label: "手動新增" },
 ];
 

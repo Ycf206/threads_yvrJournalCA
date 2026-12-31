@@ -1,4 +1,5 @@
 import type {
+  AmazonCamelDealsResponse,
   AmazonCreatorsLookupResponse,
   AmazonCreatorsOperation,
   AmazonCreatorsRuntimeState,
@@ -579,25 +580,10 @@ export const api = {
     request<AmazonCuratedDealsResponse>(
       options?.force ? "/api/amazon/curated?force=1" : "/api/amazon/curated"
     ),
-  testCamelRss: (url?: string) =>
-    request<{
-      ok: boolean;
-      url: string;
-      httpStatus: number | null;
-      latencyMs: number;
-      contentType: string | null;
-      server: string | null;
-      cfRay: string | null;
-      cfCacheStatus: string | null;
-      isRssXml: boolean;
-      itemCount: number;
-      sampleItems: Array<{ title: string; link: string; pubDate: string }>;
-      snippet: string | null;
-      error: string | null;
-    }>("/api/amazon/test-camel-rss", {
-      method: "POST",
-      body: JSON.stringify({ url }),
-    }),
+  getAmazonCamelDeals: (options?: { force?: boolean }) =>
+    request<AmazonCamelDealsResponse>(
+      options?.force ? "/api/amazon/camel?force=1" : "/api/amazon/camel"
+    ),
   resetAmazonCreatorsCooldown: () =>
     request<{ ok: boolean; creatorsState: AmazonCreatorsRuntimeState }>(
       "/api/amazon/creators/reset-cooldown",
