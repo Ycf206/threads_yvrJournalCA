@@ -1,20 +1,24 @@
 import type {
+  AmazonCreatorsItemSummary,
   AmazonCuratedDealItem,
   AmazonCuratedDealsResponse,
+  AmazonCuratedLiveCheck,
 } from "../../shared/types";
 import type { WorkerEnv } from "../types";
 import { writeLog } from "../lib/logger";
+import { getAmazonCreatorsItemsBatch } from "./amazonCreators";
 import { getAmazonPublishCountsByAsin } from "./amazonHistory";
 
 export const SOFARSOCHEAP_SOURCE_NAME = "SoFarSoCheap 精選情報";
 export const SOFARSOCHEAP_PAGE_URL = "https://www.sofarsocheap.com/category/latest-deals";
 const SOFARSOCHEAP_WP_API_URL =
   "https://www.sofarsocheap.com/wp-json/wp/v2/posts?categories=1554&per_page=30&_embed=wp:featuredmedia&_fields=id,date_gmt,link,title,content,categories,_links,_embedded";
-const CURATED_CACHE_KEY = "sofarsocheap_amazon_v1";
+const CURATED_CACHE_KEY = "sofarsocheap_amazon_v2";
 
 const CURATED_CACHE_TTL_MS = 60 * 60 * 1000;
 const CURATED_MANUAL_REFRESH_COOLDOWN_MS = 30 * 1000;
 const CURATED_FETCH_TIMEOUT_MS = 15_000;
+const PRICE_TOLERANCE = 0.05;
 
 const CURATED_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -34,6 +38,20 @@ const WP_CATEGORY_LABELS: Record<number, string> = {
   14: "電腦",
   15: "飲食",
   1556: "兒童嬰孩用品",
+};
+
+const CHINESE_DIGIT_MAP: Record<string, number> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  兩: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
 };
 
 interface CuratedCacheRow {
@@ -123,6 +141,48 @@ function parsePositiveNum(raw: string | undefined | null): number | null {
   return Number.isFinite(n) && n > 0 ? roundCurrency(n) : null;
 }
 
+function parseDisplayPrice(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  if (!cleaned) return null;
+  const n = Number.parseFloat(cleaned);
+  return Number.isFinite(n) && n > 0 ? roundCurrency(n) : null;
+}
+
+/**
+ * Parses Chinese/English discount percentage expressions inside coupon labels:
+ * - "Apply 25% coupon" -> 25
+ * - "Apply 七二折coupon" -> 28 (100 - 72)
+ * - "Apply 八折coupon" -> 20 (100 - 80)
+ * - "Apply 85折coupon" -> 15 (100 - 85)
+ */
+function parseCouponPercentOff(label: string): number | null {
+  const pctMatch = label.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (pctMatch?.[1]) {
+    const val = Number.parseFloat(pctMatch[1]);
+    if (Number.isFinite(val) && val > 0 && val < 100) return val;
+  }
+
+  const numZheMatch = label.match(/(\d{1,2})\s*折/);
+  if (numZheMatch?.[1]) {
+    const raw = Number.parseInt(numZheMatch[1], 10);
+    const keepPct = raw < 10 ? raw * 10 : raw;
+    if (keepPct > 0 && keepPct < 100) return 100 - keepPct;
+  }
+
+  const cnZheMatch = label.match(/([一二兩三四五六七八九])([一二三四五六七八九])?\s*折/);
+  if (cnZheMatch?.[1]) {
+    const d1 = CHINESE_DIGIT_MAP[cnZheMatch[1]];
+    const d2 = cnZheMatch[2] ? CHINESE_DIGIT_MAP[cnZheMatch[2]] : 0;
+    if (typeof d1 === "number") {
+      const keepPct = d1 * 10 + (typeof d2 === "number" ? d2 : 0);
+      if (keepPct > 0 && keepPct < 100) return 100 - keepPct;
+    }
+  }
+
+  return null;
+}
+
 export function buildCleanAmazonCaUrl(asin: string, partnerTag?: string | null): string {
   const cleanAsin = asin.trim().toUpperCase();
   const cleanTag = partnerTag?.trim() ?? "";
@@ -156,11 +216,8 @@ function extractFeaturedImage(post: WpPostRaw): string | null {
 
 function cleanProductTitle(rawTitle: string): string {
   let t = rawTitle.trim();
-  // Remove leading "Amazon：" / "Amazon:" / "Amazon -"
   t = t.replace(/^amazon\s*[:：\-–—]\s*/i, "");
-  // Remove trailing "(只限Amazon Prime會員)" etc.
   t = t.replace(/[（(]\s*只限\s*Amazon\s*Prime[^)）]*[)）]\s*$/i, "");
-  // Remove trailing "只賣$XX.XX" / "特價$XX.XX" / "低至$XX.XX"
   t = t.replace(/\s*(?:只賣|特價|低至|只售)\s*(?:CDN|CA)?\$\s*[\d,.]+.*$/i, "");
   return t.trim() || rawTitle.trim();
 }
@@ -209,6 +266,7 @@ export function parseSoFarSoCheapPost(
   //    b) "先於產品網頁上揀選「Apply CDN$ 55.10 coupon」" / "「Apply 七二折coupon」"
   let hasCoupon = false;
   let couponAmount: number | null = null;
+  let couponPercentOff: number | null = null;
   let couponNote: string | null = null;
 
   const extraDollarCouponMatch = summaryText.match(
@@ -225,6 +283,7 @@ export function parseSoFarSoCheapPost(
     couponNote = `頁面優惠券省 ${formatPriceDisplay(couponAmount) ?? `$${extraDollarCouponMatch[1]}`}`;
   } else if (extraPctCouponMatch?.[1]) {
     hasCoupon = true;
+    couponPercentOff = parseCouponPercentOff(extraPctCouponMatch[1]);
     couponNote = `頁面優惠券 ${extraPctCouponMatch[1]} OFF`;
   } else if (applyCouponMatch?.[1]) {
     hasCoupon = true;
@@ -233,6 +292,8 @@ export function parseSoFarSoCheapPost(
     const amtMatch = rawCouponLabel.match(/(?:CDN|CA)?\$\s*([\d,.]+)/i);
     if (amtMatch?.[1]) {
       couponAmount = parsePositiveNum(amtMatch[1]);
+    } else {
+      couponPercentOff = parseCouponPercentOff(rawCouponLabel);
     }
   }
 
@@ -250,21 +311,28 @@ export function parseSoFarSoCheapPost(
 
   // 6. Resolve dealPrice vs listingPrice cleanly
   let dealPrice = checkoutAdjustedPrice ?? titleDealPrice ?? bodyListedPrice;
-  let listingPrice: number | null = bodyListedPrice;
+  // When "方法如下" is used (coupon + promo code), bodyListedPrice is the final stacked price (e.g. $39.89),
+  // NOT the pre-coupon Amazon listing price! Only treat bodyListedPrice as listingPrice when it's strictly
+  // higher than dealPrice or accompanied by "(另加$X coupon)".
+  let listingPrice: number | null =
+    bodyListedPrice !== null &&
+    ((hasCoupon && couponAmount !== null && !promoCode) ||
+      (dealPrice !== null && bodyListedPrice > dealPrice + PRICE_TOLERANCE))
+      ? bodyListedPrice
+      : null;
 
   if (
     hasCoupon &&
     couponAmount !== null &&
-    bodyListedPrice !== null &&
-    bodyListedPrice > couponAmount
+    listingPrice !== null &&
+    listingPrice > couponAmount
   ) {
-    const expectedAfterCoupon = roundCurrency(bodyListedPrice - couponAmount);
-    if (dealPrice === null || Math.abs(dealPrice - bodyListedPrice) < 0.01) {
+    const expectedAfterCoupon = roundCurrency(listingPrice - couponAmount);
+    if (dealPrice === null || Math.abs(dealPrice - listingPrice) < 0.01) {
       dealPrice = expectedAfterCoupon;
     }
   }
 
-  // If no explicit originalPrice, fall back to listingPrice when listingPrice > dealPrice
   if (originalPrice === null && listingPrice !== null && dealPrice !== null && listingPrice > dealPrice) {
     originalPrice = listingPrice;
   }
@@ -278,27 +346,17 @@ export function parseSoFarSoCheapPost(
     }
   }
 
-  // Coupon final price for AmazonEditorModal:
-  // Populate couponFinalPrice when page coupon is present without a separate checkout promo code
-  // (when both coupon & promo code stack, keep couponFinalPrice empty so user/editor sees couponNote clearly
-  // without conflating promo code discount into the page coupon box).
+  // Coupon final price: only pre-fill directly here when there is NO checkout promo code stacking on top
+  // (for stacked coupon + promoCode, AmazonEditorModal computes exact couponFinalPrice = livePrice - couponAmount
+  // and promoDiscountAmount = couponFinalPrice - dealPrice cleanly!).
   const couponFinalPrice =
     hasCoupon && !promoCode && dealPrice !== null ? formatNumericInput(dealPrice) : null;
 
-  // 7. Other promo notes (checkout auto-discount, combined coupon+code instructions, Prime-only)
+  // 7. Other promo notes: ONLY genuine non-coupon/non-code special rules (auto checkout discount, gift card rules, Prime-only).
+  //    Never duplicate standard coupon + promoCode stacks into "其他優惠".
   const otherNotes: string[] = [];
-  if (hasCoupon && promoCode) {
-    const steps: string[] = [];
-    if (couponNote) steps.push(`先勾選頁面優惠券「${couponNote}」`);
-    steps.push(`結帳輸入優惠碼「${promoCode}」`);
-    if (dealPrice !== null) {
-      steps.push(`折後只需 ${formatPriceDisplay(dealPrice)}`);
-    }
-    otherNotes.push(steps.join("，"));
-  } else if (noCodeNeeded) {
-    const parenMatch = summaryText.match(
-      /[（(]([^)）]*自動調整價錢[^)）]*)[)）]/
-    );
+  if (noCodeNeeded) {
+    const parenMatch = summaryText.match(/[（(]([^)）]*自動調整價錢[^)）]*)[)）]/);
     if (parenMatch?.[1]) {
       otherNotes.push(parenMatch[1].trim());
     } else if (dealPrice !== null) {
@@ -362,12 +420,293 @@ export function parseSoFarSoCheapPost(
     hasCoupon,
     couponFinalPrice,
     couponAmount,
+    couponPercentOff,
     couponNote,
     promoCode,
     otherPromoNote,
     primeOnly,
     summaryText,
+    liveCheck: null,
   };
+}
+
+function isOutOfStockCreatorsItem(item: AmazonCreatorsItemSummary): boolean {
+  const avail = (item.availability ?? "").trim();
+  if (/out\s*of\s*stock|unavailable|temporarily\s*out/i.test(avail)) return true;
+  if (item.priceAmount === null && !/in\s*stock|usually\s*ships/i.test(avail)) return true;
+  return false;
+}
+
+/**
+ * Compares live Amazon Creators API price & stock status against SoFarSoCheap's reported deal data.
+ * Carefully distinguishes direct price drops vs page-coupon / checkout promo-code / auto-discount deals.
+ */
+export function evaluateCuratedLiveCheck(
+  deal: AmazonCuratedDealItem,
+  creatorsItem: AmazonCreatorsItemSummary | undefined,
+  wasQueried: boolean,
+  checkedAtIso: string
+): AmazonCuratedLiveCheck {
+  if (!wasQueried) {
+    return {
+      status: "unchecked",
+      checkedAt: checkedAtIso,
+      livePrice: null,
+      livePriceDisplay: null,
+      liveOriginalPrice: null,
+      liveOriginalPriceDisplay: null,
+      liveSavingsPercent: null,
+      isOutOfStock: false,
+      availability: null,
+      priceDelta: null,
+      statusNote: "尚未核對即時價格",
+      creatorsItem: null,
+    };
+  }
+
+  if (!creatorsItem) {
+    return {
+      status: "out_of_stock",
+      checkedAt: checkedAtIso,
+      livePrice: null,
+      livePriceDisplay: null,
+      liveOriginalPrice: null,
+      liveOriginalPriceDisplay: null,
+      liveSavingsPercent: null,
+      isOutOfStock: true,
+      availability: null,
+      priceDelta: null,
+      statusNote: "Amazon 查無在售報價，可能已缺貨或下架",
+      creatorsItem: null,
+    };
+  }
+
+  const isOos = isOutOfStockCreatorsItem(creatorsItem);
+  const livePrice = creatorsItem.priceAmount ?? parseDisplayPrice(creatorsItem.priceDisplay);
+  const livePriceDisplay = creatorsItem.priceDisplay?.trim() || formatPriceDisplay(livePrice);
+  const liveOriginalPrice = parseDisplayPrice(creatorsItem.savingBasisDisplay);
+  const liveOriginalPriceDisplay =
+    creatorsItem.savingBasisDisplay?.trim() || formatPriceDisplay(liveOriginalPrice);
+  const liveSavingsPercent =
+    typeof creatorsItem.savingsPercent === "number" && Number.isFinite(creatorsItem.savingsPercent)
+      ? Math.round(creatorsItem.savingsPercent)
+      : livePrice !== null && liveOriginalPrice !== null && liveOriginalPrice > livePrice
+        ? Math.round(((liveOriginalPrice - livePrice) / liveOriginalPrice) * 100)
+        : null;
+
+  if (isOos || livePrice === null) {
+    return {
+      status: "out_of_stock",
+      checkedAt: checkedAtIso,
+      livePrice,
+      livePriceDisplay,
+      liveOriginalPrice,
+      liveOriginalPriceDisplay,
+      liveSavingsPercent,
+      isOutOfStock: true,
+      availability: creatorsItem.availability ?? null,
+      priceDelta: null,
+      statusNote: creatorsItem.availability
+        ? `目前缺貨／暫無售價（${creatorsItem.availability}）`
+        : "目前缺貨或暫無售價",
+      creatorsItem,
+    };
+  }
+
+  const isCheckoutAutoDiscount = Boolean(
+    deal.otherPromoNote && /自動調整價錢|Gift\s*Card/i.test(deal.otherPromoNote)
+  );
+  const hasUnpricedExtraPromo = Boolean(deal.promoCode) || (deal.hasCoupon && deal.listingPrice === null);
+
+  // Case 1: Stacked coupon + promo code, or coupon/code without a reported pre-coupon listing price
+  // (Creators API returns the pre-coupon, pre-promo Amazon Items price, e.g. $189.99 for Monster Headphones)
+  if (hasUnpricedExtraPromo) {
+    if (deal.dealPrice !== null && livePrice <= deal.dealPrice + PRICE_TOLERANCE) {
+      return {
+        status: "active",
+        checkedAt: checkedAtIso,
+        livePrice,
+        livePriceDisplay,
+        liveOriginalPrice,
+        liveOriginalPriceDisplay,
+        liveSavingsPercent,
+        isOutOfStock: false,
+        availability: creatorsItem.availability ?? "In Stock",
+        priceDelta: roundCurrency(livePrice - deal.dealPrice),
+        statusNote: `有現貨・Amazon 現價 ${livePriceDisplay} 已達情報價`,
+        creatorsItem,
+      };
+    }
+
+    const promoParts: string[] = [];
+    if (deal.hasCoupon) promoParts.push("頁面優惠券");
+    if (deal.promoCode) promoParts.push(`優惠碼 ${deal.promoCode}`);
+    return {
+      status: "verify_promo",
+      checkedAt: checkedAtIso,
+      livePrice,
+      livePriceDisplay,
+      liveOriginalPrice,
+      liveOriginalPriceDisplay,
+      liveSavingsPercent,
+      isOutOfStock: false,
+      availability: creatorsItem.availability ?? "In Stock",
+      priceDelta: null,
+      statusNote: `有現貨・Amazon 現價 ${livePriceDisplay}，需於頁面／結帳確認${promoParts.join("＋")}仍有效${deal.dealPriceDisplay ? `（情報目標價 ${deal.dealPriceDisplay}）` : ""}`,
+      creatorsItem,
+    };
+  }
+
+  // Case 2: Checkout auto-discount (e.g. "價錢顯示為$26.99，於Checkout時自動調整價錢至$22.94")
+  if (isCheckoutAutoDiscount) {
+    const expectedShown = deal.originalPrice;
+    if (expectedShown !== null && livePrice > expectedShown + PRICE_TOLERANCE) {
+      const delta = roundCurrency(livePrice - expectedShown);
+      return {
+        status: "price_increased",
+        checkedAt: checkedAtIso,
+        livePrice,
+        livePriceDisplay,
+        liveOriginalPrice,
+        liveOriginalPriceDisplay,
+        liveSavingsPercent,
+        isOutOfStock: false,
+        availability: creatorsItem.availability ?? "In Stock",
+        priceDelta: delta,
+        statusNote: `有現貨，但 Amazon 現價已升至 ${livePriceDisplay}（高於情報標示 ${formatPriceDisplay(expectedShown)}）`,
+        creatorsItem,
+      };
+    }
+    return {
+      status: "verify_promo",
+      checkedAt: checkedAtIso,
+      livePrice,
+      livePriceDisplay,
+      liveOriginalPrice,
+      liveOriginalPriceDisplay,
+      liveSavingsPercent,
+      isOutOfStock: false,
+      availability: creatorsItem.availability ?? "In Stock",
+      priceDelta: null,
+      statusNote: `有現貨・Amazon 現價 ${livePriceDisplay}，結帳時系統自動折價${deal.dealPriceDisplay ? `至 ${deal.dealPriceDisplay}` : ""}`,
+      creatorsItem,
+    };
+  }
+
+  // Case 3: Page coupon only WITH known pre-coupon listingPrice (e.g. Peppa Pig $19.44 + $5.23 coupon -> $14.21)
+  if (deal.hasCoupon && deal.listingPrice !== null) {
+    const delta = roundCurrency(livePrice - deal.listingPrice);
+    if (livePrice <= deal.listingPrice + PRICE_TOLERANCE) {
+      return {
+        status: "active",
+        checkedAt: checkedAtIso,
+        livePrice,
+        livePriceDisplay,
+        liveOriginalPrice,
+        liveOriginalPriceDisplay,
+        liveSavingsPercent,
+        isOutOfStock: false,
+        availability: creatorsItem.availability ?? "In Stock",
+        priceDelta: delta,
+        statusNote:
+          delta < -PRICE_TOLERANCE
+            ? `有現貨・Amazon 現價降至 ${livePriceDisplay}（較情報 ${deal.listingPriceDisplay} 更低，另可核對頁面券）`
+            : `有現貨・Amazon 現價 ${livePriceDisplay} 與情報相符（另需勾選頁面優惠券）`,
+        creatorsItem,
+      };
+    }
+    const isMajorJump = livePrice >= deal.listingPrice * 1.15;
+    return {
+      status: isMajorJump ? "expired" : "price_increased",
+      checkedAt: checkedAtIso,
+      livePrice,
+      livePriceDisplay,
+      liveOriginalPrice,
+      liveOriginalPriceDisplay,
+      liveSavingsPercent,
+      isOutOfStock: false,
+      availability: creatorsItem.availability ?? "In Stock",
+      priceDelta: delta,
+      statusNote: isMajorJump
+        ? `Amazon 現價已漲至 ${livePriceDisplay}（情報券前價 ${deal.listingPriceDisplay}），優惠疑已完結`
+        : `Amazon 現價已升至 ${livePriceDisplay}（情報券前價 ${deal.listingPriceDisplay}，+${formatPriceDisplay(delta)}）`,
+      creatorsItem,
+    };
+  }
+
+  // Case 4: Standard direct discount deal (compare livePrice directly against dealPrice)
+  if (deal.dealPrice !== null) {
+    const delta = roundCurrency(livePrice - deal.dealPrice);
+    if (livePrice <= deal.dealPrice + PRICE_TOLERANCE) {
+      return {
+        status: "active",
+        checkedAt: checkedAtIso,
+        livePrice,
+        livePriceDisplay,
+        liveOriginalPrice,
+        liveOriginalPriceDisplay,
+        liveSavingsPercent,
+        isOutOfStock: false,
+        availability: creatorsItem.availability ?? "In Stock",
+        priceDelta: delta,
+        statusNote:
+          delta < -PRICE_TOLERANCE
+            ? `有現貨・更低價 ${livePriceDisplay}（較情報再省 ${formatPriceDisplay(Math.abs(delta))}）`
+            : `有現貨・實測現價 ${livePriceDisplay} 與情報相符，優惠有效`,
+        creatorsItem,
+      };
+    }
+
+    const backToOriginal =
+      (deal.originalPrice !== null && livePrice >= deal.originalPrice - PRICE_TOLERANCE) ||
+      livePrice >= deal.dealPrice * 1.15;
+    return {
+      status: backToOriginal ? "expired" : "price_increased",
+      checkedAt: checkedAtIso,
+      livePrice,
+      livePriceDisplay,
+      liveOriginalPrice,
+      liveOriginalPriceDisplay,
+      liveSavingsPercent,
+      isOutOfStock: false,
+      availability: creatorsItem.availability ?? "In Stock",
+      priceDelta: delta,
+      statusNote: backToOriginal
+        ? `優惠疑已完結：Amazon 現價已恢復至 ${livePriceDisplay}（情報特價 ${deal.dealPriceDisplay}）`
+        : `Amazon 現價已上漲至 ${livePriceDisplay}（情報特價 ${deal.dealPriceDisplay}，+${formatPriceDisplay(delta)}）`,
+      creatorsItem,
+    };
+  }
+
+  return {
+    status: "active",
+    checkedAt: checkedAtIso,
+    livePrice,
+    livePriceDisplay,
+    liveOriginalPrice,
+    liveOriginalPriceDisplay,
+    liveSavingsPercent,
+    isOutOfStock: false,
+    availability: creatorsItem.availability ?? "In Stock",
+    priceDelta: null,
+    statusNote: `有現貨・Amazon 現價 ${livePriceDisplay}`,
+    creatorsItem,
+  };
+}
+
+function applyRetentionFilter(
+  items: AmazonCuratedDealItem[],
+  retentionDays: number,
+  nowMs: number
+): AmazonCuratedDealItem[] {
+  if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
+    return items;
+  }
+  const cutoffMs = nowMs - retentionDays * 24 * 60 * 60 * 1000;
+  return items.filter((item) => {
+    const ts = Date.parse(item.publishedAt);
+    return !Number.isFinite(ts) || ts >= cutoffMs;
+  });
 }
 
 async function ensureCuratedCacheTable(db: D1Database): Promise<void> {
@@ -393,6 +732,8 @@ function parseCachedItems(
     if (!Array.isArray(parsed)) return [];
     return (parsed as AmazonCuratedDealItem[]).map((item) => ({
       ...item,
+      couponPercentOff: typeof item.couponPercentOff === "number" ? item.couponPercentOff : null,
+      liveCheck: item.liveCheck ?? null,
       amazonUrl: buildCleanAmazonCaUrl(item.asin, partnerTag),
     }));
   } catch {
@@ -403,11 +744,13 @@ function parseCachedItems(
 async function enrichWithPublishHistory(
   db: D1Database,
   items: AmazonCuratedDealItem[],
-  retentionDays: number
+  historyRetentionDays: number
 ): Promise<AmazonCuratedDealItem[]> {
   if (items.length === 0) return items;
   try {
-    const { counts, lastPublishedAt } = await getAmazonPublishCountsByAsin(db, { retentionDays });
+    const { counts, lastPublishedAt } = await getAmazonPublishCountsByAsin(db, {
+      retentionDays: historyRetentionDays,
+    });
     return items.map((item) => {
       const key = item.asin.trim().toUpperCase();
       return {
@@ -421,13 +764,68 @@ async function enrichWithPublishHistory(
   }
 }
 
+async function runBatchLiveCheckOnItems(
+  env: WorkerEnv,
+  db: D1Database,
+  allItems: AmazonCuratedDealItem[],
+  retentionDays: number,
+  now: Date
+): Promise<{
+  items: AmazonCuratedDealItem[];
+  liveCheckedCount: number;
+  liveCheckNote: string | null;
+}> {
+  const checkedAtIso = now.toISOString();
+  const activeItems = applyRetentionFilter(allItems, retentionDays, now.getTime());
+  const activeAsinSet = new Set(activeItems.map((it) => it.asin.toUpperCase()));
+  const asinsToCheck = Array.from(activeAsinSet);
+
+  if (asinsToCheck.length === 0) {
+    return { items: allItems, liveCheckedCount: 0, liveCheckNote: null };
+  }
+
+  const batchRes = await getAmazonCreatorsItemsBatch(env, db, asinsToCheck, {
+    maxBatches: 3,
+    interBatchDelayMs: 1100,
+    now,
+  });
+
+  const queriedSet = new Set(batchRes.queriedAsins.map((a) => a.toUpperCase()));
+  const updated = allItems.map((item) => {
+    const key = item.asin.toUpperCase();
+    if (!activeAsinSet.has(key)) {
+      return item;
+    }
+    const wasQueried = queriedSet.has(key);
+    const creatorsItem = batchRes.itemsByAsin.get(key);
+    const liveCheck = evaluateCuratedLiveCheck(item, creatorsItem, wasQueried, checkedAtIso);
+    return {
+      ...item,
+      // Prefer official Creators API detailPageUrl when available (already tagged with user's Partner Tag)
+      amazonUrl: creatorsItem?.detailPageUrl || item.amazonUrl,
+      liveCheck,
+    };
+  });
+
+  return {
+    items: updated,
+    liveCheckedCount: queriedSet.size,
+    liveCheckNote: batchRes.degraded ? batchRes.fallbackReason : null,
+  };
+}
+
 export async function fetchAmazonCuratedDeals(
   env: WorkerEnv,
   db: D1Database,
-  options?: { force?: boolean; retentionDays?: number }
+  options?: {
+    force?: boolean;
+    historyRetentionDays?: number;
+    curatedRetentionDays?: number;
+  }
 ): Promise<AmazonCuratedDealsResponse> {
   const force = Boolean(options?.force);
-  const retentionDays = options?.retentionDays ?? 0;
+  const historyRetentionDays = options?.historyRetentionDays ?? 0;
+  const curatedRetentionDays = options?.curatedRetentionDays ?? 7;
   const partnerTag = env.AMAZON_PARTNER_TAG?.trim() || null;
   const now = new Date();
   const nowMs = now.getTime();
@@ -453,16 +851,23 @@ export async function fetchAmazonCuratedDeals(
   const fetchedAtMs = cachedRow?.fetched_at ? Date.parse(cachedRow.fetched_at) : 0;
   const expiresAtMs = cachedRow?.expires_at ? Date.parse(cachedRow.expires_at) : 0;
 
-  // 1. Fresh cache hit
+  // 1. Fresh cache hit (respect current curatedRetentionDays immediately!)
   if (!force && cachedRow && cachedItems.length > 0 && expiresAtMs > nowMs) {
+    const visibleCached = applyRetentionFilter(cachedItems, curatedRetentionDays, nowMs);
+    const liveCheckedCount = visibleCached.filter(
+      (it) => it.liveCheck && it.liveCheck.status !== "unchecked"
+    ).length;
     return {
       ok: true,
       sourceName: SOFARSOCHEAP_SOURCE_NAME,
       sourceUrl: SOFARSOCHEAP_PAGE_URL,
-      items: await enrichWithPublishHistory(db, cachedItems, retentionDays),
+      items: await enrichWithPublishHistory(db, visibleCached, historyRetentionDays),
       fetchedAt: cachedRow.fetched_at,
       expiresAt: cachedRow.expires_at,
       cached: true,
+      retentionDays: curatedRetentionDays,
+      liveCheckedCount,
+      liveCheckNote: null,
       error: null,
     };
   }
@@ -475,19 +880,26 @@ export async function fetchAmazonCuratedDeals(
     fetchedAtMs > 0 &&
     nowMs - fetchedAtMs < CURATED_MANUAL_REFRESH_COOLDOWN_MS
   ) {
+    const visibleCached = applyRetentionFilter(cachedItems, curatedRetentionDays, nowMs);
+    const liveCheckedCount = visibleCached.filter(
+      (it) => it.liveCheck && it.liveCheck.status !== "unchecked"
+    ).length;
     return {
       ok: true,
       sourceName: SOFARSOCHEAP_SOURCE_NAME,
       sourceUrl: SOFARSOCHEAP_PAGE_URL,
-      items: await enrichWithPublishHistory(db, cachedItems, retentionDays),
+      items: await enrichWithPublishHistory(db, visibleCached, historyRetentionDays),
       fetchedAt: cachedRow.fetched_at,
       expiresAt: cachedRow.expires_at,
       cached: true,
+      retentionDays: curatedRetentionDays,
+      liveCheckedCount,
+      liveCheckNote: null,
       error: null,
     };
   }
 
-  // 3. Single-subrequest WordPress REST JSON fetch
+  // 3. Single-subrequest WordPress REST JSON fetch + batch Amazon Creators API live price/stock check
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), CURATED_FETCH_TIMEOUT_MS);
   try {
@@ -517,6 +929,15 @@ export async function fetchAmazonCuratedDeals(
       parsedItems.push(item);
     }
 
+    // Batch-verify live price & stock via Amazon Creators API (10 ASINs/call, only for within-retention items)
+    const liveResult = await runBatchLiveCheckOnItems(
+      env,
+      db,
+      parsedItems,
+      curatedRetentionDays,
+      now
+    );
+
     const expiresAtIso = new Date(nowMs + CURATED_CACHE_TTL_MS).toISOString();
     try {
       await db
@@ -529,20 +950,24 @@ export async function fetchAmazonCuratedDeals(
              expires_at = excluded.expires_at,
              last_error = NULL`
         )
-        .bind(CURATED_CACHE_KEY, JSON.stringify(parsedItems), nowIso, expiresAtIso)
+        .bind(CURATED_CACHE_KEY, JSON.stringify(liveResult.items), nowIso, expiresAtIso)
         .run();
     } catch {
       // Non-fatal cache write error
     }
 
+    const visibleItems = applyRetentionFilter(liveResult.items, curatedRetentionDays, nowMs);
     return {
       ok: true,
       sourceName: SOFARSOCHEAP_SOURCE_NAME,
       sourceUrl: SOFARSOCHEAP_PAGE_URL,
-      items: await enrichWithPublishHistory(db, parsedItems, retentionDays),
+      items: await enrichWithPublishHistory(db, visibleItems, historyRetentionDays),
       fetchedAt: nowIso,
       expiresAt: expiresAtIso,
       cached: false,
+      retentionDays: curatedRetentionDays,
+      liveCheckedCount: liveResult.liveCheckedCount,
+      liveCheckNote: liveResult.liveCheckNote,
       error: null,
     };
   } catch (err) {
@@ -555,15 +980,22 @@ export async function fetchAmazonCuratedDeals(
     );
 
     if (cachedItems.length > 0 && cachedRow) {
+      const visibleCached = applyRetentionFilter(cachedItems, curatedRetentionDays, nowMs);
+      const liveCheckedCount = visibleCached.filter(
+        (it) => it.liveCheck && it.liveCheck.status !== "unchecked"
+      ).length;
       return {
         ok: true,
         sourceName: SOFARSOCHEAP_SOURCE_NAME,
         sourceUrl: SOFARSOCHEAP_PAGE_URL,
-        items: await enrichWithPublishHistory(db, cachedItems, retentionDays),
+        items: await enrichWithPublishHistory(db, visibleCached, historyRetentionDays),
         fetchedAt: cachedRow.fetched_at,
         expiresAt: cachedRow.expires_at,
         cached: true,
         stale: true,
+        retentionDays: curatedRetentionDays,
+        liveCheckedCount,
+        liveCheckNote: null,
         error: `即時更新失敗（${errMsg}），已先顯示快取資料`,
       };
     }
@@ -576,6 +1008,9 @@ export async function fetchAmazonCuratedDeals(
       fetchedAt: null,
       expiresAt: null,
       cached: false,
+      retentionDays: curatedRetentionDays,
+      liveCheckedCount: 0,
+      liveCheckNote: null,
       error: `暫時無法取得精選情報：${errMsg}`,
     };
   } finally {

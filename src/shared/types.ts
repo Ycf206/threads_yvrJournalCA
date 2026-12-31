@@ -120,6 +120,14 @@ export interface AmazonDeal {
   // Client-only transient pre-filled extra promo options when launched from Curated Deals
   initial_deal_options?: AmazonDealOptions | null;
   curated_source_url?: string | null;
+  curated_meta?: {
+    hasCoupon?: boolean;
+    couponAmount?: number | null;
+    couponPercentOff?: number | null;
+    hasPromoCode?: boolean;
+    promoCode?: string | null;
+    targetFinalPrice?: number | null;
+  } | null;
 }
 
 export type FeedItemStatus = "new" | "drafted" | "published" | "archived";
@@ -385,12 +393,16 @@ export interface FlippFlyer {
 /** Optional extra discount options for Amazon deal post generation */
 export interface AmazonDealOptions {
   useCoupon?: boolean;
-  /** Final price after applying the page coupon (numeric string, e.g. "148.16") */
+  /** Dollar discount amount from the page coupon (numeric string, e.g. "55.10") */
+  couponDiscountAmount?: string;
+  /** Final price after applying the page coupon (numeric string, e.g. "134.89") */
   couponFinalPrice?: string;
   usePromoCode?: boolean;
   promoCode?: string;
-  /** Discount dollar amount from the checkout promo code (numeric string, e.g. "20") */
+  /** Discount dollar amount from the checkout promo code (numeric string, e.g. "95") */
   promoDiscountAmount?: string;
+  /** Final price after applying the checkout promo code (numeric string, e.g. "39.89") */
+  promoFinalPrice?: string;
   useOtherPromo?: boolean;
   otherPromoText?: string;
 }
@@ -408,6 +420,29 @@ export interface AmazonStructuredFields {
   dealStartTime?: string;
   dealEndTime?: string;
   extraPromo?: string;
+}
+
+export type AmazonCuratedLiveStatus =
+  | "active"
+  | "verify_promo"
+  | "price_increased"
+  | "expired"
+  | "out_of_stock"
+  | "unchecked";
+
+export interface AmazonCuratedLiveCheck {
+  status: AmazonCuratedLiveStatus;
+  checkedAt: string;
+  livePrice: number | null;
+  livePriceDisplay: string | null;
+  liveOriginalPrice: number | null;
+  liveOriginalPriceDisplay: string | null;
+  liveSavingsPercent: number | null;
+  isOutOfStock: boolean;
+  availability: string | null;
+  priceDelta: number | null;
+  statusNote: string;
+  creatorsItem?: AmazonCreatorsItemSummary | null;
 }
 
 export interface AmazonCuratedDealItem {
@@ -431,6 +466,7 @@ export interface AmazonCuratedDealItem {
   hasCoupon: boolean;
   couponFinalPrice: string | null;
   couponAmount: number | null;
+  couponPercentOff: number | null;
   couponNote: string | null;
   promoCode: string | null;
   otherPromoNote: string | null;
@@ -438,6 +474,7 @@ export interface AmazonCuratedDealItem {
   summaryText: string;
   publishCount?: number;
   lastPublishedAt?: string | null;
+  liveCheck?: AmazonCuratedLiveCheck | null;
 }
 
 export interface AmazonCuratedDealsResponse {
@@ -449,6 +486,9 @@ export interface AmazonCuratedDealsResponse {
   expiresAt: string | null;
   cached: boolean;
   stale?: boolean;
+  retentionDays?: number;
+  liveCheckedCount?: number;
+  liveCheckNote?: string | null;
   error?: string | null;
 }
 
@@ -662,6 +702,8 @@ export const AMAZON_SEARCH_MIN_DISCOUNT_MAX = 99;
 
 export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
 
+export const AMAZON_CURATED_RETENTION_MAX_DAYS = 90;
+
 export type AmazonPublishSourceType = "search" | "manual";
 
 export interface AmazonPublishHistoryItem {
@@ -825,6 +867,7 @@ export interface SystemStatus {
   amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
   amazonHistoryRetentionDays: number;
+  amazonCuratedRetentionDays: number;
   amazonCreators: AmazonCreatorsRuntimeState;
   walmartDefaultMinDiscount: number;
   walmartHistoryRetentionDays: number;

@@ -1041,13 +1041,19 @@ export function buildAmazonUserPrompt(params: {
     const rawFinal = params.dealOptions.couponFinalPrice?.trim() ?? "";
     const finalDisplay = dealMetrics.coupon.finalPriceDisplay ?? rawFinal;
     const extraOff = dealMetrics.coupon.extraOffDisplay;
-    if (finalDisplay && extraOff && dealMetrics.currentPriceNum !== null) {
+    const extraPct = dealMetrics.coupon.extraPctOffDisplay;
+    const discountDisplay = dealMetrics.coupon.discountAmountDisplay;
+    if (finalDisplay && extraOff && dealMetrics.basePriceNum !== null) {
       dealLines.push(
-        `- 頁面優惠券（Coupon）：勾選商品頁面優惠券後折後價格為 ${finalDisplay}，使用優惠券額外節省 ${extraOff}（計算：商品現價 ${formatDollarAmount(dealMetrics.currentPriceNum)} − 優惠券折後價格 ${finalDisplay} = 額外 ${extraOff}）。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）、折後價格 ${finalDisplay}，以及使用優惠券額外節省的「${extraOff}」，並提醒讀者記得勾選頁面優惠券。`
+        `- 頁面優惠券（Coupon）：商品頁面勾選優惠券可再減 ${discountDisplay ?? extraOff}${extraPct ? `（約 ${extraPct}）` : ""}，套用頁面優惠券後價格為 ${finalDisplay}（原現價 ${formatDollarAmount(dealMetrics.basePriceNum)} − 頁面優惠券 ${discountDisplay ?? extraOff} = ${finalDisplay}）。請提醒讀者記得在商品頁勾選優惠券。`
+      );
+    } else if (extraOff) {
+      dealLines.push(
+        `- 頁面優惠券（Coupon）：勾選商品頁面優惠券可額外減 ${discountDisplay ?? extraOff}${extraPct ? `（約 ${extraPct}）` : ""}，請提醒讀者記得勾選頁面優惠券。`
       );
     } else if (finalDisplay) {
       dealLines.push(
-        `- 頁面優惠券（Coupon）：勾選商品頁面優惠券後折後價格為 ${finalDisplay}。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）與優惠券折後價格 ${finalDisplay}，並提醒讀者記得勾選頁面優惠券。`
+        `- 頁面優惠券（Coupon）：勾選商品頁面優惠券後折後價格為 ${finalDisplay}，請提醒讀者記得勾選頁面優惠券。`
       );
     } else {
       dealLines.push("- 頁面優惠券（Coupon）：請提醒讀者記得勾選商品頁面的優惠券");
@@ -1057,29 +1063,41 @@ export function buildAmazonUserPrompt(params: {
   if (params.dealOptions?.usePromoCode) {
     const code = params.dealOptions.promoCode?.trim() ?? "";
     const rawDiscount = params.dealOptions.promoDiscountAmount?.trim() ?? "";
+    const rawPromoFinal = params.dealOptions.promoFinalPrice?.trim() ?? "";
     const discountDisplay = dealMetrics.promoCode.discountAmountDisplay ?? rawDiscount;
     const extraPctOff = dealMetrics.promoCode.extraPctOffDisplay;
-    const afterPromoDisplay =
-      !params.dealOptions.useCoupon ? dealMetrics.promoCode.afterPromoPriceDisplay : null;
-    const afterPromoNote = afterPromoDisplay ? `，折後價格約 ${afterPromoDisplay}` : "";
+    const afterPromoDisplay = dealMetrics.promoCode.afterPromoPriceDisplay ?? rawPromoFinal;
+    const afterPromoNote = afterPromoDisplay ? `，最終折後價格為 ${afterPromoDisplay}` : "";
 
-    if (code && extraPctOff && discountDisplay) {
+    if (code && discountDisplay) {
       dealLines.push(
-        `- 結帳輸入優惠碼：輸入優惠碼「${code}」可再減 ${discountDisplay}，相當於額外節省 ${extraPctOff}${afterPromoNote}。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）、優惠碼「${code}」與額外節省的「${extraPctOff}」。`
+        `- 結帳輸入優惠碼：結帳時輸入優惠碼「${code}」可再減 ${discountDisplay}${extraPctOff ? `（相當於額外 ${extraPctOff}）` : ""}${afterPromoNote}。請清楚列出優惠碼「${code}」與折後價。`
       );
-    } else if (!code && extraPctOff && discountDisplay) {
+    } else if (!code && discountDisplay) {
       dealLines.push(
-        `- 結帳輸入優惠碼：結帳套用優惠碼可再減 ${discountDisplay}，相當於額外節省 ${extraPctOff}${afterPromoNote}。請依帖文風格清楚顯示商品原價、原本產品折扣（如有）與額外節省的「${extraPctOff}」。`
+        `- 結帳輸入優惠碼：結帳套用優惠碼可再減 ${discountDisplay}${extraPctOff ? `（相當於額外 ${extraPctOff}）` : ""}${afterPromoNote}。`
       );
-    } else if (code && discountDisplay) {
-      dealLines.push(`- 結帳輸入優惠碼：輸入優惠碼「${code}」可享額外再減 ${discountDisplay}`);
+    } else if (code && afterPromoDisplay) {
+      dealLines.push(
+        `- 結帳輸入優惠碼：結帳時輸入優惠碼「${code}」，最終折後價格為 ${afterPromoDisplay}。`
+      );
     } else if (code) {
       dealLines.push(`- 結帳輸入優惠碼：結帳時輸入優惠碼「${code}」`);
-    } else if (discountDisplay) {
-      dealLines.push(`- 結帳輸入優惠碼：結帳套用優惠碼可享額外再減 ${discountDisplay}`);
+    } else if (afterPromoDisplay) {
+      dealLines.push(`- 結帳輸入優惠碼：結帳套用優惠碼後最終折後價格為 ${afterPromoDisplay}`);
     } else {
       dealLines.push("- 結帳輸入優惠碼（請提醒讀者結帳時套用商品頁面顯示的優惠碼）");
     }
+  }
+
+  if (
+    dealMetrics.combined.isStacked &&
+    dealMetrics.combined.finalPriceDisplay &&
+    dealMetrics.combined.totalExtraSavingsDisplay
+  ) {
+    dealLines.push(
+      `- 雙重優惠疊加總結：同時勾選頁面優惠券並於結帳輸入優惠碼後，合共額外省 ${dealMetrics.combined.totalExtraSavingsDisplay}${dealMetrics.combined.totalDiscountPctDisplay ? `（總計約 ${dealMetrics.combined.totalDiscountPctDisplay}）` : ""}，最終實付折後價為 ${dealMetrics.combined.finalPriceDisplay}。請清楚分步說明優惠步驟並突出最終折後價 ${dealMetrics.combined.finalPriceDisplay}。`
+    );
   }
 
   if (params.dealOptions?.useOtherPromo) {

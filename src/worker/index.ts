@@ -3,6 +3,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import {
   ALLOWED_FREQUENCIES,
   AMAZON_CREATORS_SEARCH_CATEGORIES,
+  AMAZON_CURATED_RETENTION_MAX_DAYS,
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
@@ -421,6 +422,7 @@ async function buildSystemStatusFromData(
     amazonSearchDefaultCategory: settings.amazon_search_default_category,
     amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
     amazonHistoryRetentionDays: settings.amazon_history_retention_days,
+    amazonCuratedRetentionDays: settings.amazon_curated_retention_days,
     amazonCreators: computeAmazonCreatorsRuntimeState(env, {
       enabled: settings.amazon_creators_enabled,
       cooldownUntil: settings.amazon_creators_cooldown_until,
@@ -761,6 +763,7 @@ app.put("/api/settings", async (c) => {
     amazonSearchDefaultCategory: string;
     amazonSearchDefaultMinDiscount: number;
     amazonHistoryRetentionDays: number;
+    amazonCuratedRetentionDays: number;
     amazonCreatorsEnabled: boolean;
     walmartDefaultMinDiscount: number;
     walmartHistoryRetentionDays: number;
@@ -878,6 +881,16 @@ app.put("/api/settings", async (c) => {
     const normalized = Math.max(0, Math.min(3650, Math.round(body.amazonHistoryRetentionDays)));
     updatedAmazonHistoryRetentionDays = normalized;
     updates.push(["amazon_history_retention_days", String(normalized)]);
+  }
+  if (
+    typeof body.amazonCuratedRetentionDays === "number" &&
+    Number.isFinite(body.amazonCuratedRetentionDays)
+  ) {
+    const normalized = Math.max(
+      0,
+      Math.min(AMAZON_CURATED_RETENTION_MAX_DAYS, Math.round(body.amazonCuratedRetentionDays))
+    );
+    updates.push(["amazon_curated_retention_days", String(normalized)]);
   }
   if (typeof body.amazonCreatorsEnabled === "boolean") {
     updates.push(["amazon_creators_enabled", String(body.amazonCreatorsEnabled)]);
@@ -3198,7 +3211,8 @@ app.get("/api/amazon/curated", async (c) => {
   const settings = await getAllSettings(c.env.DB, c.env);
   const result = await fetchAmazonCuratedDeals(c.env, c.env.DB, {
     force,
-    retentionDays: settings.amazon_history_retention_days,
+    historyRetentionDays: settings.amazon_history_retention_days,
+    curatedRetentionDays: settings.amazon_curated_retention_days,
   });
   return c.json(result, 200);
 });
@@ -3311,10 +3325,12 @@ app.post("/api/amazon/generate", async (c) => {
     body.dealOptions && typeof body.dealOptions === "object"
       ? {
           useCoupon: Boolean(body.dealOptions.useCoupon),
+          couponDiscountAmount: String(body.dealOptions.couponDiscountAmount ?? "").trim().slice(0, 40),
           couponFinalPrice: String(body.dealOptions.couponFinalPrice ?? "").trim().slice(0, 40),
           usePromoCode: Boolean(body.dealOptions.usePromoCode),
           promoCode: String(body.dealOptions.promoCode ?? "").trim().slice(0, 80),
           promoDiscountAmount: String(body.dealOptions.promoDiscountAmount ?? "").trim().slice(0, 40),
+          promoFinalPrice: String(body.dealOptions.promoFinalPrice ?? "").trim().slice(0, 40),
           useOtherPromo: Boolean(body.dealOptions.useOtherPromo),
           otherPromoText: String(body.dealOptions.otherPromoText ?? "").trim().slice(0, 240),
         }
@@ -4884,12 +4900,18 @@ export default {
             }
 
             try {
-              const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, { force: false });
+              const settings = await getAllSettings(env.DB, env);
+              const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, {
+                force: false,
+                historyRetentionDays: settings.amazon_history_retention_days,
+                curatedRetentionDays: settings.amazon_curated_retention_days,
+              });
               console.log(
                 JSON.stringify({
                   message: "amazon curated deals hourly prewarm finished",
                   ok: curatedRes.ok,
                   itemCount: curatedRes.items.length,
+                  liveCheckedCount: curatedRes.liveCheckedCount ?? 0,
                   cached: curatedRes.cached,
                 })
               );

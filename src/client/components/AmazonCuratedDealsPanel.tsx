@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -8,6 +10,7 @@ import {
   EyeOff,
   Filter,
   Flame,
+  PackageCheck,
   RefreshCw,
   Search,
   Send,
@@ -19,8 +22,8 @@ import {
 import type {
   AmazonCuratedDealItem,
   AmazonDeal,
-  AmazonDealOptions,
 } from "../../shared/types";
+import { reconcileCuratedPromoOptions } from "../../shared/amazonPromo";
 import { api } from "../api";
 import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../utils";
 
@@ -42,6 +45,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: CuratedSortKey; label: string }> = [
 const PAGE_SIZE_OPTIONS = [10, 30] as const;
 type CuratedPageSize = (typeof PAGE_SIZE_OPTIONS)[number];
 
+const HIDE_UNAVAILABLE_STORAGE_KEY = "yvr_amazon_curated_hide_unavailable_v1";
 const HIDE_PUBLISHED_STORAGE_KEY = "yvr_amazon_curated_hide_published_v1";
 const PAGE_SIZE_STORAGE_KEY = "yvr_amazon_curated_page_size_v1";
 
@@ -81,25 +85,35 @@ function formatSavingsDisplay(val: number | null): string | null {
   return Math.abs(r - Math.round(r)) < 1e-9 ? `$${Math.round(r)}` : `$${r.toFixed(2)}`;
 }
 
-function buildInitialDealOptionsFromCurated(item: AmazonCuratedDealItem): AmazonDealOptions {
-  return {
-    useCoupon: item.hasCoupon,
-    couponFinalPrice: item.couponFinalPrice ?? "",
-    usePromoCode: Boolean(item.promoCode),
-    promoCode: item.promoCode ?? "",
-    promoDiscountAmount: "",
-    useOtherPromo: Boolean(item.otherPromoNote),
-    otherPromoText: item.otherPromoNote ?? "",
-  };
-}
-
 function toSyntheticCuratedDeal(item: AmazonCuratedDealItem): AmazonDeal {
   const nowIso = new Date().toISOString();
   const todayStr = nowIso.slice(0, 10);
+  const liveCreatorsItem = item.liveCheck?.creatorsItem ?? null;
+  const livePriceNum = item.liveCheck?.livePrice ?? liveCreatorsItem?.priceAmount ?? null;
+  const fallbackBasePrice =
+    livePriceNum ??
+    (item.hasCoupon && !item.promoCode && item.listingPrice !== null
+      ? item.listingPrice
+      : !item.promoCode
+        ? item.dealPrice
+        : null);
+
+  const reconciledOptions = reconcileCuratedPromoOptions({
+    livePriceNum: fallbackBasePrice,
+    hasCoupon: item.hasCoupon,
+    couponAmount: item.couponAmount,
+    couponPercentOff: item.couponPercentOff,
+    hasPromoCode: Boolean(item.promoCode),
+    promoCode: item.promoCode,
+    targetFinalPrice: item.dealPrice,
+    otherPromoText: item.otherPromoNote,
+  });
+
   const effectiveCurrent =
-    item.hasCoupon && !item.promoCode && item.listingPriceDisplay
+    item.liveCheck?.livePriceDisplay ??
+    (item.hasCoupon && !item.promoCode && item.listingPriceDisplay
       ? item.listingPriceDisplay
-      : item.dealPriceDisplay;
+      : item.dealPriceDisplay);
 
   const summaryParts: string[] = [];
   if (item.dealPriceDisplay) summaryParts.push(`特價 ${item.dealPriceDisplay}`);
@@ -114,31 +128,44 @@ function toSyntheticCuratedDeal(item: AmazonCuratedDealItem): AmazonDeal {
   return {
     id: "",
     asin: item.asin,
-    title: item.title,
+    title: liveCreatorsItem?.title || item.title,
     price_summary: summaryParts.join("｜"),
-    discount_pct: item.discountPercent,
+    discount_pct: liveCreatorsItem?.savingsPercent ?? item.discountPercent,
     current_price: effectiveCurrent,
-    original_price: item.originalPriceDisplay,
-    deal_badge: item.hasCoupon ? "頁面優惠券" : item.promoCode ? "優惠碼" : null,
-    amazon_url: item.amazonUrl,
+    original_price: item.liveCheck?.liveOriginalPriceDisplay ?? item.originalPriceDisplay,
+    deal_badge:
+      liveCreatorsItem?.dealBadge ??
+      (item.hasCoupon ? "頁面優惠券" : item.promoCode ? "優惠碼" : null),
+    amazon_url: liveCreatorsItem?.detailPageUrl || item.amazonUrl,
     pub_date: item.publishedAt,
     fetched_date: todayStr,
     fetched_at: nowIso,
     status: "new",
     is_deleted: 0,
-    image_url: item.imageUrl,
-    brand: null,
-    availability: null,
-    is_out_of_stock: 0,
-    merchant_name: null,
-    features_json: null,
-    affiliate_url: item.amazonUrl,
-    // Leave api_enriched_at null so AmazonEditorModal automatically verifies live price,
-    // stock, highlights, HD image & official Creators API affiliate link via GetItems.
-    api_enriched_at: null,
-    creators_item: null,
-    initial_deal_options: buildInitialDealOptionsFromCurated(item),
+    image_url: liveCreatorsItem?.imageUrl || item.imageUrl,
+    brand: liveCreatorsItem?.brand ?? null,
+    availability: liveCreatorsItem?.availability ?? item.liveCheck?.availability ?? null,
+    is_out_of_stock: item.liveCheck?.isOutOfStock ? 1 : 0,
+    merchant_name: liveCreatorsItem?.merchantName ?? null,
+    features_json:
+      liveCreatorsItem?.features && liveCreatorsItem.features.length > 0
+        ? JSON.stringify(liveCreatorsItem.features)
+        : null,
+    affiliate_url: liveCreatorsItem?.detailPageUrl || item.amazonUrl,
+    // If batch live check already fetched the Creators item, reuse it at 0ms;
+    // otherwise leave api_enriched_at null so AmazonEditorModal runs live lookup automatically.
+    api_enriched_at: liveCreatorsItem ? (item.liveCheck?.checkedAt ?? nowIso) : null,
+    creators_item: liveCreatorsItem,
+    initial_deal_options: reconciledOptions,
     curated_source_url: item.postUrl,
+    curated_meta: {
+      hasCoupon: item.hasCoupon,
+      couponAmount: item.couponAmount,
+      couponPercentOff: item.couponPercentOff,
+      hasPromoCode: Boolean(item.promoCode),
+      promoCode: item.promoCode,
+      targetFinalPrice: item.dealPrice,
+    },
   };
 }
 
@@ -152,6 +179,8 @@ export function AmazonCuratedDealsPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [fetchedAt, setFetchedAt] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState(false);
+  const [retentionDays, setRetentionDays] = useState<number>(7);
+  const [liveCheckedCount, setLiveCheckedCount] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -162,6 +191,9 @@ export function AmazonCuratedDealsPanel({
   const [sortBy, setSortBy] = useState<CuratedSortKey>("newest");
   const [pageSize, setPageSize] = useState<CuratedPageSize>(() => readPageSizePref());
   const [page, setPage] = useState(1);
+  const [hideUnavailable, setHideUnavailable] = useState<boolean>(() =>
+    readBoolPref(HIDE_UNAVAILABLE_STORAGE_KEY)
+  );
   const [hidePublished, setHidePublished] = useState<boolean>(() =>
     readBoolPref(HIDE_PUBLISHED_STORAGE_KEY)
   );
@@ -185,15 +217,25 @@ export function AmazonCuratedDealsPanel({
         setItems(res.items ?? []);
         setFetchedAt(res.fetchedAt ?? null);
         setFromCache(Boolean(res.cached));
-        setErrorMsg(res.ok ? (res.stale && res.error ? res.error : null) : res.error || "無法載入精選情報");
+        if (typeof res.retentionDays === "number") {
+          setRetentionDays(res.retentionDays);
+        }
+        setLiveCheckedCount(res.liveCheckedCount ?? 0);
+        setErrorMsg(
+          res.ok ? (res.stale && res.error ? res.error : null) : res.error || "無法載入精選情報"
+        );
         setNowTick(Date.now());
         if (force) {
           if (res.ok && !res.stale) {
+            const checkPart =
+              (res.liveCheckedCount ?? 0) > 0
+                ? `，已核對 ${res.liveCheckedCount} 項即時價與庫存`
+                : "";
             notify(
               "success",
               res.cached
-                ? `精選情報剛已更新（共 ${res.items.length} 項）`
-                : `已更新精選情報（共 ${res.items.length} 項）`
+                ? `精選情報剛已更新（共 ${res.items.length} 項${checkPart}）`
+                : `已更新精選情報（共 ${res.items.length} 項${checkPart}）`
             );
           } else if (res.error) {
             notify("info", res.error);
@@ -221,6 +263,14 @@ export function AmazonCuratedDealsPanel({
     const id = window.setInterval(() => setNowTick(Date.now()), 60_000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(HIDE_UNAVAILABLE_STORAGE_KEY, hideUnavailable ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  }, [hideUnavailable]);
 
   useEffect(() => {
     try {
@@ -255,14 +305,20 @@ export function AmazonCuratedDealsPanel({
     [items]
   );
 
-  const { matched, publishedMatchCount } = useMemo(() => {
+  const { matched, publishedMatchCount, unavailableCount } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let pubCount = 0;
+    let unavailCount = 0;
     const result: AmazonCuratedDealItem[] = [];
 
     for (const item of items) {
       const isPublished = (item.publishCount ?? 0) > 0;
       if (isPublished) pubCount++;
+      const liveStatus = item.liveCheck?.status;
+      const isUnavailable = liveStatus === "out_of_stock" || liveStatus === "expired";
+      if (isUnavailable) unavailCount++;
+
+      if (hideUnavailable && isUnavailable) continue;
       if (hidePublished && isPublished) continue;
       if (selectedCategory !== "ALL" && !item.categories.includes(selectedCategory)) continue;
       if (onlyWithPromo && !item.hasCoupon && !item.promoCode) continue;
@@ -299,8 +355,8 @@ export function AmazonCuratedDealsPanel({
       });
     }
 
-    return { matched: result, publishedMatchCount: pubCount };
-  }, [items, searchQuery, selectedCategory, onlyWithPromo, hidePublished, sortBy]);
+    return { matched: result, publishedMatchCount: pubCount, unavailableCount: unavailCount };
+  }, [items, searchQuery, selectedCategory, onlyWithPromo, hideUnavailable, hidePublished, sortBy]);
 
   const totalPages = Math.max(1, Math.ceil(matched.length / pageSize));
   const safePage = Math.min(page, totalPages);
@@ -322,10 +378,10 @@ export function AmazonCuratedDealsPanel({
   }
 
   const cacheAgeLabel = formatCacheAge(fetchedAt, nowTick);
-  const hasActiveFilters = sortBy !== "newest" || hidePublished || onlyWithPromo;
+  const hasActiveFilters = sortBy !== "newest" || hideUnavailable || hidePublished || onlyWithPromo;
   const refreshTooltip = refreshing
-    ? "更新中..."
-    : `手動更新精選情報${cacheAgeLabel ? `（${fromCache ? "快取・" : ""}${cacheAgeLabel}）` : ""}`;
+    ? "更新與核對即時價中..."
+    : `手動更新精選情報並核對即時價／庫存${cacheAgeLabel ? `（${fromCache ? "快取・" : ""}${cacheAgeLabel}）` : ""}`;
 
   return (
     <div className="space-y-3">
@@ -428,6 +484,28 @@ export function AmazonCuratedDealsPanel({
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHideUnavailable((prev) => !prev);
+                setPage(1);
+              }}
+              aria-pressed={hideUnavailable}
+              title={
+                hideUnavailable
+                  ? `僅顯示有效且有現貨${unavailableCount > 0 ? `（已隱藏 ${unavailableCount} 項缺貨／已完結）` : ""}，點擊顯示全部`
+                  : `僅顯示有效且有現貨${unavailableCount > 0 ? `（含 ${unavailableCount} 項缺貨／已完結）` : ""}`
+              }
+              aria-label="僅顯示有效且有現貨"
+              className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
+                hideUnavailable
+                  ? "border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <PackageCheck className="h-4 w-4" />
+            </button>
 
             <button
               type="button"
@@ -564,8 +642,12 @@ export function AmazonCuratedDealsPanel({
                   <RefreshCw className="h-3.5 w-3.5" />
                 </button>
               </div>
+            ) : items.length > 0 && hideUnavailable ? (
+              "符合條件的精選情報均已缺貨或優惠完結，可取消「僅顯示有效且有現貨」檢視全部。"
             ) : items.length > 0 && hidePublished ? (
               "符合條件的精選情報均已發佈並隱藏，可點擊「隱藏已發佈」圖示顯示全部。"
+            ) : retentionDays > 0 && items.length === 0 ? (
+              `近 ${retentionDays} 天內暫無精選情報，可於 Amazon 設定調整精選情報保存期限。`
             ) : (
               "找不到符合條件的精選情報，建議清除關鍵字或放寬篩選條件。"
             )}
@@ -573,7 +655,8 @@ export function AmazonCuratedDealsPanel({
         ) : (
           <div className="divide-y divide-slate-100">
             {pageItems.map((item) => {
-              const showImg = Boolean(item.imageUrl) && !brokenImages[item.asin];
+              const displayImage = item.liveCheck?.creatorsItem?.imageUrl || item.imageUrl;
+              const showImg = Boolean(displayImage) && !brokenImages[item.asin];
               const savingsDisplay = formatSavingsDisplay(item.savingsAmount);
               const publishCount = item.publishCount ?? 0;
               const publishTooltip =
@@ -583,10 +666,15 @@ export function AmazonCuratedDealsPanel({
                     ? `發佈記錄共 ${publishCount} 次`
                     : "尚未發佈過此商品";
 
+              const lc = item.liveCheck;
+              const isUnavailable = lc?.status === "out_of_stock" || lc?.status === "expired";
+
               return (
                 <article
                   key={`${item.id}-${item.asin}`}
-                  className="flex items-start gap-2.5 sm:gap-3 px-3.5 py-3 transition hover:bg-slate-50/70"
+                  className={`flex items-start gap-2.5 sm:gap-3 px-3.5 py-3 transition ${
+                    isUnavailable ? "bg-slate-50/50 opacity-75 hover:opacity-100" : "hover:bg-slate-50/70"
+                  }`}
                 >
                   {showImg && (
                     <a
@@ -596,7 +684,7 @@ export function AmazonCuratedDealsPanel({
                       className="shrink-0"
                     >
                       <img
-                        src={item.imageUrl!}
+                        src={displayImage!}
                         alt={item.title}
                         loading="lazy"
                         onError={() =>
@@ -608,7 +696,7 @@ export function AmazonCuratedDealsPanel({
                   )}
 
                   <div className="min-w-0 flex-1 space-y-1">
-                    {/* Layer 1: Price, Discount & Extra Promo Focus Row */}
+                    {/* Layer 1: Price, Discount, Extra Promo & Live Price/Stock Verification Row */}
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       {typeof item.discountPercent === "number" && item.discountPercent >= 1 && (
                         <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
@@ -639,7 +727,9 @@ export function AmazonCuratedDealsPanel({
                           <span>
                             {item.couponAmount
                               ? `券 -${formatSavingsDisplay(item.couponAmount)}`
-                              : "頁面券"}
+                              : item.couponPercentOff
+                                ? `券 -${item.couponPercentOff}%`
+                                : "頁面券"}
                           </span>
                         </span>
                       )}
@@ -657,6 +747,63 @@ export function AmazonCuratedDealsPanel({
                           Prime
                         </span>
                       )}
+
+                      {/* Live Amazon Creators API Price & Stock Status Badge */}
+                      {lc && lc.status === "active" && (
+                        <span
+                          title={lc.statusNote}
+                          className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-800"
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                          <span>
+                            {lc.priceDelta !== null && lc.priceDelta < -0.05 && lc.livePriceDisplay
+                              ? `更低 ${lc.livePriceDisplay}`
+                              : "有貨有效"}
+                          </span>
+                        </span>
+                      )}
+                      {lc && lc.status === "verify_promo" && (
+                        <span
+                          title={lc.statusNote}
+                          className="inline-flex items-center gap-0.5 rounded bg-sky-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-sky-800"
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
+                          <span>
+                            {lc.livePriceDisplay ? `有貨・現價 ${lc.livePriceDisplay}` : "有現貨"}
+                          </span>
+                        </span>
+                      )}
+                      {lc && lc.status === "price_increased" && (
+                        <span
+                          title={lc.statusNote}
+                          className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-amber-800"
+                        >
+                          <AlertCircle className="h-2.5 w-2.5 shrink-0" />
+                          <span>
+                            {lc.livePriceDisplay ? `現價 ${lc.livePriceDisplay}` : "已加價"}
+                          </span>
+                        </span>
+                      )}
+                      {lc && lc.status === "expired" && (
+                        <span
+                          title={lc.statusNote}
+                          className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700"
+                        >
+                          <AlertCircle className="h-2.5 w-2.5 shrink-0" />
+                          <span>
+                            {lc.livePriceDisplay ? `疑完結 (${lc.livePriceDisplay})` : "優惠疑完結"}
+                          </span>
+                        </span>
+                      )}
+                      {lc && lc.status === "out_of_stock" && (
+                        <span
+                          title={lc.statusNote}
+                          className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700"
+                        >
+                          <AlertCircle className="h-2.5 w-2.5 shrink-0" />
+                          <span>缺貨</span>
+                        </span>
+                      )}
                     </div>
 
                     {/* Layer 2: Compact 2-Line Clamped Title */}
@@ -672,7 +819,7 @@ export function AmazonCuratedDealsPanel({
                       </a>
                     </h3>
 
-                    {/* Layer 3: Metadata + Generate Button */}
+                    {/* Layer 3: Metadata + Icon-Only Generate Button */}
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                         {item.categories[0] && (
@@ -710,11 +857,11 @@ export function AmazonCuratedDealsPanel({
                       <button
                         type="button"
                         onClick={() => onSelectItemForEditor(toSyntheticCuratedDeal(item))}
-                        title="匯入 Amazon 編輯視窗（自動核對即時價與套用優惠券／優惠碼）"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
+                        title="以此精選商品生成 Amazon 帖文（自動套用優惠券與優惠碼）"
+                        aria-label="以此精選商品生成 Amazon 帖文"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
                       >
-                        <Sparkles className="h-3 w-3" />
-                        <span>生成</span>
+                        <Sparkles className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
@@ -732,6 +879,12 @@ export function AmazonCuratedDealsPanel({
             <span>
               共 <strong className="font-mono text-slate-800">{matched.length}</strong> 項精選情報
             </span>
+            {retentionDays > 0 && (
+              <span className="text-[11px] text-slate-400">· 近 {retentionDays} 天</span>
+            )}
+            {liveCheckedCount > 0 && (
+              <span className="text-[11px] text-slate-400">· 已核價 {liveCheckedCount} 項</span>
+            )}
             {cacheAgeLabel && (
               <span className="text-[11px] text-slate-400">· {cacheAgeLabel}</span>
             )}
