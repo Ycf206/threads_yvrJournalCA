@@ -46,8 +46,18 @@ interface AmazonOfficialSearchPanelProps {
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
-const SORT_OPTIONS: ReadonlyArray<{ value: AmazonCreatorsSortBy; label: string }> = [
+type AmazonUiSortBy = AmazonCreatorsSortBy | "Discount:HighToLow";
+
+function resolveApiSortBy(sortBy: AmazonUiSortBy, keywords: string): AmazonCreatorsSortBy {
+  if (sortBy === "Discount:HighToLow") {
+    return keywords.trim() ? "Relevance" : "Featured";
+  }
+  return sortBy;
+}
+
+const SORT_OPTIONS: ReadonlyArray<{ value: AmazonUiSortBy; label: string }> = [
   { value: "Featured", label: "官方精選" },
+  { value: "Discount:HighToLow", label: "折扣：高至低" },
   { value: "Relevance", label: "相關度" },
   { value: "Price:LowToHigh", label: "價格：低至高" },
   { value: "Price:HighToLow", label: "價格：高至低" },
@@ -257,6 +267,17 @@ function getEffectiveDiscountPercent(item: AmazonCreatorsItemSummary): number {
   return 0;
 }
 
+function getEffectiveSavingsAmount(item: AmazonCreatorsItemSummary): number {
+  const fromDisplay = parseDisplayPrice(item.savingsAmountDisplay);
+  if (fromDisplay !== null) return fromDisplay;
+  const current = item.priceAmount ?? parseDisplayPrice(item.priceDisplay);
+  const basis = parseDisplayPrice(item.savingBasisDisplay);
+  if (current !== null && basis !== null && basis > current) {
+    return basis - current;
+  }
+  return 0;
+}
+
 function isDirectAsinOrUrlQuery(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
@@ -302,6 +323,7 @@ function aggregateFilteredEntries(
     hidePublished?: boolean;
     publishCounts?: Record<string, number>;
     isDirectAsin: boolean;
+    uiSortBy?: AmazonUiSortBy;
   }
 ) {
   const allRaw: AmazonCreatorsItemSummary[] = [];
@@ -340,6 +362,14 @@ function aggregateFilteredEntries(
         qualifying.push(item);
       }
     }
+  }
+
+  if (opts.uiSortBy === "Discount:HighToLow" && qualifying.length > 1) {
+    qualifying.sort((a, b) => {
+      const pctDiff = getEffectiveDiscountPercent(b) - getEffectiveDiscountPercent(a);
+      if (pctDiff !== 0) return pctDiff;
+      return getEffectiveSavingsAmount(b) - getEffectiveSavingsAmount(a);
+    });
   }
 
   const lastEntry = entries[entries.length - 1];
@@ -406,7 +436,7 @@ export function AmazonOfficialSearchPanel({
   const [minDiscount, setMinDiscount] = useState<number>(() =>
     readPersistedSearchMinDiscount(defaultMinDiscount)
   );
-  const [sortBy, setSortBy] = useState<AmazonCreatorsSortBy>("Featured");
+  const [sortBy, setSortBy] = useState<AmazonUiSortBy>("Featured");
   const [pageSize, setPageSize] = useState<SearchPageSize>(() => readPersistedSearchPageSize());
   const [page, setPage] = useState(1);
   const [reachedEnd, setReachedEnd] = useState(false);
@@ -462,12 +492,26 @@ export function AmazonOfficialSearchPanel({
   const hasMountedFetchRef = useRef(false);
   const prevDefaultCategoryRef = useRef(defaultCategory);
   const prevDefaultMinDiscountRef = useRef(defaultMinDiscount);
-  const browseSortRef = useRef<AmazonCreatorsSortBy>("Featured");
+  const browseSortRef = useRef<AmazonUiSortBy>("Featured");
   const mobileTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const resultsListRef = useRef<HTMLDivElement | null>(null);
   const pendingScrollPrevItemsRef = useRef<AmazonCreatorsItemSummary[] | null>(null);
-  const latestViewRef = useRef({ page, pageSize, hideOutOfStock, hidePublished, publishCounts });
-  latestViewRef.current = { page, pageSize, hideOutOfStock, hidePublished, publishCounts };
+  const latestViewRef = useRef({
+    page,
+    pageSize,
+    hideOutOfStock,
+    hidePublished,
+    publishCounts,
+    sortBy,
+  });
+  latestViewRef.current = {
+    page,
+    pageSize,
+    hideOutOfStock,
+    hidePublished,
+    publishCounts,
+    sortBy,
+  };
 
   const selectedRoundupItems = useMemo(
     () => Object.values(selectedRoundupMap),
@@ -779,6 +823,7 @@ export function AmazonOfficialSearchPanel({
             hideOutOfStock: curHideOos,
             hidePublished: curHidePub,
             publishCounts: curPublishCounts,
+            sortBy: curSortBy,
           } = latestViewRef.current;
           const agg = aggregateFilteredEntries(prefixEntries, {
             minDiscount: query.minDiscount,
@@ -786,6 +831,7 @@ export function AmazonOfficialSearchPanel({
             hidePublished: curHidePub,
             publishCounts: curPublishCounts,
             isDirectAsin: false,
+            uiSortBy: curSortBy,
           });
           const discoveredCount = agg.qualifying.length;
           const discoveredPages = Math.max(1, Math.ceil(discoveredCount / curPageSize));
@@ -805,7 +851,18 @@ export function AmazonOfficialSearchPanel({
 
           const sliceStart = (curPage - 1) * curPageSize;
           const nextSlice = agg.qualifying.slice(sliceStart, sliceStart + curPageSize);
-          setItems((prev) => (prev.length < nextSlice.length ? nextSlice : prev));
+          setItems((prev) => {
+            if (curSortBy === "Discount:HighToLow") {
+              if (
+                prev.length === nextSlice.length &&
+                prev.every((it, idx) => it.asin === nextSlice[idx]?.asin)
+              ) {
+                return prev;
+              }
+              return nextSlice;
+            }
+            return prev.length < nextSlice.length ? nextSlice : prev;
+          });
           setReachedEnd(agg.exhausted && sliceStart + curPageSize >= agg.qualifying.length);
 
           if (agg.exhausted) {
@@ -830,7 +887,7 @@ export function AmazonOfficialSearchPanel({
         searchIndex: string;
         keywords: string;
         minDiscount: number;
-        sortBy: AmazonCreatorsSortBy;
+        sortBy: AmazonUiSortBy;
         page: number;
         pageSize: SearchPageSize;
         hideOutOfStock: boolean;
@@ -840,7 +897,15 @@ export function AmazonOfficialSearchPanel({
     ) => {
       const MAX_BACKFILL_NETWORK_FETCHES = 4;
       const isDirectAsin = isDirectAsinOrUrlQuery(params.keywords);
-      const querySig = buildQuerySignature(params);
+      const apiSortBy = resolveApiSortBy(params.sortBy, params.keywords);
+      const isClientSort = params.sortBy === "Discount:HighToLow";
+      const apiQuery = {
+        searchIndex: params.searchIndex,
+        keywords: params.keywords,
+        minDiscount: params.minDiscount,
+        sortBy: apiSortBy,
+      };
+      const querySig = buildQuerySignature(apiQuery);
       const nowMs = Date.now();
 
       const buildFilteredAggregate = (entries: SearchCacheEntry[]) =>
@@ -850,6 +915,7 @@ export function AmazonOfficialSearchPanel({
           hidePublished: params.hidePublished,
           publishCounts: latestViewRef.current.publishCounts,
           isDirectAsin,
+          uiSortBy: params.sortBy,
         });
 
       const applyResult = (
@@ -911,7 +977,7 @@ export function AmazonOfficialSearchPanel({
       //   fills up to the exact requested pageSize (e.g. 10) even when Amazon returns <10 raw items
       //   or client-side filters (live discount >= N%, hideOutOfStock) remove items.
       // - On non-sequential jumps (e.g. Page 1 -> Page 7) where intermediate API pages aren't cached,
-      //   jump directly to the target API page and top up from there.
+      //   jump directly to the target API page and top up from there (disabled for client-side sort).
       const desiredStart = (params.page - 1) * params.pageSize;
       const desiredEnd = desiredStart + params.pageSize;
 
@@ -931,7 +997,7 @@ export function AmazonOfficialSearchPanel({
         let firstUncachedApiPage = 1;
         if (!options?.forceRefresh) {
           for (let p = 1; p <= 10; p++) {
-            const entry = searchResultCache.get(buildCacheKey({ ...params, apiPage: p }));
+            const entry = searchResultCache.get(buildCacheKey({ ...apiQuery, apiPage: p }));
             if (entry && nowMs - entry.fetchedAt < SEARCH_CACHE_TTL_MS) {
               fullCachedPrefix.push(entry);
               firstUncachedApiPage = p + 1;
@@ -958,7 +1024,7 @@ export function AmazonOfficialSearchPanel({
         }
 
         const directJumpApiPage = Math.max(1, Math.min(10, Math.floor(desiredStart / 10) + 1));
-        if (params.page > 1 && firstUncachedApiPage < directJumpApiPage) {
+        if (!isClientSort && params.page > 1 && firstUncachedApiPage < directJumpApiPage) {
           startApiPage = directJumpApiPage;
           localSliceStart = desiredStart % 10;
           targetQualifyingCount = localSliceStart + params.pageSize;
@@ -968,37 +1034,68 @@ export function AmazonOfficialSearchPanel({
 
       // Fast path: if contiguous cached entries starting at startApiPage already satisfy this page,
       // apply immediately (0 ms, no loading skeleton flash).
+      // For client-side discount sorting, collect ALL contiguous cached pages first so page 1
+      // immediately ranks the highest discounts across every cached page.
       if (!options?.forceRefresh) {
         const cachedWindow: SearchCacheEntry[] = [];
         for (let p = startApiPage; p <= maxApiPage; p++) {
-          const entry = searchResultCache.get(buildCacheKey({ ...params, apiPage: p }));
+          const entry = searchResultCache.get(buildCacheKey({ ...apiQuery, apiPage: p }));
           if (entry && nowMs - entry.fetchedAt < SEARCH_CACHE_TTL_MS) {
             cachedWindow.push(entry);
-            const aggNow = buildFilteredAggregate(cachedWindow);
-            if (aggNow.qualifying.length >= targetQualifyingCount || aggNow.exhausted) {
-              fetchSeqRef.current++;
-              setSearching(false);
-              setErrorMsg(null);
-              const resolvedKnownTotal = applyResult(
-                cachedWindow,
-                localSliceStart,
-                startedFromPageOne,
-                true,
-                nowMs,
-                cachedPrefixStats
-              );
-              if (resolvedKnownTotal !== null || isDirectAsin) {
-                if (activePrefetchSigRef.current !== null) {
-                  cancelBackgroundPrefetch();
+            if (!isClientSort) {
+              const aggNow = buildFilteredAggregate(cachedWindow);
+              if (aggNow.qualifying.length >= targetQualifyingCount || aggNow.exhausted) {
+                fetchSeqRef.current++;
+                setSearching(false);
+                setErrorMsg(null);
+                const resolvedKnownTotal = applyResult(
+                  cachedWindow,
+                  localSliceStart,
+                  startedFromPageOne,
+                  true,
+                  nowMs,
+                  cachedPrefixStats
+                );
+                if (resolvedKnownTotal !== null || isDirectAsin) {
+                  if (activePrefetchSigRef.current !== null) {
+                    cancelBackgroundPrefetch();
+                  }
+                } else {
+                  // Keep running if already scanning this exact query, otherwise start scanning
+                  void startBackgroundPrefetch(apiQuery);
                 }
-              } else {
-                // Keep running if already scanning this exact query, otherwise start scanning
-                void startBackgroundPrefetch(params);
+                return;
               }
-              return;
+            } else if (isApiPageExhausted(entry)) {
+              break;
             }
           } else {
             break;
+          }
+        }
+
+        if (isClientSort && cachedWindow.length > 0) {
+          const aggNow = buildFilteredAggregate(cachedWindow);
+          if (aggNow.qualifying.length >= targetQualifyingCount || aggNow.exhausted) {
+            fetchSeqRef.current++;
+            setSearching(false);
+            setErrorMsg(null);
+            const resolvedKnownTotal = applyResult(
+              cachedWindow,
+              localSliceStart,
+              startedFromPageOne,
+              true,
+              nowMs,
+              cachedPrefixStats
+            );
+            if (resolvedKnownTotal !== null || isDirectAsin) {
+              if (activePrefetchSigRef.current !== null) {
+                cancelBackgroundPrefetch();
+              }
+            } else {
+              void startBackgroundPrefetch(apiQuery);
+            }
+            return;
           }
         }
       }
@@ -1018,7 +1115,7 @@ export function AmazonOfficialSearchPanel({
 
         for (let apiPage = startApiPage; apiPage <= maxApiPage; apiPage++) {
           if (seq !== fetchSeqRef.current) return;
-          const cacheKey = buildCacheKey({ ...params, apiPage });
+          const cacheKey = buildCacheKey({ ...apiQuery, apiPage });
           const cached = !options?.forceRefresh ? searchResultCache.get(cacheKey) : undefined;
 
           if (cached && Date.now() - cached.fetchedAt < SEARCH_CACHE_TTL_MS) {
@@ -1043,7 +1140,7 @@ export function AmazonOfficialSearchPanel({
                 keywords: params.keywords.trim() || undefined,
                 searchIndex: params.searchIndex,
                 minSavingPercent: params.minDiscount > 0 ? params.minDiscount : undefined,
-                sortBy: params.sortBy,
+                sortBy: apiSortBy,
                 itemCount: 10,
                 itemPage: apiPage,
                 forceRefresh: Boolean(options?.forceRefresh),
@@ -1114,7 +1211,7 @@ export function AmazonOfficialSearchPanel({
         // Immediately start gentle background scan for remaining API pages so exact total count
         // & page count lock in cleanly and subsequent page flips open in 0 ms from cache.
         if (resolvedKnownTotal === null && !isDirectAsin && activePrefetchSigRef.current !== querySig) {
-          void startBackgroundPrefetch(params);
+          void startBackgroundPrefetch(apiQuery);
         }
       } catch (err) {
         if (seq !== fetchSeqRef.current) return;
@@ -1146,10 +1243,13 @@ export function AmazonOfficialSearchPanel({
       hideOutOfStock,
       hidePublished,
     };
+    const apiSortBy = resolveApiSortBy(sortBy, appliedKeywords);
     const { apiPages } = getRequiredApiPages(page, pageSize);
     const nowMs = Date.now();
     const isFreshCache = apiPages.every((apiPage) => {
-      const cached = searchResultCache.get(buildCacheKey({ ...queryParams, apiPage }));
+      const cached = searchResultCache.get(
+        buildCacheKey({ ...queryParams, sortBy: apiSortBy, apiPage })
+      );
       return Boolean(cached && nowMs - cached.fetchedAt < SEARCH_CACHE_TTL_MS);
     });
 
@@ -1259,13 +1359,14 @@ export function AmazonOfficialSearchPanel({
 
   function handleForceRefresh() {
     cancelBackgroundPrefetch();
+    const apiSortBy = resolveApiSortBy(sortBy, appliedKeywords);
     for (let p = 1; p <= 10; p++) {
       searchResultCache.delete(
         buildCacheKey({
           searchIndex,
           keywords: appliedKeywords,
           minDiscount,
-          sortBy,
+          sortBy: apiSortBy,
           apiPage: p,
         })
       );
@@ -1457,7 +1558,7 @@ export function AmazonOfficialSearchPanel({
               aria-label="排序方式"
               value={sortBy}
               onChange={(e) => {
-                setSortBy(e.target.value as AmazonCreatorsSortBy);
+                setSortBy(e.target.value as AmazonUiSortBy);
                 setPage(1);
               }}
               className="flex-1 lg:flex-none rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-900 focus:bg-white focus:outline-none"
