@@ -1,13 +1,12 @@
 import { memo, useEffect, useState } from "react";
-import { ClipboardList, Flame, Plus, Search, Settings, TrendingDown } from "lucide-react";
+import { ClipboardList, Flame, Plus, Search, Settings } from "lucide-react";
 import type {
   AmazonCaSearchIndex,
   AmazonCreatorsRuntimeState,
   AmazonDeal,
   PostComposeDraft,
 } from "../../shared/types";
-import { AmazonCamelDealsPanel } from "../components/AmazonCamelDealsPanel";
-import { AmazonCuratedDealsPanel } from "../components/AmazonCuratedDealsPanel";
+import { AmazonDealsOverviewPanel } from "../components/AmazonDealsOverviewPanel";
 import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
 import { AmazonPublishHistoryPanel } from "../components/AmazonPublishHistoryPanel";
 
@@ -38,7 +37,7 @@ export const AmazonTab = memo(function AmazonTab({
 }: AmazonTabProps) {
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
-  const [viewMode, setViewMode] = useState<"curated" | "camel" | "search" | "history">("curated");
+  const [viewMode, setViewMode] = useState<"deals" | "search" | "history">("deals");
   const [historyVersion, setHistoryVersion] = useState(0);
 
   useEffect(() => {
@@ -47,38 +46,26 @@ export const AmazonTab = memo(function AmazonTab({
 
   useEffect(() => {
     if (isActive) {
-      setViewMode("curated");
+      setViewMode("deals");
     }
   }, [isActive]);
 
   return (
     <div className="space-y-3.5">
-      {/* Top Mode Bar: Curated Deals | Real-Time Drops | Product Search | Publish History + Quick Actions */}
+      {/* Top Mode Bar: Instant & Curated Deals | Product Search | Publish History + Quick Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button
             type="button"
-            onClick={() => setViewMode("curated")}
+            onClick={() => setViewMode("deals")}
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              viewMode === "curated"
+              viewMode === "deals"
                 ? "bg-slate-900 text-white"
                 : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
             }`}
           >
             <Flame className="h-3.5 w-3.5" />
-            <span>精選情報</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("camel")}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              viewMode === "camel"
-                ? "bg-slate-900 text-white"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
-          >
-            <TrendingDown className="h-3.5 w-3.5" />
-            <span>即時降價</span>
+            <span>即時・精選</span>
           </button>
           <button
             type="button"
@@ -138,15 +125,8 @@ export const AmazonTab = memo(function AmazonTab({
         </div>
       </div>
 
-      {viewMode === "curated" ? (
-        <AmazonCuratedDealsPanel
-          historyRefreshKey={refreshSignal + historyVersion}
-          onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
-          onOpenRoundupComposer={onOpenPostComposer}
-          notify={notify}
-        />
-      ) : viewMode === "camel" ? (
-        <AmazonCamelDealsPanel
+      {viewMode === "deals" ? (
+        <AmazonDealsOverviewPanel
           historyRefreshKey={refreshSignal + historyVersion}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onOpenRoundupComposer={onOpenPostComposer}
