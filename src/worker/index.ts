@@ -3221,7 +3221,9 @@ app.get("/api/amazon/history", async (c) => {
   const search = c.req.query("search")?.trim() || "";
   const rawSourceType = c.req.query("sourceType")?.trim() || "";
   const sourceType: "" | AmazonPublishSourceType =
-    rawSourceType === "search" || rawSourceType === "manual" ? rawSourceType : "";
+    rawSourceType === "search" || rawSourceType === "curated" || rawSourceType === "manual"
+      ? rawSourceType
+      : "";
   const rawSortBy = c.req.query("sortBy")?.trim() || "";
   const sortBy =
     rawSortBy === "oldest" ||

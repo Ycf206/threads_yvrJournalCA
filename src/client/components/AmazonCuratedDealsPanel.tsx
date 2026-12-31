@@ -262,7 +262,7 @@ export function AmazonCuratedDealsPanel({
         image_urls: res.imageUrls,
         thread_replies: res.threadReplies,
         amazon_publish: {
-          source_type: "search",
+          source_type: "curated",
           product_title: `Amazon.ca 精選 ${selectedRoundupItems.length} 件特價合輯`,
           extra_items: selectedRoundupItems.map((it) => ({
             asin: it.asin,

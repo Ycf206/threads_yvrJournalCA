@@ -700,7 +700,7 @@ export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
 
 export const AMAZON_CURATED_RETENTION_MAX_DAYS = 90;
 
-export type AmazonPublishSourceType = "search" | "manual";
+export type AmazonPublishSourceType = "search" | "curated" | "manual";
 
 export interface AmazonPublishHistoryItem {
   id: string;

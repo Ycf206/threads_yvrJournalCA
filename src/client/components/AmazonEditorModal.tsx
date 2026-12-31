@@ -745,7 +745,11 @@ export function AmazonEditorModal({
     try {
       const finalMediaType = media.images.length > 0 ? "IMAGE" : "TEXT";
       const finalUrls = finalMediaType === "IMAGE" ? media.images.map((img) => img.url) : [];
-      const amazonSourceType: AmazonPublishSourceType = deal ? "search" : "manual";
+      const amazonSourceType: AmazonPublishSourceType = deal
+        ? deal.curated_source_url || deal.curated_meta
+          ? "curated"
+          : "search"
+        : "manual";
       const resolvedAsin =
         liveVerify.item?.asin?.trim() || deal?.asin?.trim() || null;
       const resolvedProductTitle =

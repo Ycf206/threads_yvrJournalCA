@@ -54,7 +54,7 @@ export async function listAmazonPublishHistory(
   const where: string[] = [];
   const params: unknown[] = [];
 
-  if (sourceType === "search" || sourceType === "manual") {
+  if (sourceType === "search" || sourceType === "curated" || sourceType === "manual") {
     where.push("source_type = ?");
     params.push(sourceType);
   }
