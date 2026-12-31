@@ -6,10 +6,10 @@ export const WALMART_CLEARANCE_URL = "https://www.walmart.ca/en/shop/clearance/6
 const WALMART_BASE_URL = "https://www.walmart.ca";
 const WALMART_CACHE_KEY = "clearance_6000204800999";
 
-// Align with Walmart.ca Akamai CDN s-maxage=3600 (60 min) to keep Worker subrequests & D1 writes minimal
-const WALMART_CACHE_TTL_MS = 60 * 60 * 1000;
+// 29-min D1 cache TTL aligned with the 30-min (:05/:35) background prewarm schedule
+const WALMART_CACHE_TTL_MS = 29 * 60 * 1000;
 const WALMART_VERIFICATION_COOLDOWN_MS = 15 * 60 * 1000;
-const WALMART_MANUAL_REFRESH_COOLDOWN_MS = 30 * 1000;
+const WALMART_MANUAL_REFRESH_COOLDOWN_MS = 15 * 1000;
 const WALMART_MAX_HTML_BYTES = 2_500_000;
 
 const WALMART_USER_AGENT =
@@ -506,7 +506,7 @@ export async function fetchWalmartClearance(
     };
   }
 
-  // 2. Respect anti-spam cooldown on manual refresh (30s)
+  // 2. Respect anti-spam cooldown on manual refresh (15s)
   if (
     force &&
     cachedItems.length > 0 &&

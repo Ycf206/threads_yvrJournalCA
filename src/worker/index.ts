@@ -4873,31 +4873,28 @@ export default {
     }
 
     if (cron === "5,35 * * * *") {
-      const minuteUtc = new Date(controller.scheduledTime).getUTCMinutes();
       ctx.waitUntil(
         (async () => {
           await handleAmazonSearchPrewarm(env);
-          // Prewarm Walmart.ca Clearance once per hour (on the :05 tick, aligned with 60-min CDN TTL)
-          if (minuteUtc < 30) {
-            try {
-              const wmRes = await fetchWalmartClearance(env.DB, { force: false });
-              console.log(
-                JSON.stringify({
-                  message: "walmart clearance hourly prewarm finished",
-                  ok: wmRes.ok,
-                  itemCount: wmRes.items.length,
-                  cached: wmRes.cached,
-                  blockedByVerification: Boolean(wmRes.blockedByVerification),
-                })
-              );
-            } catch (err) {
-              await writeLog(
-                env.DB,
-                "warn",
-                "walmart",
-                `Walmart 清倉每小時背景預熱例外：${err instanceof Error ? err.message : String(err)}`
-              );
-            }
+          // Prewarm Walmart.ca Clearance every 30 minutes (on both :05 and :35 ticks, aligned with 29-min D1 cache TTL)
+          try {
+            const wmRes = await fetchWalmartClearance(env.DB, { force: false });
+            console.log(
+              JSON.stringify({
+                message: "walmart clearance 30-min prewarm finished",
+                ok: wmRes.ok,
+                itemCount: wmRes.items.length,
+                cached: wmRes.cached,
+                blockedByVerification: Boolean(wmRes.blockedByVerification),
+              })
+            );
+          } catch (err) {
+            await writeLog(
+              env.DB,
+              "warn",
+              "walmart",
+              `Walmart 清倉每 30 分鐘背景預熱例外：${err instanceof Error ? err.message : String(err)}`
+            );
           }
         })()
       );
