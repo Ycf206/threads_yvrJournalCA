@@ -92,10 +92,6 @@ import {
 } from "./services/amazonCreators";
 import { fetchAmazonCuratedDeals } from "./services/amazonCurated";
 import { computeDedupeKeys } from "./services/dedupe";
-import {
-  checkGeminiFileSearchStatus,
-  syncPastPostsToGeminiFileSearch,
-} from "./services/geminiFileSearch";
 import { dedupeAndMergeEvents, type EventDedupeLike } from "./services/eventDedupe";
 import {
   fetchFlippFlyerItems,
@@ -413,14 +409,6 @@ async function buildSystemStatusFromData(
     geminiDefaultMaxLength: settings.gemini_default_max_length,
     globalPostStyle: settings.global_post_style,
     postStyleProfiles: settings.post_style_profiles,
-    geminiFileSearch: {
-      storeName: settings.gemini_file_search_store_name,
-      syncedAt: settings.gemini_file_search_synced_at,
-      indexedPostCount: settings.gemini_file_search_post_count,
-      lastUsedAt: settings.gemini_file_search_last_used_at,
-      lastChunks: settings.gemini_file_search_last_chunks,
-      lastError: settings.gemini_file_search_last_error,
-    },
     publishedPostsCount,
     amazonSearchDefaultCategory: settings.amazon_search_default_category,
     amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
@@ -1856,9 +1844,6 @@ app.post("/api/feed/:id/generate", async (c) => {
       topic_tag: DEFAULT_TOPIC_TAG,
       source_url: item.affiliate_url || officialWebsite || item.url,
       include_source_url: includeSourceUrl,
-      fileSearchUsed: generated.fileSearchUsed,
-      fileSearchChunks: generated.fileSearchChunks,
-      fileSearchSnippets: generated.fileSearchSnippets,
       articleEnriched,
       style_profile_id: generated.styleProfileId ?? null,
       style_profile_name: generated.styleProfileName ?? null,
@@ -1868,9 +1853,6 @@ app.post("/api/feed/:id/generate", async (c) => {
       ok: true,
       draft,
       model: generated.model,
-      fileSearchUsed: generated.fileSearchUsed,
-      fileSearchChunks: generated.fileSearchChunks,
-      fileSearchSnippets: generated.fileSearchSnippets,
       styleProfileId: generated.styleProfileId ?? null,
       styleProfileName: generated.styleProfileName ?? null,
       articleEnriched,
@@ -3084,9 +3066,6 @@ app.post("/api/posts/generate-manual", async (c) => {
       ok: true,
       content: generated.content,
       model: generated.model,
-      fileSearchUsed: generated.fileSearchUsed,
-      fileSearchChunks: generated.fileSearchChunks,
-      fileSearchSnippets: generated.fileSearchSnippets,
       styleProfileId: generated.styleProfileId ?? null,
       styleProfileName: generated.styleProfileName ?? null,
       cleanedReferenceImages,
@@ -3096,29 +3075,6 @@ app.post("/api/posts/generate-manual", async (c) => {
       { error: err instanceof Error ? err.message : String(err) },
       400
     );
-  }
-});
-
-app.get("/api/gemini/file-search/status", async (c) => {
-  try {
-    const status = await checkGeminiFileSearchStatus(c.env.DB, c.env);
-    return c.json({ ok: true, ...status });
-  } catch (err) {
-    return c.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      400
-    );
-  }
-});
-
-app.post("/api/gemini/file-search/sync", async (c) => {
-  try {
-    const result = await syncPastPostsToGeminiFileSearch(c.env.DB, c.env, { force: true });
-    return c.json({ ok: true, ...result });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    await writeLog(c.env.DB, "error", "gemini", `手動同步 Gemini File Search 語料庫失敗：${message}`);
-    return c.json({ error: message }, 400);
   }
 });
 
@@ -4779,20 +4735,6 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
         "warn",
         "threads",
         `每日排程同步數據失敗：${err instanceof Error ? err.message : String(err)}`
-      );
-    }
-  }
-
-  // 5. Sync all published Threads posts into Gemini File Search corpus (hash-checked; no-op when unchanged)
-  if (env.GEMINI_API_KEY?.trim()) {
-    try {
-      await syncPastPostsToGeminiFileSearch(env.DB, env, { force: false });
-    } catch (err) {
-      await writeLog(
-        env.DB,
-        "warn",
-        "gemini",
-        `每日排程同步 Gemini File Search 語料庫失敗：${err instanceof Error ? err.message : String(err)}`
       );
     }
   }

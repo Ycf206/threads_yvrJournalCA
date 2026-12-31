@@ -363,15 +363,7 @@ export const FeedTab = memo(function FeedTab({
       });
       const metaBits: string[] = [];
       if (res.articleEnriched) metaBits.push("已讀取原文");
-      if (res.fileSearchUsed) {
-        metaBits.push(
-          (res.fileSearchChunks ?? 0) > 0
-            ? `已參考語料庫 ${res.fileSearchChunks} 段`
-            : "語料庫已連線"
-        );
-      } else {
-        metaBits.push("未連語料庫");
-      }
+      if (res.styleProfileName) metaBits.push(`套用風格：${res.styleProfileName}`);
       notify(
         "success",
         metaBits.length > 0

@@ -221,9 +221,6 @@ export const api = {
       ok: boolean;
       draft: PostComposeDraft;
       model: string;
-      fileSearchUsed: boolean;
-      fileSearchChunks?: number;
-      fileSearchSnippets?: string[];
       styleProfileId?: string | null;
       styleProfileName?: string | null;
       articleEnriched?: boolean;
@@ -249,9 +246,6 @@ export const api = {
       ok: boolean;
       content: string;
       model: string;
-      fileSearchUsed: boolean;
-      fileSearchChunks?: number;
-      fileSearchSnippets?: string[];
       styleProfileId?: string | null;
       styleProfileName?: string | null;
       cleanedReferenceImages?: number;
@@ -259,22 +253,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  checkGeminiFileSearchStatus: () =>
-    request<{ ok: boolean } & import("../shared/types").GeminiFileSearchLiveCheck>(
-      "/api/gemini/file-search/status"
-    ),
-  syncGeminiFileSearch: () =>
-    request<{
-      ok: boolean;
-      synced: boolean;
-      skippedReason?: "empty" | "unchanged";
-      storeName: string | null;
-      documentName: string | null;
-      postCount: number;
-      byteSize: number;
-      syncedAt: string | null;
-      indexingPending?: boolean;
-    }>("/api/gemini/file-search/sync", { method: "POST" }),
 
   // Events Calendar (Tab 1.5)
   getEvents: (params?: { month?: string; sourceId?: string; search?: string }) => {

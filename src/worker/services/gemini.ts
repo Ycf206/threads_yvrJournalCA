@@ -18,11 +18,6 @@ import { writeLog } from "../lib/logger";
 import { getAllSettings, type SettingsMap } from "../lib/settings";
 import type { WorkerEnv } from "../types";
 import { getVancouverDateString } from "./crawler";
-import {
-  clearInvalidFileSearchStoreReference,
-  recordFileSearchGenerationTelemetry,
-  resolveFileSearchStoreForGeneration,
-} from "./geminiFileSearch";
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
@@ -41,9 +36,6 @@ export interface GeneratedPostResult {
   topicTag: string;
   model: string;
   thinkingLevel: ThinkingLevel;
-  fileSearchUsed: boolean;
-  fileSearchChunks: number;
-  fileSearchSnippets: string[];
   styleProfileId?: string | null;
   styleProfileName?: string | null;
 }
@@ -55,20 +47,11 @@ type GeminiContentPart =
 interface GeminiApiResponse {
   candidates?: Array<{
     content?: { parts?: Array<{ text?: string; thought?: boolean }> };
-    groundingMetadata?: {
-      groundingChunks?: Array<{
-        retrievedContext?: {
-          title?: string;
-          text?: string;
-          fileSearchStore?: string;
-        };
-      }>;
-    };
   }>;
 }
 
 type GeminiApiCallResult =
-  | { ok: true; text: string; fileSearchChunks: number; fileSearchSnippets: string[] }
+  | { ok: true; text: string }
   | { ok: false; status: number; errorText: string };
 
 interface GeminiRuntime {
@@ -392,33 +375,6 @@ function extractNonThoughtParts(data: GeminiApiResponse): string {
   );
 }
 
-function extractFileSearchGrounding(data: GeminiApiResponse): {
-  chunks: number;
-  snippets: string[];
-} {
-  const groundingChunks = data.candidates?.[0]?.groundingMetadata?.groundingChunks;
-  if (!Array.isArray(groundingChunks)) return { chunks: 0, snippets: [] };
-
-  let chunks = 0;
-  const snippets: string[] = [];
-  const seen = new Set<string>();
-
-  for (const chunk of groundingChunks) {
-    const ctx = chunk?.retrievedContext;
-    if (!ctx) continue;
-    chunks++;
-    const raw = (ctx.text ?? "").replace(/\s+/g, " ").trim();
-    if (!raw || snippets.length >= 3) continue;
-    const preview = raw.length > 90 ? `${raw.slice(0, 90)}…` : raw;
-    if (!seen.has(preview)) {
-      seen.add(preview);
-      snippets.push(preview);
-    }
-  }
-
-  return { chunks, snippets };
-}
-
 async function callGeminiGenerateContent(
   apiKey: string,
   options: {
@@ -426,7 +382,6 @@ async function callGeminiGenerateContent(
     thinkingLevel: ThinkingLevel;
     systemInstruction?: string;
     userParts: GeminiContentPart[];
-    fileSearchStoreNames?: string[];
     temperature?: number;
     maxOutputTokens: number;
     timeoutMs?: number;
@@ -451,15 +406,6 @@ async function callGeminiGenerateContent(
       parts: [{ text: options.systemInstruction }],
     };
   }
-  if (options.fileSearchStoreNames && options.fileSearchStoreNames.length > 0) {
-    payload.tools = [
-      {
-        fileSearch: {
-          fileSearchStoreNames: options.fileSearchStoreNames,
-        },
-      },
-    ];
-  }
 
   const resp = await fetch(endpoint, {
     method: "POST",
@@ -477,12 +423,9 @@ async function callGeminiGenerateContent(
   }
 
   const data = (await resp.json()) as GeminiApiResponse;
-  const grounding = extractFileSearchGrounding(data);
   return {
     ok: true,
     text: extractNonThoughtParts(data),
-    fileSearchChunks: grounding.chunks,
-    fileSearchSnippets: grounding.snippets,
   };
 }
 
@@ -492,7 +435,6 @@ async function invokeGeminiOrThrow(
   options: {
     systemInstruction: string;
     userParts: GeminiContentPart[];
-    fileSearchStoreNames?: string[];
     temperature: number;
     maxOutputTokens: number;
     timeoutMs?: number;
@@ -502,54 +444,16 @@ async function invokeGeminiOrThrow(
   }
 ): Promise<{
   text: string;
-  fileSearchUsed: boolean;
-  fileSearchChunks: number;
-  fileSearchSnippets: string[];
-  fileSearchFallbackError: string | null;
 }> {
-  const hasFileSearch = Boolean(options.fileSearchStoreNames?.length);
-  let result = await callGeminiGenerateContent(runtime.apiKey, {
+  const result = await callGeminiGenerateContent(runtime.apiKey, {
     model: runtime.model,
     thinkingLevel: runtime.thinkingLevel,
     systemInstruction: options.systemInstruction,
     userParts: options.userParts,
-    fileSearchStoreNames: options.fileSearchStoreNames,
     temperature: options.temperature,
     maxOutputTokens: options.maxOutputTokens,
     timeoutMs: options.timeoutMs,
   });
-
-  let usedFileSearch = hasFileSearch && result.ok;
-  let fileSearchFallbackError: string | null = null;
-
-  // Resilient fallback: if File Search store is missing/temporarily unavailable, retry once without File Search
-  if (!result.ok && hasFileSearch) {
-    fileSearchFallbackError = `HTTP ${result.status}: ${result.errorText}`;
-    if (result.status === 404 || /NOT_FOUND|fileSearchStore/i.test(result.errorText)) {
-      await clearInvalidFileSearchStoreReference(db).catch(() => undefined);
-    }
-    await writeLog(
-      db,
-      "warn",
-      options.logCategory,
-      `Gemini File Search 檢索失敗 (HTTP ${result.status})，已自動改用純風格清單重試`,
-      {
-        model: runtime.model,
-        ...options.errorMeta,
-        error: result.errorText,
-      }
-    );
-    result = await callGeminiGenerateContent(runtime.apiKey, {
-      model: runtime.model,
-      thinkingLevel: runtime.thinkingLevel,
-      systemInstruction: options.systemInstruction,
-      userParts: options.userParts,
-      temperature: options.temperature,
-      maxOutputTokens: options.maxOutputTokens,
-      timeoutMs: options.timeoutMs,
-    });
-    usedFileSearch = false;
-  }
 
   if (!result.ok) {
     await writeLog(
@@ -572,10 +476,6 @@ async function invokeGeminiOrThrow(
 
   return {
     text: result.text,
-    fileSearchUsed: usedFileSearch,
-    fileSearchChunks: usedFileSearch ? result.fileSearchChunks : 0,
-    fileSearchSnippets: usedFileSearch ? result.fileSearchSnippets : [],
-    fileSearchFallbackError,
   };
 }
 
@@ -671,7 +571,6 @@ async function ensureContentFitsLimit(params: {
 export function buildGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
-  useFileSearch?: boolean;
   globalStyle?: GlobalPostStyleConfig | null;
   styleProfile?: PostStyleProfile | null;
   hasCustomInstruction?: boolean;
@@ -722,7 +621,7 @@ export function buildGeminiSystemInstruction(params: {
     return lines.join("\n");
   }
 
-  // Feed Tab & Manual New Post: Global Style + Matched Post Style Profile + optional File Search corpus
+  // Feed Tab & Manual New Post: Global Style + Matched Post Style Profile
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者。",
     "",
@@ -747,16 +646,6 @@ export function buildGeminiSystemInstruction(params: {
     "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如確切價格、原價對比、折扣幅度、日期時段、城市地點、地址、航空／品牌名稱與訂購方式）；嚴禁憑空捏造原文未提及的數字或細節，亦勿在原文已有具體數據時僅用空泛字眼帶過。",
     ""
   );
-
-  // Managed RAG style retrieval via Gemini File Search (secondary account tone reference for Feed/Manual)
-  if (params.useFileSearch) {
-    const channelHint = params.channel ? `（特別參考「${params.channel.name}」的過往寫法）` : "";
-    lines.push(
-      "【帳號語感輔助參考（Gemini File Search 語料庫）】",
-      `你已連接本帳號「@yvr_journal.ca」的過往 Threads 帖文語料庫，可透過 File Search 輔助參考過往用詞與口吻${channelHint}（嚴禁混入過往帖文的舊事實、舊日期或舊網址）。若過往帖文與上方「套用帖文風格」或「整體帖文風格」衝突（例如指定無 Emoji、指定地點結尾格式等），一律以上方設定的風格與規則為最高優先。`,
-      ""
-    );
-  }
 
   lines.push(
     buildCurrentYearDateRule(year),
@@ -878,14 +767,9 @@ export async function generateThreadsPostWithGemini(
     params.styleProfileId
   );
 
-  const fileSearchStore = !isEventPost
-    ? await resolveFileSearchStoreForGeneration(db, env, settings)
-    : null;
-
   const systemInstruction = buildGeminiSystemInstruction({
     maxBodyLength,
     channel: params.channel,
-    useFileSearch: Boolean(fileSearchStore),
     globalStyle: settings.global_post_style,
     styleProfile: profile,
     hasCustomInstruction: Boolean(cleanCustomInstruction),
@@ -913,7 +797,6 @@ export async function generateThreadsPostWithGemini(
   const genRes = await invokeGeminiOrThrow(db, runtime, {
     systemInstruction,
     userParts,
-    fileSearchStoreNames: fileSearchStore ? [fileSearchStore.storeName] : undefined,
     temperature: cleanCustomInstruction ? 0.75 : 0.7,
     maxOutputTokens: 2048,
     timeoutMs: 30_000,
@@ -930,27 +813,14 @@ export async function generateThreadsPostWithGemini(
     hardMax: maxBodyLength,
   });
 
-  const fileSearchNote = genRes.fileSearchUsed
-    ? ` · Gemini File Search 語料庫${
-        genRes.fileSearchChunks > 0 ? `（檢索 ${genRes.fileSearchChunks} 段）` : ""
-      }`
-    : "";
   const styleNote = `套用風格：${profile?.name ?? "預設"}`;
   const logSummary = isEventPost
     ? `已使用 ${model} 生成活動帖文（${params.articleEnriched ? "含原文全文 · " : ""}${styleNote}${
         refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
       }）`
-    : `已使用 ${model} 生成資訊帖文（${params.articleEnriched ? "含原文全文 · " : ""}${styleNote}${fileSearchNote}${
+    : `已使用 ${model} 生成資訊帖文（${params.articleEnriched ? "含原文全文 · " : ""}${styleNote}${
         refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
       }）`;
-
-  if (!isEventPost && (genRes.fileSearchUsed || genRes.fileSearchFallbackError)) {
-    await recordFileSearchGenerationTelemetry(db, {
-      used: genRes.fileSearchUsed,
-      chunks: genRes.fileSearchChunks,
-      error: genRes.fileSearchFallbackError,
-    }).catch(() => undefined);
-  }
 
   await writeLog(db, "success", "gemini", logSummary, {
     itemId: params.item.id,
@@ -959,10 +829,6 @@ export async function generateThreadsPostWithGemini(
     articleEnriched: Boolean(params.articleEnriched),
     hasCurrentDraft: Boolean(cleanCurrentContent),
     hasCustomInstruction: Boolean(cleanCustomInstruction),
-    fileSearchUsed: genRes.fileSearchUsed,
-    fileSearchChunks: genRes.fileSearchChunks,
-    fileSearchSnippets: genRes.fileSearchSnippets,
-    fileSearchIndexedPosts: fileSearchStore?.indexedPostCount ?? 0,
     referenceImagesCount: refImages.length,
     styleProfileId: profile?.id ?? null,
     styleProfileName: profile?.name ?? null,
@@ -974,9 +840,6 @@ export async function generateThreadsPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    fileSearchUsed: genRes.fileSearchUsed,
-    fileSearchChunks: genRes.fileSearchChunks,
-    fileSearchSnippets: genRes.fileSearchSnippets,
     styleProfileId: profile?.id ?? null,
     styleProfileName: profile?.name ?? null,
   };
@@ -1228,9 +1091,6 @@ export async function generateAmazonPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    fileSearchUsed: false,
-    fileSearchChunks: 0,
-    fileSearchSnippets: [],
     styleProfileId: profile?.id ?? null,
     styleProfileName: profile?.name ?? null,
   };
@@ -1496,9 +1356,6 @@ export async function generateFlyerPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    fileSearchUsed: false,
-    fileSearchChunks: 0,
-    fileSearchSnippets: [],
     styleProfileId: profile?.id ?? null,
     styleProfileName: profile?.name ?? null,
   };
@@ -1606,9 +1463,6 @@ export async function generateWalmartPostWithGemini(
     topicTag: DEFAULT_TOPIC_TAG,
     model,
     thinkingLevel,
-    fileSearchUsed: false,
-    fileSearchChunks: 0,
-    fileSearchSnippets: [],
     styleProfileId: profile?.id ?? null,
     styleProfileName: profile?.name ?? null,
   };

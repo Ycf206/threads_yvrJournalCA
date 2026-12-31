@@ -28,14 +28,6 @@ export interface SettingsMap {
   gemini_default_max_length: number;
   global_post_style: GlobalPostStyleConfig;
   post_style_profiles: PostStyleProfile[];
-  gemini_file_search_store_name: string | null;
-  gemini_file_search_doc_name: string | null;
-  gemini_file_search_corpus_hash: string | null;
-  gemini_file_search_synced_at: string | null;
-  gemini_file_search_post_count: number;
-  gemini_file_search_last_used_at: string | null;
-  gemini_file_search_last_chunks: number;
-  gemini_file_search_last_error: string | null;
   amazon_search_default_category: AmazonCaSearchIndex;
   amazon_search_default_min_discount: number;
   amazon_history_retention_days: number;
@@ -150,20 +142,6 @@ export function parseSettingsRows(
     ),
     global_post_style: parseGlobalPostStyle(raw.get("post_global_style")),
     post_style_profiles: parsePostStyleProfiles(raw.get("post_style_profiles")),
-    gemini_file_search_store_name: raw.get("gemini_file_search_store_name")?.trim() || null,
-    gemini_file_search_doc_name: raw.get("gemini_file_search_doc_name")?.trim() || null,
-    gemini_file_search_corpus_hash: raw.get("gemini_file_search_corpus_hash")?.trim() || null,
-    gemini_file_search_synced_at: raw.get("gemini_file_search_synced_at")?.trim() || null,
-    gemini_file_search_post_count: Math.max(
-      0,
-      Number(raw.get("gemini_file_search_post_count") ?? "0") || 0
-    ),
-    gemini_file_search_last_used_at: raw.get("gemini_file_search_last_used_at")?.trim() || null,
-    gemini_file_search_last_chunks: Math.max(
-      0,
-      Number(raw.get("gemini_file_search_last_chunks") ?? "0") || 0
-    ),
-    gemini_file_search_last_error: raw.get("gemini_file_search_last_error")?.trim() || null,
     amazon_search_default_category: (() => {
       const cat = raw.get("amazon_search_default_category")?.trim() || "All";
       const match = AMAZON_CREATORS_SEARCH_CATEGORIES.find((c) => c.value === cat);

@@ -63,7 +63,6 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
-import { FileSearchStatusCard } from "../components/FileSearchStatusCard";
 import { PostStyleSettingsPanel } from "../components/PostStyleSettingsPanel";
 import {
   formatVancouverTime,
@@ -712,15 +711,6 @@ function SystemSettingsPanel({
                 />
               </div>
             </div>
-
-            <FileSearchStatusCard
-              status={status.geminiFileSearch}
-              geminiConfigured={status.secrets.geminiConfigured}
-              onStatusUpdated={() => {
-                void onRefresh();
-              }}
-              notify={notify}
-            />
           </section>
 
           {/* Card 2: Meta Threads API */}

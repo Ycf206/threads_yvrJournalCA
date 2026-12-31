@@ -347,9 +347,6 @@ export interface PostComposeDraft {
   source_url: string | null;
   include_source_url: boolean;
   link_in_first_reply?: boolean;
-  fileSearchUsed?: boolean;
-  fileSearchChunks?: number;
-  fileSearchSnippets?: string[];
   articleEnriched?: boolean;
   style_profile_id?: string | null;
   style_profile_name?: string | null;
@@ -524,25 +521,6 @@ export interface QuotaEstimate {
   cronTriggerLimit: number;
   warnings: string[];
   recommendations: string[];
-}
-
-export interface GeminiFileSearchStatus {
-  storeName: string | null;
-  syncedAt: string | null;
-  indexedPostCount: number;
-  lastUsedAt: string | null;
-  lastChunks: number;
-  lastError: string | null;
-}
-
-export interface GeminiFileSearchLiveCheck extends GeminiFileSearchStatus {
-  connected: boolean;
-  state: "connected" | "indexing" | "not_initialized" | "missing_remote" | "error";
-  activeDocumentsCount: number;
-  pendingDocumentsCount: number;
-  failedDocumentsCount: number;
-  sizeBytes: number;
-  message: string;
 }
 
 export type AmazonCreatorsAuthVersion = "3.1" | "2.1";
@@ -853,7 +831,6 @@ export interface SystemStatus {
   geminiDefaultMaxLength: number;
   globalPostStyle: import("./postStyles").GlobalPostStyleConfig;
   postStyleProfiles: import("./postStyles").PostStyleProfile[];
-  geminiFileSearch: GeminiFileSearchStatus;
   publishedPostsCount: number;
   amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
