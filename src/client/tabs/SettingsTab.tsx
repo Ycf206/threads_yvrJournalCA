@@ -60,7 +60,7 @@ const SourcesTab = lazy(() =>
   import("./SourcesTab").then((m) => ({ default: m.SourcesTab }))
 );
 
-export type SettingsSubTab = "system" | "feed" | "amazon" | "walmart" | "events" | "flyer";
+export type SettingsSubTab = "system" | "feed" | "events" | "amazon" | "walmart" | "flyer";
 
 const LOG_RETENTION_OPTIONS = [1, 3];
 
@@ -75,9 +75,9 @@ const SUB_TABS: Array<{
 }> = [
   { id: "system", label: "系統", icon: <Settings className="h-3.5 w-3.5" /> },
   { id: "feed", label: "資訊", icon: <Newspaper className="h-3.5 w-3.5" /> },
+  { id: "events", label: "活動", icon: <CalendarDays className="h-3.5 w-3.5" /> },
   { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-3.5 w-3.5" /> },
   { id: "walmart", label: "Walmart", icon: <Store className="h-3.5 w-3.5" /> },
-  { id: "events", label: "活動", icon: <CalendarDays className="h-3.5 w-3.5" /> },
   { id: "flyer", label: "Flyers", icon: <Tag className="h-3.5 w-3.5" /> },
 ];
 
@@ -210,29 +210,7 @@ export const SettingsTab = memo(function SettingsTab({
         />
       )}
 
-      {/* Sub-tab 3: Amazon */}
-      {activeSubTab === "amazon" && (
-        <AmazonSettingsPanel
-          status={status}
-          onRefresh={onRefresh}
-          onAmazonStyleSaved={onAmazonStyleSaved}
-          markAutoSave={markAutoSave}
-          notify={notify}
-        />
-      )}
-
-      {/* Sub-tab 4: Walmart */}
-      {activeSubTab === "walmart" && (
-        <WalmartSettingsPanel
-          status={status}
-          onRefresh={onRefresh}
-          onWalmartStyleSaved={onWalmartStyleSaved}
-          markAutoSave={markAutoSave}
-          notify={notify}
-        />
-      )}
-
-      {/* Sub-tab 5: 活動 */}
+      {/* Sub-tab 3: 活動 */}
       {activeSubTab === "events" && (
         <EventSettingsPanel
           eventClusterEnabled={status.eventClusterEnabled}
@@ -248,7 +226,29 @@ export const SettingsTab = memo(function SettingsTab({
         />
       )}
 
-      {/* Sub-tab 5: Flyers */}
+      {/* Sub-tab 4: Amazon */}
+      {activeSubTab === "amazon" && (
+        <AmazonSettingsPanel
+          status={status}
+          onRefresh={onRefresh}
+          onAmazonStyleSaved={onAmazonStyleSaved}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 5: Walmart */}
+      {activeSubTab === "walmart" && (
+        <WalmartSettingsPanel
+          status={status}
+          onRefresh={onRefresh}
+          onWalmartStyleSaved={onWalmartStyleSaved}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 6: Flyers */}
       {activeSubTab === "flyer" && (
         <StyleSettingsPanel
           title="Flyer 帖文風格設定"

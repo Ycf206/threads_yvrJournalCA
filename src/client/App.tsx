@@ -676,6 +676,15 @@ export function App() {
       onSelect: () => openSettingsSubTab("feed"),
     },
     {
+      id: "tab-settings-events",
+      group: "前往分頁",
+      label: "設定：活動風格",
+      hint: "活動帖文風格參考與規則清單",
+      keywords: "events settings style 活動 設定",
+      icon: <CalendarDays className="h-4 w-4" />,
+      onSelect: () => openSettingsSubTab("events"),
+    },
+    {
       id: "tab-settings-amazon",
       group: "前往分頁",
       label: "設定：Amazon",
@@ -692,15 +701,6 @@ export function App() {
       keywords: "walmart settings clearance discount 設定 清倉",
       icon: <Store className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("walmart"),
-    },
-    {
-      id: "tab-settings-events",
-      group: "前往分頁",
-      label: "設定：活動風格",
-      hint: "活動帖文風格參考與規則清單",
-      keywords: "events settings style 活動 設定",
-      icon: <CalendarDays className="h-4 w-4" />,
-      onSelect: () => openSettingsSubTab("events"),
     },
     {
       id: "tab-settings-flyer",
