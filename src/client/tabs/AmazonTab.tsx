@@ -133,6 +133,7 @@ export const AmazonTab = memo(function AmazonTab({
         <AmazonCuratedDealsPanel
           historyRefreshKey={refreshSignal + historyVersion}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
+          onOpenRoundupComposer={onOpenPostComposer}
           notify={notify}
         />
       ) : (

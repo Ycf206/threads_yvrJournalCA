@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertCircle,
-  CheckCircle2,
+  Award,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
-  ExternalLink,
   EyeOff,
   Filter,
   Flame,
+  Layers,
+  LayoutGrid,
+  Loader2,
   PackageCheck,
   RefreshCw,
   Search,
   Send,
   Sparkles,
+  Star,
   Tag,
   Ticket,
   X,
@@ -22,6 +24,7 @@ import {
 import type {
   AmazonCuratedDealItem,
   AmazonDeal,
+  PostComposeDraft,
 } from "../../shared/types";
 import { reconcileCuratedPromoOptions } from "../../shared/amazonPromo";
 import { api } from "../api";
@@ -30,6 +33,7 @@ import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../
 interface AmazonCuratedDealsPanelProps {
   historyRefreshKey?: number;
   onSelectItemForEditor: (syntheticDeal: AmazonDeal) => void;
+  onOpenRoundupComposer?: (draft: PostComposeDraft) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -42,7 +46,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: CuratedSortKey; label: string }> = [
   { value: "price_desc", label: "價格：高至低" },
 ];
 
-const PAGE_SIZE_OPTIONS = [10, 30] as const;
+const PAGE_SIZE_OPTIONS = [5, 10] as const;
 type CuratedPageSize = (typeof PAGE_SIZE_OPTIONS)[number];
 
 const HIDE_UNAVAILABLE_STORAGE_KEY = "yvr_amazon_curated_hide_unavailable_v1";
@@ -60,7 +64,7 @@ function readBoolPref(key: string): boolean {
 function readPageSizePref(): CuratedPageSize {
   try {
     const val = Number(window.localStorage.getItem(PAGE_SIZE_STORAGE_KEY));
-    if (val === 10 || val === 30) return val;
+    if (val === 5 || val === 10) return val;
   } catch {
     // ignore storage errors
   }
@@ -82,7 +86,14 @@ function formatCacheAge(iso: string | null, nowMs: number): string | null {
 function formatSavingsDisplay(val: number | null): string | null {
   if (val === null || !Number.isFinite(val) || val <= 0) return null;
   const r = Math.round(val * 100) / 100;
-  return Math.abs(r - Math.round(r)) < 1e-9 ? `$${Math.round(r)}` : `$${r.toFixed(2)}`;
+  return `$${r.toFixed(2)}`;
+}
+
+function formatCompactPriceDisplay(val: number | null, fallback?: string | null): string | null {
+  if (val !== null && Number.isFinite(val) && val > 0) {
+    return `$${val.toFixed(2)}`;
+  }
+  return fallback ?? null;
 }
 
 function toSyntheticCuratedDeal(item: AmazonCuratedDealItem): AmazonDeal {
@@ -152,8 +163,6 @@ function toSyntheticCuratedDeal(item: AmazonCuratedDealItem): AmazonDeal {
         ? JSON.stringify(liveCreatorsItem.features)
         : null,
     affiliate_url: liveCreatorsItem?.detailPageUrl || item.amazonUrl,
-    // If batch live check already fetched the Creators item, reuse it at 0ms;
-    // otherwise leave api_enriched_at null so AmazonEditorModal runs live lookup automatically.
     api_enriched_at: liveCreatorsItem ? (item.liveCheck?.checkedAt ?? nowIso) : null,
     creators_item: liveCreatorsItem,
     initial_deal_options: reconciledOptions,
@@ -172,6 +181,7 @@ function toSyntheticCuratedDeal(item: AmazonCuratedDealItem): AmazonDeal {
 export function AmazonCuratedDealsPanel({
   historyRefreshKey = 0,
   onSelectItemForEditor,
+  onOpenRoundupComposer,
   notify,
 }: AmazonCuratedDealsPanelProps) {
   const [items, setItems] = useState<AmazonCuratedDealItem[]>([]);
@@ -198,9 +208,79 @@ export function AmazonCuratedDealsPanel({
     readBoolPref(HIDE_PUBLISHED_STORAGE_KEY)
   );
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [selectedRoundupMap, setSelectedRoundupMap] = useState<
+    Record<string, AmazonCuratedDealItem>
+  >({});
+  const [generatingRoundup, setGeneratingRoundup] = useState(false);
 
   const listTopRef = useRef<HTMLDivElement | null>(null);
   const loadedOnceRef = useRef(false);
+
+  const selectedRoundupItems = useMemo(
+    () => Object.values(selectedRoundupMap),
+    [selectedRoundupMap]
+  );
+
+  function toggleRoundupItem(item: AmazonCuratedDealItem) {
+    const key = item.asin.trim().toUpperCase();
+    setSelectedRoundupMap((prev) => {
+      if (prev[key]) {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      if (Object.keys(prev).length >= 5) {
+        notify("info", "特價合輯最多可勾選 5 件商品");
+        return prev;
+      }
+      return { ...prev, [key]: item };
+    });
+  }
+
+  async function handleGenerateRoundup() {
+    if (!onOpenRoundupComposer || selectedRoundupItems.length < 2 || generatingRoundup) return;
+    setGeneratingRoundup(true);
+    try {
+      const res = await api.generateAmazonRoundup({
+        items: selectedRoundupItems.map((it) => ({
+          asin: it.asin,
+          title: it.liveCheck?.creatorsItem?.title || it.title,
+          priceDisplay: it.dealPriceDisplay ?? it.liveCheck?.livePriceDisplay ?? null,
+          savingBasisDisplay: it.originalPriceDisplay ?? it.liveCheck?.liveOriginalPriceDisplay ?? null,
+          savingsPercentage: it.discountPercent ?? it.liveCheck?.liveSavingsPercent ?? null,
+          detailPageUrl: it.liveCheck?.creatorsItem?.detailPageUrl || it.amazonUrl,
+          imageUrl: it.liveCheck?.creatorsItem?.imageUrl || it.imageUrl,
+        })),
+      });
+      onOpenRoundupComposer({
+        feed_item_id: null,
+        feed_title: `Amazon.ca 精選 ${selectedRoundupItems.length} 件特價合輯`,
+        channel_id: null,
+        content: res.content,
+        media_type: res.imageUrls.length > 0 ? "IMAGE" : "TEXT",
+        image_url: res.imageUrls[0] ?? null,
+        image_urls: res.imageUrls,
+        thread_replies: res.threadReplies,
+        amazon_publish: {
+          source_type: "search",
+          product_title: `Amazon.ca 精選 ${selectedRoundupItems.length} 件特價合輯`,
+          extra_items: selectedRoundupItems.map((it) => ({
+            asin: it.asin,
+            product_title: it.liveCheck?.creatorsItem?.title || it.title,
+            product_url: it.liveCheck?.creatorsItem?.detailPageUrl || it.amazonUrl,
+          })),
+        },
+        topic_tag: "溫哥華生活",
+        source_url: null,
+        include_source_url: false,
+      });
+      setSelectedRoundupMap({});
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "生成特價合輯失敗");
+    } finally {
+      setGeneratingRoundup(false);
+    }
+  }
 
   const loadCuratedDeals = useCallback(
     async (opts?: { force?: boolean; silent?: boolean }) => {
@@ -326,6 +406,7 @@ export function AmazonCuratedDealsPanel({
         const hay = [
           item.title,
           item.rawTitle,
+          item.liveCheck?.creatorsItem?.title ?? "",
           item.asin,
           item.promoCode ?? "",
           item.couponNote ?? "",
@@ -381,16 +462,15 @@ export function AmazonCuratedDealsPanel({
   const hasActiveFilters = sortBy !== "newest" || hideUnavailable || hidePublished || onlyWithPromo;
   const refreshTooltip = refreshing
     ? "更新與核對即時價中..."
-    : `手動更新精選情報並核對即時價／庫存${cacheAgeLabel ? `（${fromCache ? "快取・" : ""}${cacheAgeLabel}）` : ""}`;
+    : `手動更新精選情報並核對即時價／庫存${cacheAgeLabel ? `（${cacheAgeLabel}${fromCache ? " · 快取" : ""}）` : ""}`;
 
   return (
-    <div className="space-y-3">
-      {/* Toolbar: Search + Sort + PageSize + Icon Toggles + Category Pills */}
+    <section className="space-y-3">
+      {/* Unified Search + Inline Desktop / Collapsible Mobile Filters + Category Tabs Card */}
       <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2.5">
-        <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-          {/* Search Input + Mobile Filter & Refresh */}
-          <div className="flex flex-1 items-center gap-1.5">
-            <div className="relative flex-1 min-w-0">
+        <div className="space-y-2 lg:space-y-0 lg:flex lg:items-center lg:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 lg:min-w-0 lg:flex-1">
+            <div className="relative min-w-0 flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
@@ -399,8 +479,12 @@ export function AmazonCuratedDealsPanel({
                   setSearchQuery(e.target.value);
                   setPage(1);
                 }}
-                placeholder="搜尋精選商品、ASIN 或優惠碼..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none"
+                placeholder={
+                  selectedCategory === "ALL"
+                    ? "搜尋精選商品、ASIN 或優惠碼..."
+                    : `在「${selectedCategory}」搜尋關鍵字...`
+                }
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 py-1.5 sm:py-2 text-base sm:text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none"
               />
               {searchQuery && (
                 <button
@@ -409,49 +493,52 @@ export function AmazonCuratedDealsPanel({
                     setSearchQuery("");
                     setPage(1);
                   }}
-                  aria-label="清除搜尋"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                  title="清除搜尋關鍵字"
+                  aria-label="清除搜尋關鍵字"
+                  className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200/80 hover:text-slate-700"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>
 
+            {/* Mobile-only collapsible filter toggle (matches Product Search) */}
             <button
               type="button"
-              onClick={() => setMobileFiltersOpen((prev) => !prev)}
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              title="篩選排序、每頁數量、優惠券與存貨設定"
+              aria-label="篩選排序、每頁數量、優惠券與存貨設定"
               aria-expanded={mobileFiltersOpen}
-              title="篩選與排序"
-              aria-label="篩選與排序"
               className={`relative inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition ${
                 mobileFiltersOpen || hasActiveFilters
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                  : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <Filter className="h-3.5 w-3.5" />
-              {hasActiveFilters && !mobileFiltersOpen && (
-                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-amber-400" />
+              <Filter className="h-4 w-4" />
+              {hasActiveFilters && (
+                <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-indigo-600 ring-2 ring-white" />
               )}
             </button>
 
+            {/* Mobile-only manual refresh button */}
             <button
               type="button"
               disabled={refreshing || loading}
               onClick={() => void loadCuratedDeals({ force: true })}
               title={refreshTooltip}
               aria-label={refreshTooltip}
-              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
             </button>
           </div>
 
-          {/* Sort, PageSize & Toggles */}
+          {/* Filter controls: collapsible on mobile (< lg), inline on desktop (lg+) */}
           <div
             className={`${
               mobileFiltersOpen ? "flex" : "hidden"
-            } lg:flex flex-wrap items-center gap-1.5`}
+            } lg:flex flex-wrap lg:flex-nowrap items-center gap-1.5 sm:gap-2 pt-2 lg:pt-0 border-t border-slate-100 lg:border-0`}
           >
             <select
               aria-label="排序方式"
@@ -564,48 +651,111 @@ export function AmazonCuratedDealsPanel({
           </div>
         </div>
 
-        {/* Category Pills */}
+        {/* Category Pill Bar (compact LayoutGrid "全部" icon + clean pills, matching Product Search) */}
         {categoryOptions.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 pt-2 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedCategory("ALL");
-                setPage(1);
-              }}
-              className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition ${
-                selectedCategory === "ALL"
-                  ? "bg-slate-900 text-white shadow-xs"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
+          <div className="border-t border-slate-100 pt-2">
+            <div
+              role="tablist"
+              aria-label="精選情報分類"
+              className="flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
-              全部 ({items.length})
-            </button>
-            {categoryOptions.map((cat) => {
-              const active = selectedCategory === cat.name;
-              return (
-                <button
-                  key={cat.name}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(cat.name);
-                    setPage(1);
-                  }}
-                  className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition ${
-                    active
-                      ? "bg-slate-900 text-white shadow-xs"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                  }`}
-                >
-                  {cat.name} ({cat.count})
-                </button>
-              );
-            })}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedCategory === "ALL"}
+                title={`全部分類（${items.length} 項）`}
+                aria-label="全部分類"
+                onClick={() => {
+                  setSelectedCategory("ALL");
+                  setPage(1);
+                }}
+                className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-medium transition ${
+                  selectedCategory === "ALL"
+                    ? "bg-slate-900 text-white shadow-xs"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+              {categoryOptions.map((cat) => {
+                const active = selectedCategory === cat.name;
+                return (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    title={`${cat.name}（${cat.count} 項）`}
+                    onClick={() => {
+                      setSelectedCategory(cat.name);
+                      setPage(1);
+                    }}
+                    className={`shrink-0 whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                      active
+                        ? "bg-slate-900 text-white shadow-xs"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
       </div>
 
-      {/* Results List */}
+      {/* Multi-select Amazon Roundup Bar (identical to Product Search) */}
+      {selectedRoundupItems.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs shadow-xs">
+          <div className="flex flex-wrap items-center gap-2 text-indigo-950">
+            <span className="inline-flex items-center gap-1 font-semibold">
+              <Layers className="h-3.5 w-3.5 text-indigo-600" />
+              已選 {selectedRoundupItems.length} / 5 件商品
+            </span>
+            {selectedRoundupItems.length < 2 && (
+              <span className="text-[11px] text-indigo-700">再選 1 件即可生成特價合輯</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={generatingRoundup}
+              onClick={() => setSelectedRoundupMap({})}
+              title="清除已選商品"
+              aria-label="清除已選商品"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-200 bg-white text-slate-600 transition hover:bg-slate-50 active:scale-95 disabled:opacity-50"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={generatingRoundup || selectedRoundupItems.length < 2 || !onOpenRoundupComposer}
+              onClick={() => void handleGenerateRoundup()}
+              title={
+                generatingRoundup
+                  ? "生成特價合輯中..."
+                  : `生成特價合輯（已選 ${selectedRoundupItems.length} 件）`
+              }
+              aria-label={`生成特價合輯（${selectedRoundupItems.length} 件）`}
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95 disabled:opacity-50"
+            >
+              {generatingRoundup ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Sparkles className="h-4 w-4" />
+              )}
+              {!generatingRoundup && (
+                <span className="absolute -right-1.5 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-slate-900 px-1 font-mono text-[9px] font-bold leading-none text-white ring-2 ring-indigo-50 tabular-nums">
+                  {selectedRoundupItems.length}
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Results List + Integrated Pagination Footer (matches Product Search card) */}
       <div
         ref={listTopRef}
         className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
@@ -655,9 +805,17 @@ export function AmazonCuratedDealsPanel({
         ) : (
           <div className="divide-y divide-slate-100">
             {pageItems.map((item) => {
-              const displayImage = item.liveCheck?.creatorsItem?.imageUrl || item.imageUrl;
+              const lc = item.liveCheck;
+              const creators = lc?.creatorsItem ?? null;
+              const displayImage = creators?.imageUrl || item.imageUrl;
               const showImg = Boolean(displayImage) && !brokenImages[item.asin];
+              const priceDisplay = formatCompactPriceDisplay(item.dealPrice, item.dealPriceDisplay);
+              const origDisplay = formatCompactPriceDisplay(
+                item.originalPrice,
+                item.originalPriceDisplay
+              );
               const savingsDisplay = formatSavingsDisplay(item.savingsAmount);
+              const asinKey = item.asin.trim().toUpperCase();
               const publishCount = item.publishCount ?? 0;
               const publishTooltip =
                 publishCount > 0 && item.lastPublishedAt
@@ -665,17 +823,41 @@ export function AmazonCuratedDealsPanel({
                   : publishCount > 0
                     ? `發佈記錄共 ${publishCount} 次`
                     : "尚未發佈過此商品";
-
-              const lc = item.liveCheck;
+              const isSelectedForRoundup = Boolean(selectedRoundupMap[asinKey]);
               const isUnavailable = lc?.status === "out_of_stock" || lc?.status === "expired";
+
+              const hasSalesRank =
+                typeof creators?.salesRank === "number" && creators.salesRank > 0;
+              const hasRating =
+                typeof creators?.starRating === "number" && creators.starRating > 0;
+              const hasClaimed =
+                typeof creators?.dealPercentClaimed === "number" &&
+                creators.dealPercentClaimed > 0;
+              const sellerLabel = creators?.merchantName?.trim() || null;
+              const isAmazonSeller = Boolean(sellerLabel && /amazon/i.test(sellerLabel));
 
               return (
                 <article
                   key={`${item.id}-${item.asin}`}
                   className={`flex items-start gap-2.5 sm:gap-3 px-3.5 py-3 transition ${
-                    isUnavailable ? "bg-slate-50/50 opacity-75 hover:opacity-100" : "hover:bg-slate-50/70"
+                    isSelectedForRoundup
+                      ? "bg-indigo-50/40"
+                      : isUnavailable
+                        ? "bg-slate-50/50 opacity-75 hover:opacity-100"
+                        : "hover:bg-slate-50/70"
                   }`}
                 >
+                  {onOpenRoundupComposer && (
+                    <input
+                      type="checkbox"
+                      checked={isSelectedForRoundup}
+                      onChange={() => toggleRoundupItem(item)}
+                      title="勾選加入特價合輯（2–5 件）"
+                      aria-label={`勾選 ${item.title} 加入特價合輯`}
+                      className="mt-1 h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                    />
+                  )}
+
                   {showImg && (
                     <a
                       href={item.amazonUrl}
@@ -696,21 +878,21 @@ export function AmazonCuratedDealsPanel({
                   )}
 
                   <div className="min-w-0 flex-1 space-y-1">
-                    {/* Layer 1: Price, Discount, Extra Promo & Live Price/Stock Verification Row */}
+                    {/* Layer 1: Pure Price & Discount Focus Row (identical to Product Search) */}
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       {typeof item.discountPercent === "number" && item.discountPercent >= 1 && (
                         <span className="rounded bg-rose-600 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-white">
-                          -{item.discountPercent}%
+                          -{Math.round(item.discountPercent)}%
                         </span>
                       )}
-                      {item.dealPriceDisplay && (
+                      {priceDisplay && (
                         <span className="font-mono text-xs font-bold text-emerald-700">
-                          {item.dealPriceDisplay}
+                          {priceDisplay}
                         </span>
                       )}
-                      {item.originalPriceDisplay && (
+                      {origDisplay && (
                         <span className="font-mono text-[11px] text-slate-400 line-through">
-                          {item.originalPriceDisplay}
+                          {origDisplay}
                         </span>
                       )}
                       {savingsDisplay && (
@@ -718,147 +900,165 @@ export function AmazonCuratedDealsPanel({
                           省 {savingsDisplay}
                         </span>
                       )}
-                      {item.hasCoupon && (
-                        <span
-                          title={item.couponNote || "需勾選商品頁面優惠券"}
-                          className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800"
-                        >
-                          <Ticket className="h-2.5 w-2.5 shrink-0" />
-                          <span>
-                            {item.couponAmount
-                              ? `券 -${formatSavingsDisplay(item.couponAmount)}`
-                              : item.couponPercentOff
-                                ? `券 -${item.couponPercentOff}%`
-                                : "頁面券"}
-                          </span>
-                        </span>
-                      )}
-                      {item.promoCode && (
-                        <span
-                          title={`結帳優惠碼：${item.promoCode}`}
-                          className="inline-flex items-center gap-0.5 rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-indigo-800"
-                        >
-                          <Tag className="h-2.5 w-2.5 shrink-0" />
-                          <span>{item.promoCode}</span>
-                        </span>
-                      )}
-                      {item.primeOnly && (
-                        <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-sky-800">
-                          Prime
-                        </span>
-                      )}
-
-                      {/* Live Amazon Creators API Price & Stock Status Badge */}
-                      {lc && lc.status === "active" && (
+                      {lc?.status === "out_of_stock" && (
                         <span
                           title={lc.statusNote}
-                          className="inline-flex items-center gap-0.5 rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-800"
+                          className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700"
                         >
-                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
-                          <span>
-                            {lc.priceDelta !== null && lc.priceDelta < -0.05 && lc.livePriceDisplay
-                              ? `更低 ${lc.livePriceDisplay}`
-                              : "有貨有效"}
-                          </span>
+                          缺貨／無價
                         </span>
                       )}
-                      {lc && lc.status === "verify_promo" && (
+                      {lc?.status === "expired" && (
                         <span
                           title={lc.statusNote}
-                          className="inline-flex items-center gap-0.5 rounded bg-sky-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-sky-800"
+                          className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700"
                         >
-                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" />
-                          <span>
-                            {lc.livePriceDisplay ? `有貨・現價 ${lc.livePriceDisplay}` : "有現貨"}
-                          </span>
+                          {lc.livePriceDisplay ? `疑完結 (${lc.livePriceDisplay})` : "疑完結"}
                         </span>
                       )}
-                      {lc && lc.status === "price_increased" && (
+                      {lc?.status === "price_increased" && (
                         <span
                           title={lc.statusNote}
-                          className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-amber-800"
+                          className="rounded bg-amber-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-amber-800"
                         >
-                          <AlertCircle className="h-2.5 w-2.5 shrink-0" />
-                          <span>
-                            {lc.livePriceDisplay ? `現價 ${lc.livePriceDisplay}` : "已加價"}
+                          {lc.livePriceDisplay ? `現價 ${lc.livePriceDisplay}` : "已加價"}
+                        </span>
+                      )}
+                      {lc?.status === "active" &&
+                        lc.priceDelta !== null &&
+                        lc.priceDelta < -0.05 &&
+                        lc.livePriceDisplay && (
+                          <span
+                            title={lc.statusNote}
+                            className="rounded bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-emerald-800"
+                          >
+                            更低 {lc.livePriceDisplay}
                           </span>
-                        </span>
-                      )}
-                      {lc && lc.status === "expired" && (
-                        <span
-                          title={lc.statusNote}
-                          className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700"
-                        >
-                          <AlertCircle className="h-2.5 w-2.5 shrink-0" />
-                          <span>
-                            {lc.livePriceDisplay ? `疑完結 (${lc.livePriceDisplay})` : "優惠疑完結"}
-                          </span>
-                        </span>
-                      )}
-                      {lc && lc.status === "out_of_stock" && (
-                        <span
-                          title={lc.statusNote}
-                          className="inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-700"
-                        >
-                          <AlertCircle className="h-2.5 w-2.5 shrink-0" />
-                          <span>缺貨</span>
-                        </span>
-                      )}
+                        )}
                     </div>
 
-                    {/* Layer 2: Compact 2-Line Clamped Title */}
+                    {/* Layer 2: Compact 2-Line Clamped Title (identical to Product Search) */}
                     <h3 className="text-[13px] font-medium leading-snug text-slate-900">
                       <a
                         href={item.amazonUrl}
                         target="_blank"
                         rel="noreferrer"
-                        title={item.rawTitle}
+                        title={`${item.rawTitle} · ${formatVancouverTime(item.publishedAt)}`}
                         className="line-clamp-2 break-words hover:text-indigo-700 hover:underline"
                       >
                         {item.title}
                       </a>
                     </h3>
 
-                    {/* Layer 3: Metadata + Icon-Only Generate Button */}
+                    {/* Layer 3: Curated Signals + Icon-Only Generate Button (identical to Product Search) */}
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
-                        {item.categories[0] && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600">
-                            <Flame className="h-2.5 w-2.5 shrink-0 text-amber-500" />
-                            <span>{item.categories[0]}</span>
+                        {creators?.dealBadge && (
+                          <span
+                            title={creators.dealBadge}
+                            className="inline-flex items-center gap-0.5 rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-orange-800"
+                          >
+                            <Flame className="h-2.5 w-2.5 shrink-0" />
+                            <span>
+                              {/limited[- ]?time/i.test(creators.dealBadge)
+                                ? "限時"
+                                : creators.dealBadge}
+                            </span>
                           </span>
                         )}
-                        <span className="font-mono text-[10px] text-slate-400">
+                        {hasSalesRank && (
+                          <span
+                            title={`暢銷 #${creators!.salesRank!.toLocaleString()}${creators!.salesRankCategory ? ` · ${creators!.salesRankCategory}` : ""}`}
+                            className="inline-flex items-center gap-0.5 rounded border border-amber-200/70 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900"
+                          >
+                            <Award className="h-2.5 w-2.5 shrink-0 text-amber-600" />
+                            <span>#{creators!.salesRank!.toLocaleString()}</span>
+                          </span>
+                        )}
+                        {hasRating && (
+                          <span className="inline-flex items-center gap-0.5 font-medium text-amber-700">
+                            <Star className="h-3 w-3 fill-amber-400 text-amber-500" />
+                            <span>{creators!.starRating!.toFixed(1)}</span>
+                            {typeof creators!.reviewCount === "number" &&
+                              creators!.reviewCount > 0 && (
+                                <span className="font-normal text-slate-400">
+                                  ({creators!.reviewCount.toLocaleString()})
+                                </span>
+                              )}
+                          </span>
+                        )}
+                        {hasClaimed && (
+                          <span className="rounded border border-rose-200/80 bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-rose-700">
+                            已搶 {Math.round(creators!.dealPercentClaimed!)}%
+                          </span>
+                        )}
+                        {item.hasCoupon && (
+                          <span
+                            title={item.couponNote || "需勾選商品頁面優惠券"}
+                            className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800"
+                          >
+                            <Ticket className="h-2.5 w-2.5 shrink-0" />
+                            <span>
+                              {item.couponAmount
+                                ? `券 -$${item.couponAmount % 1 === 0 ? item.couponAmount : item.couponAmount.toFixed(2)}`
+                                : item.couponPercentOff
+                                  ? `券 -${item.couponPercentOff}%`
+                                  : "頁面券"}
+                            </span>
+                          </span>
+                        )}
+                        {item.promoCode && (
+                          <span
+                            title={`結帳優惠碼：${item.promoCode}`}
+                            className="inline-flex items-center gap-0.5 rounded bg-indigo-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-indigo-800"
+                          >
+                            <Tag className="h-2.5 w-2.5 shrink-0" />
+                            <span>{item.promoCode}</span>
+                          </span>
+                        )}
+                        {lc?.status === "verify_promo" && lc.livePriceDisplay && (
+                          <span
+                            title={lc.statusNote}
+                            className="rounded border border-sky-200/80 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-sky-700"
+                          >
+                            現價 {lc.livePriceDisplay}
+                          </span>
+                        )}
+                        {item.primeOnly && (
+                          <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-sky-800">
+                            Prime
+                          </span>
+                        )}
+                        {sellerLabel && !isAmazonSeller && (
+                          <span
+                            title={`賣家：${sellerLabel}`}
+                            className="max-w-[120px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600"
+                          >
+                            {sellerLabel}
+                          </span>
+                        )}
+                        {publishCount > 0 && (
+                          <span
+                            title={publishTooltip}
+                            className="inline-flex items-center gap-1 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700"
+                          >
+                            <Send className="h-2.5 w-2.5 shrink-0" />
+                            <span>已發 {publishCount} 次</span>
+                          </span>
+                        )}
+                        <span
+                          title={`情報發佈：${formatVancouverTime(item.publishedAt)}`}
+                          className="font-mono text-[10px] text-slate-400"
+                        >
                           {formatVancouverTime(item.publishedAt)}
                         </span>
-                        <span
-                          title={publishTooltip}
-                          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none ${
-                            publishCount > 0
-                              ? "bg-emerald-50 text-emerald-700"
-                              : "bg-slate-100 text-slate-400"
-                          }`}
-                        >
-                          <Send className="h-2.5 w-2.5 shrink-0" />
-                          <span>{publishCount}</span>
-                        </span>
-                        <a
-                          href={item.postUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="檢視原情報網頁"
-                          aria-label="檢視原情報網頁"
-                          className="inline-flex items-center gap-0.5 text-[10px] text-slate-400 hover:text-slate-700"
-                        >
-                          <ExternalLink className="h-2.5 w-2.5" />
-                        </a>
                       </div>
 
                       <button
                         type="button"
                         onClick={() => onSelectItemForEditor(toSyntheticCuratedDeal(item))}
-                        title="以此精選商品生成 Amazon 帖文（自動套用優惠券與優惠碼）"
-                        aria-label="以此精選商品生成 Amazon 帖文"
+                        title="以此商品生成 Amazon 帖文"
+                        aria-label="以此商品生成 Amazon 帖文"
                         className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow-xs transition hover:from-sky-700 hover:to-indigo-700 active:scale-95"
                       >
                         <Sparkles className="h-3.5 w-3.5" />
@@ -870,88 +1070,87 @@ export function AmazonCuratedDealsPanel({
             })}
           </div>
         )}
-      </div>
 
-      {/* Pagination Footer */}
-      {!loading && matched.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs text-slate-500 shadow-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span>
-              共 <strong className="font-mono text-slate-800">{matched.length}</strong> 項精選情報
+        {/* Integrated Pagination Footer (matches Product Search) */}
+        {!loading && matched.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
+            <span className="inline-flex flex-wrap items-center gap-1.5">
+              第 {safePage}/{totalPages} 頁 · 共 {matched.length.toLocaleString()} 項符合
+              {retentionDays > 0 && (
+                <span className="text-[11px] text-slate-400">· 近 {retentionDays} 天</span>
+              )}
+              {liveCheckedCount > 0 && (
+                <span className="text-[11px] text-slate-400">· 已核價 {liveCheckedCount} 項</span>
+              )}
             </span>
-            {retentionDays > 0 && (
-              <span className="text-[11px] text-slate-400">· 近 {retentionDays} 天</span>
-            )}
-            {liveCheckedCount > 0 && (
-              <span className="text-[11px] text-slate-400">· 已核價 {liveCheckedCount} 項</span>
-            )}
-            {cacheAgeLabel && (
-              <span className="text-[11px] text-slate-400">· {cacheAgeLabel}</span>
+
+            {totalPages > 1 && (
+              <div className="flex max-w-full items-center gap-1 overflow-x-auto">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => handlePageChange(1)}
+                  title="回首頁"
+                  aria-label="回首頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronsLeft className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => handlePageChange(safePage - 1)}
+                  title="上一頁"
+                  aria-label="上一頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </button>
+                {getVisiblePageNumbers(safePage, totalPages).map((entry, idx) =>
+                  entry === "..." ? (
+                    <span key={`e-${idx}`} className="px-1 text-slate-400">
+                      …
+                    </span>
+                  ) : (
+                    <button
+                      key={entry}
+                      type="button"
+                      onClick={() => handlePageChange(entry)}
+                      className={`h-7 min-w-7 shrink-0 rounded-lg px-2 text-xs font-medium ${
+                        entry === safePage
+                          ? "bg-slate-900 text-white"
+                          : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {entry}
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => handlePageChange(safePage + 1)}
+                  title="下一頁"
+                  aria-label="下一頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => handlePageChange(totalPages)}
+                  title="最末頁"
+                  aria-label="最末頁"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                >
+                  <ChevronsRight className="h-4 w-4" />
+                </button>
+              </div>
             )}
           </div>
-
-          {totalPages > 1 && (
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => handlePageChange(1)}
-                aria-label="第一頁"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <ChevronsLeft className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => handlePageChange(safePage - 1)}
-                aria-label="上一頁"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-              </button>
-              {getVisiblePageNumbers(safePage, totalPages).map((entry, idx) =>
-                entry === "..." ? (
-                  <span key={`e-${idx}`} className="px-1 text-slate-400">
-                    …
-                  </span>
-                ) : (
-                  <button
-                    key={entry}
-                    type="button"
-                    onClick={() => handlePageChange(entry)}
-                    className={`inline-flex h-7 min-w-7 items-center justify-center rounded-lg px-2 font-mono text-xs font-medium transition ${
-                      entry === safePage
-                        ? "bg-slate-900 text-white"
-                        : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                    }`}
-                  >
-                    {entry}
-                  </button>
-                )
-              )}
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => handlePageChange(safePage + 1)}
-                aria-label="下一頁"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => handlePageChange(totalPages)}
-                aria-label="最後一頁"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-40"
-              >
-                <ChevronsRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+    </section>
   );
 }
