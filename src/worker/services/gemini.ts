@@ -902,14 +902,19 @@ export function buildAmazonUserPrompt(params: {
   const cleanPaidLink = params.paidLink.trim();
   const sf = params.structuredFields;
 
+  const formatPromptPrice = (raw: string) => (/^\d+(?:\.\d+)?$/.test(raw) ? `$${raw}` : raw);
   const structuredLines: string[] = [];
   if (sf) {
     if (sf.brand?.trim()) structuredLines.push(`- 品牌：${sf.brand.trim()}`);
     const origPriceForPrompt =
       sf.originalPrice?.trim() ||
       (!sf.discountPercent?.trim() && sf.currentPrice?.trim() ? sf.currentPrice.trim() : "");
-    if (origPriceForPrompt) structuredLines.push(`- 原價：${origPriceForPrompt}`);
-    if (sf.savingsAmount?.trim()) structuredLines.push(`- 節省差額：${sf.savingsAmount.trim()}`);
+    if (origPriceForPrompt) {
+      structuredLines.push(`- 原價：${formatPromptPrice(origPriceForPrompt)}`);
+    }
+    if (sf.savingsAmount?.trim()) {
+      structuredLines.push(`- 節省差額：${formatPromptPrice(sf.savingsAmount.trim())}`);
+    }
     if (sf.discountPercent?.trim()) structuredLines.push(`- 原本商品折扣：${sf.discountPercent.trim()}`);
     if (sf.lowestPriceDays?.trim()) {
       const rawLowest = sf.lowestPriceDays.trim();

@@ -139,6 +139,29 @@ function parsePriceNumber(raw: string | null | undefined): number | null {
   return Number.isFinite(num) && num > 0 ? num : null;
 }
 
+function formatPriceForDisplay(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) return null;
+  return /^\d+(?:\.\d+)?$/.test(trimmed) ? `$${trimmed}` : trimmed;
+}
+
+function computeAutoSavingsAndDiscount(
+  currentPriceRaw: string | null | undefined,
+  originalPriceRaw: string | null | undefined
+): { savingsAmount: string; discountPercent: string } {
+  const curNum = parsePriceNumber(currentPriceRaw);
+  const origNum = parsePriceNumber(originalPriceRaw);
+  if (curNum === null || origNum === null || origNum <= curNum) {
+    return { savingsAmount: "", discountPercent: "" };
+  }
+  const diff = origNum - curNum;
+  const pct = Math.round((diff / origNum) * 100);
+  return {
+    savingsAmount: `$${diff.toFixed(2)}`,
+    discountPercent: pct > 0 ? `${pct}% OFF` : "",
+  };
+}
+
 function formatDealIsoToInput(raw: string | null | undefined): string {
   if (!raw?.trim()) return "";
   const d = new Date(raw.trim());
@@ -179,20 +202,19 @@ function buildInitialStructuredFieldsFromDeal(
 ): Required<AmazonStructuredFields> {
   if (!deal) return { ...EMPTY_STRUCTURED_FIELDS };
 
-  const curNum = parsePriceNumber(deal.current_price);
-  const origNum = parsePriceNumber(deal.original_price);
+  const auto = computeAutoSavingsAndDiscount(deal.current_price, deal.original_price);
   let savingsAmount = "";
   const savedMatch = deal.price_summary?.match(/省\s*(\$[\d,.]+)/);
   if (savedMatch?.[1]) {
     savingsAmount = savedMatch[1];
-  } else if (curNum && origNum && origNum > curNum) {
-    savingsAmount = `$${(origNum - curNum).toFixed(2)}`;
+  } else if (auto.savingsAmount) {
+    savingsAmount = auto.savingsAmount;
   }
 
   const discountPercent =
     typeof deal.discount_pct === "number" && deal.discount_pct > 0
       ? `${Math.round(deal.discount_pct)}% OFF`
-      : "";
+      : auto.discountPercent;
 
   return {
     brand: deal.brand?.trim() ?? "",
@@ -213,17 +235,16 @@ function buildStructuredFieldsFromCreatorsItem(
   item: AmazonCreatorsItemSummary,
   prevLowestPriceDays = ""
 ): Required<AmazonStructuredFields> {
-  const curNum = item.priceAmount ?? parsePriceNumber(item.priceDisplay);
-  const origNum = parsePriceNumber(item.savingBasisDisplay);
-  let savingsAmount = item.savingsAmountDisplay?.trim() ?? "";
-  if (!savingsAmount && curNum && origNum && origNum > curNum) {
-    savingsAmount = `$${(origNum - curNum).toFixed(2)}`;
-  }
+  const auto = computeAutoSavingsAndDiscount(
+    item.priceAmount !== null ? String(item.priceAmount) : item.priceDisplay,
+    item.savingBasisDisplay
+  );
+  const savingsAmount = item.savingsAmountDisplay?.trim() || auto.savingsAmount;
 
   const discountPercent =
     typeof item.savingsPercent === "number" && item.savingsPercent > 0
       ? `${Math.round(item.savingsPercent)}% OFF`
-      : "";
+      : auto.discountPercent;
 
   const claimedPct =
     typeof item.dealPercentClaimed === "number" && Number.isFinite(item.dealPercentClaimed)
@@ -334,6 +355,8 @@ export function AmazonEditorModal({
   const paidLinkDirtyRef = useRef(false);
   const productTitleDirtyRef = useRef(false);
   const structuredDirtyRef = useRef(false);
+  const savingsManualRef = useRef(false);
+  const discountManualRef = useRef(false);
   const productInfoDirtyRef = useRef(false);
   const dealOptionsDirtyRef = useRef(false);
 
@@ -350,7 +373,25 @@ export function AmazonEditorModal({
   const updateStructuredField = useCallback(
     (key: keyof AmazonStructuredFields, value: string) => {
       structuredDirtyRef.current = true;
-      setStructuredFields((prev) => ({ ...prev, [key]: value }));
+      if (key === "savingsAmount") {
+        savingsManualRef.current = Boolean(value.trim());
+      } else if (key === "discountPercent") {
+        discountManualRef.current = Boolean(value.trim());
+      }
+
+      setStructuredFields((prev) => {
+        const next = { ...prev, [key]: value };
+        if (key === "originalPrice" || key === "currentPrice") {
+          const auto = computeAutoSavingsAndDiscount(next.currentPrice, next.originalPrice);
+          if (!savingsManualRef.current) {
+            next.savingsAmount = auto.savingsAmount;
+          }
+          if (!discountManualRef.current) {
+            next.discountPercent = auto.discountPercent;
+          }
+        }
+        return next;
+      });
     },
     []
   );
@@ -371,6 +412,8 @@ export function AmazonEditorModal({
       }
 
       if (forceApply || !structuredDirtyRef.current) {
+        savingsManualRef.current = false;
+        discountManualRef.current = false;
         setStructuredFields((prev) =>
           buildStructuredFieldsFromCreatorsItem(item, prev.lowestPriceDays)
         );
@@ -632,6 +675,8 @@ export function AmazonEditorModal({
     paidLinkDirtyRef.current = false;
     productTitleDirtyRef.current = false;
     structuredDirtyRef.current = false;
+    savingsManualRef.current = false;
+    discountManualRef.current = false;
     productInfoDirtyRef.current = false;
     dealOptionsDirtyRef.current = false;
     setPaidLink(liveVerify.item?.detailPageUrl ?? deal?.affiliate_url ?? "");
@@ -987,21 +1032,27 @@ export function AmazonEditorModal({
               {/* Quick Deal Reference Strip (upgraded to match Walmart blue strip) */}
               {(deal || resolvedCreatorsItem) && (() => {
                 const refAsin = resolvedCreatorsItem?.asin || deal?.asin || null;
-                const refPct = resolvedCreatorsItem?.savingsPercent ?? deal?.discount_pct ?? null;
+                const parsedManualPct = parsePriceNumber(structuredFields.discountPercent);
+                const refPct =
+                  parsedManualPct ??
+                  (structuredDirtyRef.current
+                    ? null
+                    : resolvedCreatorsItem?.savingsPercent ?? deal?.discount_pct ?? null);
                 const refCurPrice =
-                  structuredFields.currentPrice.trim() ||
+                  formatPriceForDisplay(structuredFields.currentPrice) ||
                   resolvedCreatorsItem?.priceDisplay ||
                   deal?.current_price ||
                   null;
                 const refOrigPrice =
-                  structuredFields.originalPrice.trim() ||
-                  resolvedCreatorsItem?.savingBasisDisplay ||
-                  deal?.original_price ||
-                  null;
+                  formatPriceForDisplay(structuredFields.originalPrice) ||
+                  (structuredDirtyRef.current
+                    ? null
+                    : resolvedCreatorsItem?.savingBasisDisplay || deal?.original_price || null);
                 const refSavings =
-                  structuredFields.savingsAmount.trim() ||
-                  resolvedCreatorsItem?.savingsAmountDisplay ||
-                  null;
+                  formatPriceForDisplay(structuredFields.savingsAmount) ||
+                  (structuredDirtyRef.current
+                    ? null
+                    : resolvedCreatorsItem?.savingsAmountDisplay || null);
                 const refClaimed = resolvedCreatorsItem?.dealPercentClaimed ?? null;
                 const refRating = resolvedCreatorsItem?.starRating ?? null;
                 const refReviews = resolvedCreatorsItem?.reviewCount ?? null;
@@ -1315,6 +1366,8 @@ export function AmazonEditorModal({
                       type="button"
                       onClick={() => {
                         structuredDirtyRef.current = true;
+                        savingsManualRef.current = false;
+                        discountManualRef.current = false;
                         setStructuredFields({ ...EMPTY_STRUCTURED_FIELDS });
                       }}
                       title="清除所有價格與促銷欄位"
@@ -1338,6 +1391,7 @@ export function AmazonEditorModal({
                     value={structuredFields.currentPrice}
                     onChange={(v) => updateStructuredField("currentPrice", v)}
                     placeholder="例：$188.16"
+                    inputMode="decimal"
                     mono
                   />
                   <StructuredFieldInput
@@ -1345,6 +1399,7 @@ export function AmazonEditorModal({
                     value={structuredFields.originalPrice}
                     onChange={(v) => updateStructuredField("originalPrice", v)}
                     placeholder="例：$299.99"
+                    inputMode="decimal"
                     mono
                   />
                   <StructuredFieldInput
