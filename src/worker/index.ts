@@ -3145,6 +3145,175 @@ app.get("/api/amazon/curated", async (c) => {
   return c.json(result, 200);
 });
 
+const DEFAULT_CAMEL_TEST_RSS_URL = "https://ca.camelcamelcamel.com/top_drops/feed?t=recent&";
+
+async function runCamelRssWorkerProbe(
+  db: D1Database,
+  rawUrl?: string | null
+): Promise<{
+  ok: boolean;
+  url: string;
+  httpStatus: number | null;
+  latencyMs: number;
+  contentType: string | null;
+  server: string | null;
+  cfRay: string | null;
+  cfCacheStatus: string | null;
+  isRssXml: boolean;
+  itemCount: number;
+  sampleItems: Array<{ title: string; link: string; pubDate: string }>;
+  snippet: string | null;
+  error: string | null;
+}> {
+  const candidate = (rawUrl ?? "").trim() || DEFAULT_CAMEL_TEST_RSS_URL;
+  let targetUrl: URL;
+  try {
+    targetUrl = new URL(candidate);
+  } catch {
+    return {
+      ok: false,
+      url: candidate,
+      httpStatus: null,
+      latencyMs: 0,
+      contentType: null,
+      server: null,
+      cfRay: null,
+      cfCacheStatus: null,
+      isRssXml: false,
+      itemCount: 0,
+      sampleItems: [],
+      snippet: null,
+      error: "網址格式不正確",
+    };
+  }
+  if (targetUrl.protocol !== "https:" || targetUrl.hostname.toLowerCase() !== "ca.camelcamelcamel.com") {
+    return {
+      ok: false,
+      url: candidate,
+      httpStatus: null,
+      latencyMs: 0,
+      contentType: null,
+      server: null,
+      cfRay: null,
+      cfCacheStatus: null,
+      isRssXml: false,
+      itemCount: 0,
+      sampleItems: [],
+      snippet: null,
+      error: "僅允許測試 https://ca.camelcamelcamel.com/ 網域",
+    };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const res = await fetch(targetUrl.toString(), {
+      method: "GET",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; YVRJournalBot/1.0)",
+        Accept: "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+      },
+      signal: AbortSignal.timeout(12_000),
+    });
+    const latencyMs = Date.now() - startedAt;
+    const body = await res.text();
+    const contentType = res.headers.get("content-type");
+    const server = res.headers.get("server");
+    const cfRay = res.headers.get("cf-ray");
+    const cfCacheStatus = res.headers.get("cf-cache-status");
+    const isRssXml = /<rss\b/i.test(body);
+
+    const itemBlocks = isRssXml ? body.match(/<item\b[\s\S]*?<\/item>/gi) ?? [] : [];
+    const extractTag = (block: string, tag: string) => {
+      const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, "i"));
+      if (!m) return "";
+      return m[1]
+        .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, "$1")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .trim();
+    };
+    const sampleItems = itemBlocks.slice(0, 5).map((block) => ({
+      title: extractTag(block, "title"),
+      link: extractTag(block, "link"),
+      pubDate: extractTag(block, "pubDate"),
+    }));
+
+    const ok = res.ok && isRssXml;
+    const snippet = ok ? null : body.replace(/\s+/g, " ").trim().slice(0, 320);
+    const error = ok
+      ? null
+      : !res.ok
+        ? `HTTP ${res.status}`
+        : "回傳 200 但內容不是有效的 RSS XML";
+
+    await writeLog(
+      db,
+      ok ? "success" : "warn",
+      "amazon",
+      ok
+        ? `Worker 實測 CamelCamelCamel RSS 成功（HTTP ${res.status} · ${itemBlocks.length} 筆 · ${latencyMs}ms）`
+        : `Worker 實測 CamelCamelCamel RSS 失敗（${error} · ${latencyMs}ms）`,
+      { url: targetUrl.toString(), httpStatus: res.status, cfRay, server, contentType }
+    );
+
+    return {
+      ok,
+      url: targetUrl.toString(),
+      httpStatus: res.status,
+      latencyMs,
+      contentType,
+      server,
+      cfRay,
+      cfCacheStatus,
+      isRssXml,
+      itemCount: itemBlocks.length,
+      sampleItems,
+      snippet,
+      error,
+    };
+  } catch (err) {
+    const latencyMs = Date.now() - startedAt;
+    const error = err instanceof Error ? err.message : String(err);
+    await writeLog(
+      db,
+      "error",
+      "amazon",
+      `Worker 實測 CamelCamelCamel RSS 例外：${error}`,
+      { url: targetUrl.toString(), latencyMs }
+    );
+    return {
+      ok: false,
+      url: targetUrl.toString(),
+      httpStatus: null,
+      latencyMs,
+      contentType: null,
+      server: null,
+      cfRay: null,
+      cfCacheStatus: null,
+      isRssXml: false,
+      itemCount: 0,
+      sampleItems: [],
+      snippet: null,
+      error,
+    };
+  }
+}
+
+app.get("/api/amazon/test-camel-rss", async (c) => {
+  const url = c.req.query("url");
+  const result = await runCamelRssWorkerProbe(c.env.DB, url);
+  return c.json(result, 200);
+});
+
+app.post("/api/amazon/test-camel-rss", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { url?: string };
+  const result = await runCamelRssWorkerProbe(c.env.DB, body.url);
+  return c.json(result, 200);
+});
+
 app.get("/api/amazon/history", async (c) => {
   const search = c.req.query("search")?.trim() || "";
   const rawSourceType = c.req.query("sourceType")?.trim() || "";

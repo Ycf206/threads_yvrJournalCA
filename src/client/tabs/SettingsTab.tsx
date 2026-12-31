@@ -1250,6 +1250,13 @@ function AmazonSettingsPanel({
   const [autoGenerateOnOpen, setAutoGenerateOnOpen] = useState<boolean>(() =>
     readAmazonAutoGeneratePref()
   );
+  const [camelTestUrl, setCamelTestUrl] = useState(
+    "https://ca.camelcamelcamel.com/top_drops/feed?t=recent&"
+  );
+  const [camelTesting, setCamelTesting] = useState(false);
+  const [camelResult, setCamelResult] = useState<Awaited<
+    ReturnType<typeof api.testCamelRss>
+  > | null>(null);
 
   const defaultDiscountDebounceRef = useRef<number | null>(null);
   const historyRetentionDebounceRef = useRef<number | null>(null);
@@ -1507,10 +1514,29 @@ function AmazonSettingsPanel({
     void handleChangeCuratedRetentionDays(parsed);
   }
 
+  async function handleTestCamelRss(overrideUrl?: string) {
+    const targetUrl = (overrideUrl ?? camelTestUrl).trim();
+    if (overrideUrl) setCamelTestUrl(overrideUrl);
+    setCamelTesting(true);
+    try {
+      const res = await api.testCamelRss(targetUrl);
+      setCamelResult(res);
+      if (res.ok) {
+        notify("success", `Worker 實測成功：HTTP ${res.httpStatus}（${res.itemCount} 筆 · ${res.latencyMs}ms）`);
+      } else {
+        notify("error", `Worker 實測失敗：${res.error ?? `HTTP ${res.httpStatus ?? "error"}`}`);
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "測試請求失敗");
+    } finally {
+      setCamelTesting(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
-        {/* Left column: Amazon Creators API */}
+        {/* Left column: Amazon Creators API + Worker CamelCamelCamel RSS Probe */}
         <div className="space-y-4 lg:col-span-6">
           <AmazonCreatorsCard
             secrets={status.secrets}
@@ -1521,6 +1547,136 @@ function AmazonSettingsPanel({
             onRefresh={onRefresh}
             notify={notify}
           />
+
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600 shrink-0">
+                  <Rss className="h-4 w-4" />
+                </div>
+                <h3 className="text-sm font-semibold text-slate-900 truncate">
+                  CamelCamelCamel RSS 實測（Worker 端）
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={camelTesting || !camelTestUrl.trim()}
+                onClick={() => void handleTestCamelRss()}
+                title="由 Cloudflare Worker 實測抓取"
+                aria-label="由 Cloudflare Worker 實測抓取"
+                className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                {camelTesting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Zap className="h-3.5 w-3.5" />
+                )}
+                測試
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                {
+                  label: "即時降價",
+                  url: "https://ca.camelcamelcamel.com/top_drops/feed?t=recent&",
+                },
+                {
+                  label: "每日降價",
+                  url: "https://ca.camelcamelcamel.com/top_drops/feed?t=daily",
+                },
+                {
+                  label: "熱門商品",
+                  url: "https://ca.camelcamelcamel.com/popular.xml?deal=0",
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={camelTesting}
+                  onClick={() => void handleTestCamelRss(preset.url)}
+                  className={`rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
+                    camelTestUrl === preset.url
+                      ? "border-amber-300 bg-amber-50 text-amber-800"
+                      : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <input
+              type="url"
+              value={camelTestUrl}
+              onChange={(e) => setCamelTestUrl(e.target.value)}
+              aria-label="CamelCamelCamel RSS 測試網址"
+              className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+            />
+
+            {camelResult && (
+              <div
+                className={`rounded-xl border p-3 text-xs space-y-2 ${
+                  camelResult.ok
+                    ? "border-emerald-200 bg-emerald-50/60 text-emerald-900"
+                    : "border-rose-200 bg-rose-50/70 text-rose-900"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2 font-medium">
+                  {camelResult.ok ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                  ) : (
+                    <XCircle className="h-4 w-4 text-rose-600 shrink-0" />
+                  )}
+                  <span className="font-mono">
+                    HTTP {camelResult.httpStatus ?? "ERR"}
+                  </span>
+                  <span className="text-[11px] opacity-80">{camelResult.latencyMs}ms</span>
+                  {camelResult.ok && (
+                    <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[11px] text-emerald-800">
+                      RSS {camelResult.itemCount} 筆
+                    </span>
+                  )}
+                  {camelResult.cfRay && (
+                    <span className="font-mono text-[10px] opacity-70">
+                      cf-ray: {camelResult.cfRay}
+                    </span>
+                  )}
+                </div>
+
+                {camelResult.contentType && (
+                  <div className="font-mono text-[11px] opacity-75">
+                    {camelResult.contentType}
+                    {camelResult.server ? ` · ${camelResult.server}` : ""}
+                  </div>
+                )}
+
+                {camelResult.ok && camelResult.sampleItems.length > 0 && (
+                  <ul className="space-y-1 border-t border-emerald-200/70 pt-2 text-[11px]">
+                    {camelResult.sampleItems.slice(0, 3).map((it, idx) => (
+                      <li key={idx} className="truncate">
+                        • {it.title}
+                        {it.pubDate ? (
+                          <span className="ml-1.5 opacity-70">({it.pubDate})</span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {!camelResult.ok && (
+                  <div className="space-y-1 border-t border-rose-200/70 pt-2 text-[11px]">
+                    {camelResult.error && <div className="font-medium">{camelResult.error}</div>}
+                    {camelResult.snippet && (
+                      <pre className="max-h-24 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-white/80 p-2 font-mono text-[10px] text-rose-800">
+                        {camelResult.snippet}
+                      </pre>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         </div>
 
         {/* Right column: Grouped Search, Retention & Auto-Generate Preferences */}
