@@ -106,7 +106,7 @@ export const AmazonTab = memo(function AmazonTab({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="Amazon 分頁設定（Creators API、預設篩選與帖文風格）"
+            title="Amazon 分頁設定（Creators API 與預設篩選）"
             aria-label="Amazon 分頁設定"
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >

@@ -466,8 +466,8 @@ export const FlyerTab = memo(function FlyerTab({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="設定 Flyer 帖文風格與生成風格清單"
-            aria-label="設定 Flyer 帖文風格與生成風格清單"
+            title="帖文風格設定"
+            aria-label="帖文風格設定"
             className="inline-flex sm:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
             <Settings className="h-4 w-4" />
@@ -538,8 +538,8 @@ export const FlyerTab = memo(function FlyerTab({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="設定 Flyer 帖文風格與生成風格清單"
-            aria-label="設定 Flyer 帖文風格與生成風格清單"
+            title="帖文風格設定"
+            aria-label="帖文風格設定"
             className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
             <Settings className="h-4 w-4" />

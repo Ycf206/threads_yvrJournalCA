@@ -7,6 +7,7 @@ import {
   Lock,
   LogOut,
   Newspaper,
+  Palette,
   Plus,
   RefreshCw,
   Rss,
@@ -22,8 +23,10 @@ import type {
   Channel,
   DataSource,
   FlippFlyer,
+  GlobalPostStyleConfig,
   Post,
   PostComposeDraft,
+  PostStyleProfile,
   SystemStatus,
   WalmartClearanceItem,
 } from "../shared/types";
@@ -275,7 +278,7 @@ export function App() {
   const openEventsSettings = useCallback(() => openSettingsSubTab("events"), [openSettingsSubTab]);
   const openAmazonSettings = useCallback(() => openSettingsSubTab("amazon"), [openSettingsSubTab]);
   const openWalmartSettings = useCallback(() => openSettingsSubTab("walmart"), [openSettingsSubTab]);
-  const openFlyerSettings = useCallback(() => openSettingsSubTab("flyer"), [openSettingsSubTab]);
+  const openPostStyleSettings = useCallback(() => openSettingsSubTab("styles"), [openSettingsSubTab]);
 
   async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
@@ -348,48 +351,20 @@ export function App() {
     setRefreshSignal((s) => s + 1);
   }, [loadBootstrap]);
 
-  const handleFeedStyleSaved = useCallback((next: { writingRules: string[] }) => {
-    setStatus((prev) =>
-      prev
-        ? {
-            ...prev,
-            geminiWritingRules: next.writingRules,
-          }
-        : prev
-    );
-  }, []);
-
-  const handleAmazonStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
-    setStatus((prev) =>
-      prev
-        ? { ...prev, amazonStyleReference: nextStyle, amazonWritingRules: nextRules }
-        : prev
-    );
-  }, []);
-
-  const handleWalmartStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
-    setStatus((prev) =>
-      prev
-        ? { ...prev, walmartStyleReference: nextStyle, walmartWritingRules: nextRules }
-        : prev
-    );
-  }, []);
-
-  const handleEventStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
-    setStatus((prev) =>
-      prev
-        ? { ...prev, eventStyleReference: nextStyle, eventWritingRules: nextRules }
-        : prev
-    );
-  }, []);
-
-  const handleFlyerStyleSaved = useCallback((nextStyle: string, nextRules: string[]) => {
-    setStatus((prev) =>
-      prev
-        ? { ...prev, flyerStyleReference: nextStyle, flyerWritingRules: nextRules }
-        : prev
-    );
-  }, []);
+  const handlePostStylesSaved = useCallback(
+    (nextGlobal: GlobalPostStyleConfig, nextProfiles: PostStyleProfile[]) => {
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              globalPostStyle: nextGlobal,
+              postStyleProfiles: nextProfiles,
+            }
+          : prev
+      );
+    },
+    []
+  );
 
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const mobileTabRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
@@ -667,10 +642,19 @@ export function App() {
       onSelect: () => openSettingsSubTab("system"),
     },
     {
+      id: "tab-settings-styles",
+      group: "前往分頁",
+      label: "設定：帖文風格",
+      hint: "整體語調與各類型帖文格式、樣本及規則清單",
+      keywords: "styles format template 帖文 風格 格式 樣本",
+      icon: <Palette className="h-4 w-4" />,
+      onSelect: () => openSettingsSubTab("styles"),
+    },
+    {
       id: "tab-settings-feed",
       group: "前往分頁",
       label: "設定：資訊與資訊源",
-      hint: "管理資訊風格清單、爬蟲來源與頻率",
+      hint: "管理刪除過去天數、過濾清單、爬蟲來源與頻率",
       keywords: "sources rss crawler 資料來源 資訊源 爬蟲 資訊設定",
       icon: <Rss className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("feed"),
@@ -678,9 +662,9 @@ export function App() {
     {
       id: "tab-settings-events",
       group: "前往分頁",
-      label: "設定：活動風格",
-      hint: "活動帖文風格參考與規則清單",
-      keywords: "events settings style 活動 設定",
+      label: "設定：活動",
+      hint: "相同活動跨來源整合設定",
+      keywords: "events settings 活動 設定",
       icon: <CalendarDays className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("events"),
     },
@@ -688,7 +672,7 @@ export function App() {
       id: "tab-settings-amazon",
       group: "前往分頁",
       label: "設定：Amazon",
-      hint: "Creators API、產品搜尋預設篩選與帖文風格",
+      hint: "Creators API 與產品搜尋預設篩選",
       keywords: "amazon settings creators 設定",
       icon: <ShoppingBag className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("amazon"),
@@ -697,19 +681,10 @@ export function App() {
       id: "tab-settings-walmart",
       group: "前往分頁",
       label: "設定：Walmart",
-      hint: "Walmart 清倉預設高折扣門檻與帖文風格",
+      hint: "Walmart 清倉預設高折扣門檻與保存期限",
       keywords: "walmart settings clearance discount 設定 清倉",
       icon: <Store className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("walmart"),
-    },
-    {
-      id: "tab-settings-flyer",
-      group: "前往分頁",
-      label: "設定：Flyers 風格",
-      hint: "Flyer 傳單帖文風格參考與規則清單",
-      keywords: "flyer settings style 傳單 設定",
-      icon: <Tag className="h-4 w-4" />,
-      onSelect: () => openSettingsSubTab("flyer"),
     },
     {
       id: "tab-logs",
@@ -958,7 +933,7 @@ export function App() {
                       refreshSignal={refreshSignal}
                       removedFlyerNotice={removedFlyerNotice}
                       onOpenFlyerEditor={handleOpenFlyerEditor}
-                      onOpenSettings={openFlyerSettings}
+                      onOpenSettings={openPostStyleSettings}
                       notify={notify}
                     />
                   </Suspense>
@@ -992,11 +967,7 @@ export function App() {
                       onSubTabChange={setSettingsSubTab}
                       onRefresh={handleSettingsRefresh}
                       onDataMutated={handleDataMutated}
-                      onFeedStyleSaved={handleFeedStyleSaved}
-                      onAmazonStyleSaved={handleAmazonStyleSaved}
-                      onWalmartStyleSaved={handleWalmartStyleSaved}
-                      onEventStyleSaved={handleEventStyleSaved}
-                      onFlyerStyleSaved={handleFlyerStyleSaved}
+                      onPostStylesSaved={handlePostStylesSaved}
                       notify={notify}
                     />
                   </Suspense>
@@ -1076,6 +1047,7 @@ export function App() {
             key={editorDraft?.feed_item_id ?? "manual"}
             draft={editorDraft}
             channels={channels}
+            postStyleProfiles={status.postStyleProfiles}
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             onClose={() => setEditorOpen(false)}
@@ -1137,7 +1109,6 @@ export function App() {
             key={amazonEditorState.deal?.id || amazonEditorState.deal?.asin || "amazon-manual"}
             deal={amazonEditorState.deal}
             channels={channels}
-            initialStyleReference={status.amazonStyleReference}
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             amazonCreatorsState={status.amazonCreators}

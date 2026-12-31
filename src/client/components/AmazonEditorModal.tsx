@@ -52,7 +52,6 @@ import { useLinkPreview } from "./composer/useLinkPreview";
 interface AmazonEditorModalProps {
   deal: AmazonDeal | null;
   channels: Channel[];
-  initialStyleReference: string;
   username: string | null;
   r2UploadsConfigured: boolean;
   amazonCreatorsState: AmazonCreatorsRuntimeState;
@@ -270,7 +269,6 @@ function readAmazonLinkInFirstReplyPref(): boolean {
 export function AmazonEditorModal({
   deal,
   channels,
-  initialStyleReference,
   username,
   r2UploadsConfigured,
   amazonCreatorsState,
@@ -278,8 +276,6 @@ export function AmazonEditorModal({
   onPublished,
   notify,
 }: AmazonEditorModalProps) {
-  const styleReference = initialStyleReference;
-
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(amazonCreatorsState);
   const [paidLink, setPaidLink] = useState(() => deal?.affiliate_url ?? "");
@@ -681,7 +677,6 @@ export function AmazonEditorModal({
     setGenerating(true);
     try {
       const res = await api.generateAmazonPost({
-        styleReference,
         productTitle: productTitle.trim(),
         productInfo: productInfo.trim(),
         paidLink: cleanPaidLink,

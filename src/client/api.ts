@@ -213,6 +213,7 @@ export const api = {
       includeSourceUrl?: boolean;
       customInstruction?: string;
       currentContent?: string;
+      styleProfileId?: string | null;
       referenceImageKeys?: string[];
     }
   ) =>
@@ -223,6 +224,8 @@ export const api = {
       fileSearchUsed: boolean;
       fileSearchChunks?: number;
       fileSearchSnippets?: string[];
+      styleProfileId?: string | null;
+      styleProfileName?: string | null;
       articleEnriched?: boolean;
       cleanedReferenceImages?: number;
     }>(
@@ -239,6 +242,7 @@ export const api = {
     includeSourceUrl?: boolean;
     customInstruction?: string;
     currentContent?: string;
+    styleProfileId?: string | null;
     referenceImageKeys?: string[];
   }) =>
     request<{
@@ -248,6 +252,8 @@ export const api = {
       fileSearchUsed: boolean;
       fileSearchChunks?: number;
       fileSearchSnippets?: string[];
+      styleProfileId?: string | null;
+      styleProfileName?: string | null;
       cleanedReferenceImages?: number;
     }>("/api/posts/generate-manual", {
       method: "POST",
@@ -632,16 +638,22 @@ export const api = {
       method: "DELETE",
     }),
   generateAmazonPost: (payload: {
-    styleReference: string;
     productTitle?: string;
     productInfo: string;
     paidLink: string;
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
     dealOptions?: AmazonDealOptions;
     structuredFields?: AmazonStructuredFields;
   }) =>
-    request<{ ok: boolean; content: string; model: string }>("/api/amazon/generate", {
+    request<{
+      ok: boolean;
+      content: string;
+      model: string;
+      styleProfileId?: string | null;
+      styleProfileName?: string | null;
+    }>("/api/amazon/generate", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
@@ -657,6 +669,7 @@ export const api = {
     }>;
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
   }) =>
     request<{
       ok: boolean;
@@ -709,8 +722,16 @@ export const api = {
     item: WalmartClearanceItem;
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
   }) =>
-    request<{ ok: boolean; content: string; draft: PostComposeDraft; model: string }>(
+    request<{
+      ok: boolean;
+      content: string;
+      draft: PostComposeDraft;
+      model: string;
+      styleProfileId?: string | null;
+      styleProfileName?: string | null;
+    }>(
       "/api/walmart/generate",
       {
         method: "POST",
@@ -721,6 +742,7 @@ export const api = {
     items: WalmartClearanceItem[];
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
   }) =>
     request<{ ok: boolean; draft: PostComposeDraft; model: string }>(
       "/api/walmart/generate-roundup",

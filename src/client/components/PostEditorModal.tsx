@@ -11,6 +11,7 @@ import {
   Link2,
   Loader2,
   MessageSquarePlus,
+  Palette,
   Plus,
   RotateCcw,
   Send,
@@ -23,6 +24,7 @@ import {
   MAX_THREAD_CHAIN_REPLIES,
   type Channel,
   type PostComposeDraft,
+  type PostStyleProfile,
 } from "../../shared/types";
 import { api } from "../api";
 import { prepareImageForThreads, type ComposerImageItem } from "../imageUpload";
@@ -99,6 +101,7 @@ function clearSavedManualDraft(): void {
 interface PostEditorModalProps {
   draft: PostComposeDraft | null; // null = compose manual new Threads post
   channels: Channel[];
+  postStyleProfiles?: PostStyleProfile[];
   username: string | null;
   r2UploadsConfigured: boolean;
   onClose: () => void;
@@ -112,6 +115,7 @@ interface PostEditorModalProps {
 export function PostEditorModal({
   draft,
   channels,
+  postStyleProfiles,
   username,
   r2UploadsConfigured,
   onClose,
@@ -141,6 +145,10 @@ export function PostEditorModal({
   );
   const [customInstruction, setCustomInstruction] = useState("");
   const [manualSourceText, setManualSourceText] = useState("");
+  const [selectedStyleId, setSelectedStyleId] = useState<string>("");
+  const [appliedStyleName, setAppliedStyleName] = useState<string | null>(
+    draft?.style_profile_name ?? null
+  );
 
   // Collapsible toolbar panel state: Manual mode starts with AI panel open; Feed/Event/Roundup start content-first
   const [activePanel, setActivePanel] = useState<ActiveToolPanel>(() =>
@@ -538,10 +546,12 @@ export function PostEditorModal({
         includeSourceUrl: appendLinkToMainBody,
         customInstruction: trimmedCustom || undefined,
         currentContent: currentDraft || undefined,
+        styleProfileId: selectedStyleId || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
       history.recordVersion(content, res.content);
       setContent(res.content);
+      if (res.styleProfileName) setAppliedStyleName(res.styleProfileName);
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
         geminiRefImagesRef.current = [];
@@ -575,10 +585,14 @@ export function PostEditorModal({
         includeSourceUrl: appendLinkToMainBody,
         customInstruction: effectiveInstruction || undefined,
         currentContent: currentDraft || undefined,
+        styleProfileId: selectedStyleId || undefined,
         referenceImageKeys: refKeys.length > 0 ? refKeys : undefined,
       });
       history.recordVersion(content, res.draft.content);
       setContent(res.draft.content);
+      if (res.styleProfileName || res.draft.style_profile_name) {
+        setAppliedStyleName(res.styleProfileName ?? res.draft.style_profile_name ?? null);
+      }
       if (refKeys.length > 0) {
         setGeminiRefImages([]);
         geminiRefImagesRef.current = [];
@@ -1082,6 +1096,30 @@ export function PostEditorModal({
                   className="hidden"
                   onChange={(e) => void handleRefImageFilesSelected(e.target.files)}
                 />
+
+                {postStyleProfiles && postStyleProfiles.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-indigo-950">
+                      <Palette className="h-3 w-3 text-indigo-600" />
+                      <span>帖文風格</span>
+                    </label>
+                    <select
+                      aria-label="選擇帖文風格"
+                      value={selectedStyleId}
+                      onChange={(e) => setSelectedStyleId(e.target.value)}
+                      className="h-8 sm:h-7 min-w-0 flex-1 rounded-lg border border-indigo-200 bg-white px-2 text-base sm:text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"
+                    >
+                      <option value="">
+                        {appliedStyleName ? `自動（${appliedStyleName}）` : "自動依類型匹配"}
+                      </option>
+                      {postStyleProfiles.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 {isManualMode ? (
                   <div className="space-y-2">

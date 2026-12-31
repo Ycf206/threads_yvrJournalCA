@@ -10,6 +10,8 @@ import {
   WALMART_HISTORY_RETENTION_MAX_DAYS,
   WALMART_MIN_DISCOUNT_MAX,
   formatWalmartFlagZh,
+  sanitizeGlobalPostStyle,
+  sanitizePostStyleProfiles,
   type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
@@ -21,8 +23,10 @@ import {
   type FeedItem,
   type FlippFlyerItem,
   type FrequencyMinutes,
+  type GlobalPostStyleConfig,
   type Post,
   type PostComposeDraft,
+  type PostStyleProfile,
   type SourceConfig,
   type SystemLog,
   type SystemStatus,
@@ -39,7 +43,6 @@ import {
 import { verifyCloudflareAccessRequest } from "./lib/access";
 import { getLogRetentionCutoffIso, pruneExpiredLogs, writeLog } from "./lib/logger";
 import {
-  clearSettingsCache,
   getAllSettings,
   getCachedSettings,
   getEffectiveThreadsToken,
@@ -407,7 +410,8 @@ async function buildSystemStatusFromData(
     geminiModel: settings.gemini_model,
     geminiThinkingLevel: settings.gemini_thinking_level,
     geminiDefaultMaxLength: settings.gemini_default_max_length,
-    geminiWritingRules: settings.gemini_writing_rules,
+    globalPostStyle: settings.global_post_style,
+    postStyleProfiles: settings.post_style_profiles,
     geminiFileSearch: {
       storeName: settings.gemini_file_search_store_name,
       syncedAt: settings.gemini_file_search_synced_at,
@@ -417,8 +421,6 @@ async function buildSystemStatusFromData(
       lastError: settings.gemini_file_search_last_error,
     },
     publishedPostsCount,
-    amazonStyleReference: settings.amazon_style_reference,
-    amazonWritingRules: settings.amazon_writing_rules,
     amazonSearchDefaultCategory: settings.amazon_search_default_category,
     amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
     amazonHistoryRetentionDays: settings.amazon_history_retention_days,
@@ -432,12 +434,6 @@ async function buildSystemStatusFromData(
     }),
     walmartDefaultMinDiscount: settings.walmart_default_min_discount,
     walmartHistoryRetentionDays: settings.walmart_history_retention_days,
-    walmartStyleReference: settings.walmart_style_reference,
-    walmartWritingRules: settings.walmart_writing_rules,
-    eventStyleReference: settings.event_style_reference,
-    eventWritingRules: settings.event_writing_rules,
-    flyerStyleReference: settings.flyer_style_reference,
-    flyerWritingRules: settings.flyer_writing_rules,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -757,9 +753,8 @@ app.put("/api/settings", async (c) => {
     geminiModel: string;
     geminiThinkingLevel: string;
     geminiDefaultMaxLength: number;
-    geminiWritingRules: string[];
-    amazonStyleReference: string;
-    amazonWritingRules: string[];
+    globalPostStyle: GlobalPostStyleConfig;
+    postStyleProfiles: PostStyleProfile[];
     amazonSearchDefaultCategory: string;
     amazonSearchDefaultMinDiscount: number;
     amazonHistoryRetentionDays: number;
@@ -767,12 +762,6 @@ app.put("/api/settings", async (c) => {
     amazonCreatorsEnabled: boolean;
     walmartDefaultMinDiscount: number;
     walmartHistoryRetentionDays: number;
-    walmartStyleReference: string;
-    walmartWritingRules: string[];
-    eventStyleReference: string;
-    eventWritingRules: string[];
-    flyerStyleReference: string;
-    flyerWritingRules: string[];
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }> | null;
@@ -845,22 +834,13 @@ app.put("/api/settings", async (c) => {
     const capped = Math.max(120, Math.min(490, Math.floor(body.geminiDefaultMaxLength)));
     updates.push(["gemini_default_max_length", String(capped)]);
   }
-  if (Array.isArray(body.geminiWritingRules)) {
-    const cleaned = body.geminiWritingRules
-      .map((r) => String(r).trim().slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 30);
-    updates.push(["gemini_writing_rules", JSON.stringify(cleaned)]);
+  if (body.globalPostStyle && typeof body.globalPostStyle === "object") {
+    const cleanedGlobal = sanitizeGlobalPostStyle(body.globalPostStyle);
+    updates.push(["post_global_style", JSON.stringify(cleanedGlobal)]);
   }
-  if (typeof body.amazonStyleReference === "string") {
-    updates.push(["amazon_style_reference", body.amazonStyleReference.slice(0, 4000)]);
-  }
-  if (Array.isArray(body.amazonWritingRules)) {
-    const cleaned = body.amazonWritingRules
-      .map((r) => String(r).trim().slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 30);
-    updates.push(["amazon_writing_rules", JSON.stringify(cleaned)]);
+  if (Array.isArray(body.postStyleProfiles)) {
+    const cleanedProfiles = sanitizePostStyleProfiles(body.postStyleProfiles);
+    updates.push(["post_style_profiles", JSON.stringify(cleanedProfiles)]);
   }
   if (typeof body.amazonSearchDefaultCategory === "string") {
     const cat = body.amazonSearchDefaultCategory.trim();
@@ -920,36 +900,6 @@ app.put("/api/settings", async (c) => {
     );
     updatedWalmartHistoryRetentionDays = normalized;
     updates.push(["walmart_history_retention_days", String(normalized)]);
-  }
-  if (typeof body.walmartStyleReference === "string") {
-    updates.push(["walmart_style_reference", body.walmartStyleReference.slice(0, 4000)]);
-  }
-  if (Array.isArray(body.walmartWritingRules)) {
-    const cleaned = body.walmartWritingRules
-      .map((r) => String(r).trim().slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 30);
-    updates.push(["walmart_writing_rules", JSON.stringify(cleaned)]);
-  }
-  if (typeof body.eventStyleReference === "string") {
-    updates.push(["event_style_reference", body.eventStyleReference.slice(0, 4000)]);
-  }
-  if (Array.isArray(body.eventWritingRules)) {
-    const cleaned = body.eventWritingRules
-      .map((r) => String(r).trim().slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 30);
-    updates.push(["event_writing_rules", JSON.stringify(cleaned)]);
-  }
-  if (typeof body.flyerStyleReference === "string") {
-    updates.push(["flyer_style_reference", body.flyerStyleReference.slice(0, 4000)]);
-  }
-  if (Array.isArray(body.flyerWritingRules)) {
-    const cleaned = body.flyerWritingRules
-      .map((r) => String(r).trim().slice(0, 300))
-      .filter(Boolean)
-      .slice(0, 30);
-    updates.push(["flyer_writing_rules", JSON.stringify(cleaned)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);
@@ -1497,6 +1447,7 @@ app.post("/api/feed/:id/generate", async (c) => {
     includeSourceUrl?: boolean;
     customInstruction?: string;
     currentContent?: string;
+    styleProfileId?: string | null;
     referenceImageKeys?: string[];
   };
 
@@ -1506,7 +1457,7 @@ app.post("/api/feed/:id/generate", async (c) => {
   const preQueries: D1PreparedStatement[] = [
     c.env.DB.prepare(
       `SELECT f.*, ds.name AS source_name, ds.type AS source_type, ds.url AS source_feed_url,
-              ds.channel_id AS source_channel_id
+              ds.channel_id AS source_channel_id, ds.category AS source_category
        FROM feed_items f
        LEFT JOIN data_sources ds ON ds.id = f.source_id
        WHERE f.id = ? AND f.is_deleted = 0`
@@ -1524,7 +1475,11 @@ app.post("/api/feed/:id/generate", async (c) => {
 
   const rawItem =
     (dbBatchRes[0].results[0] as unknown as
-      | (FeedItem & { source_feed_url?: string | null; source_channel_id?: string | null })
+      | (FeedItem & {
+          source_feed_url?: string | null;
+          source_channel_id?: string | null;
+          source_category?: string | null;
+        })
       | undefined) ?? null;
   if (!rawItem) {
     return c.json({ error: "找不到指定的資訊項目" }, 404);
@@ -1801,6 +1756,8 @@ app.post("/api/feed/:id/generate", async (c) => {
       currentContent: body.currentContent,
       articleEnriched,
       isEvent: isEventItem,
+      sourceCategory: rawItem.source_category ?? null,
+      styleProfileId: body.styleProfileId ?? null,
       referenceImages: refBundle.images,
       preloadedSettings,
     });
@@ -1902,6 +1859,8 @@ app.post("/api/feed/:id/generate", async (c) => {
       fileSearchChunks: generated.fileSearchChunks,
       fileSearchSnippets: generated.fileSearchSnippets,
       articleEnriched,
+      style_profile_id: generated.styleProfileId ?? null,
+      style_profile_name: generated.styleProfileName ?? null,
     };
 
     return c.json({
@@ -1911,6 +1870,8 @@ app.post("/api/feed/:id/generate", async (c) => {
       fileSearchUsed: generated.fileSearchUsed,
       fileSearchChunks: generated.fileSearchChunks,
       fileSearchSnippets: generated.fileSearchSnippets,
+      styleProfileId: generated.styleProfileId ?? null,
+      styleProfileName: generated.styleProfileName ?? null,
       articleEnriched,
       cleanedReferenceImages,
     });
@@ -3021,6 +2982,7 @@ app.post("/api/posts/generate-manual", async (c) => {
     includeSourceUrl?: boolean;
     customInstruction?: string;
     currentContent?: string;
+    styleProfileId?: string | null;
     referenceImageKeys?: string[];
   };
 
@@ -3103,6 +3065,8 @@ app.post("/api/posts/generate-manual", async (c) => {
       customInstruction: body.customInstruction,
       currentContent: body.currentContent,
       articleEnriched: false,
+      isManual: true,
+      styleProfileId: body.styleProfileId ?? null,
       referenceImages: refBundle.images,
       preloadedSettings,
     });
@@ -3117,6 +3081,8 @@ app.post("/api/posts/generate-manual", async (c) => {
       fileSearchUsed: generated.fileSearchUsed,
       fileSearchChunks: generated.fileSearchChunks,
       fileSearchSnippets: generated.fileSearchSnippets,
+      styleProfileId: generated.styleProfileId ?? null,
+      styleProfileName: generated.styleProfileName ?? null,
       cleanedReferenceImages,
     });
   } catch (err) {
@@ -3283,12 +3249,12 @@ app.delete("/api/amazon/history/:id", async (c) => {
 
 app.post("/api/amazon/generate", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
-    styleReference?: string;
     productTitle?: string;
     productInfo?: string;
     paidLink?: string;
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
     dealOptions?: AmazonDealOptions;
     structuredFields?: AmazonStructuredFields;
   };
@@ -3321,7 +3287,6 @@ app.post("/api/amazon/generate", async (c) => {
     return c.json({ error: "請輸入 Amazon 產品標題、價格資訊或商品重點" }, 400);
   }
 
-  const styleReference = (body.styleReference ?? "").slice(0, 4000);
   const paidLink = body.paidLink?.trim() ?? "";
   const dealOptions: AmazonDealOptions | undefined =
     body.dealOptions && typeof body.dealOptions === "object"
@@ -3336,32 +3301,24 @@ app.post("/api/amazon/generate", async (c) => {
         }
       : undefined;
 
-  // Persist style reference + load settings + optional channel in a single D1 batch round-trip
-  const nowIso = new Date().toISOString();
+  // Load settings + optional channel in a single D1 batch round-trip
   const batchStmts: D1PreparedStatement[] = [
-    c.env.DB.prepare(
-      `INSERT INTO system_settings (key, value, updated_at)
-       VALUES ('amazon_style_reference', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
-    ).bind(styleReference, nowIso),
     c.env.DB.prepare(`SELECT key, value FROM system_settings`),
   ];
   if (body.channelId) {
     batchStmts.push(c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`).bind(body.channelId));
   }
   const dbBatch = await c.env.DB.batch(batchStmts);
-  clearSettingsCache(c.env.DB);
   const preloadedSettings = parseSettingsRows(
-    (dbBatch[1].results as unknown as Array<{ key: string; value: string }>) ?? [],
+    (dbBatch[0].results as unknown as Array<{ key: string; value: string }>) ?? [],
     c.env
   );
   const channel = body.channelId
-    ? ((dbBatch[2]?.results[0] as unknown as Channel | undefined) ?? null)
+    ? ((dbBatch[1]?.results[0] as unknown as Channel | undefined) ?? null)
     : null;
 
   try {
     const generated = await generateAmazonPostWithGemini(c.env.DB, c.env, {
-      styleReference,
       productTitle,
       productInfo,
       paidLink,
@@ -3369,12 +3326,15 @@ app.post("/api/amazon/generate", async (c) => {
       customInstruction: body.customInstruction,
       dealOptions,
       structuredFields,
+      styleProfileId: body.styleProfileId ?? null,
       preloadedSettings,
     });
     return c.json({
       ok: true,
       content: generated.content,
       model: generated.model,
+      styleProfileId: generated.styleProfileId ?? null,
+      styleProfileName: generated.styleProfileName ?? null,
     });
   } catch (err) {
     return c.json(
@@ -3398,6 +3358,7 @@ app.post("/api/amazon/generate-roundup", async (c) => {
     }>;
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
   } | null;
 
   const rawItems = Array.isArray(body?.items) ? body!.items : [];
@@ -3418,20 +3379,19 @@ app.post("/api/amazon/generate-roundup", async (c) => {
   ]);
 
   const productLines = items.map((it, idx) => {
-    const pricePart = it.priceDisplay ? `現價 ${it.priceDisplay}` : "";
     const origPart = it.savingBasisDisplay ? `原價 ${it.savingBasisDisplay}` : "";
     const discPart =
       typeof it.savingsPercentage === "number" && it.savingsPercentage > 0
         ? `${Math.round(it.savingsPercentage)}% OFF`
         : "";
-    const meta = [pricePart, origPart, discPart].filter(Boolean).join(" / ");
+    const meta = [origPart, discPart].filter(Boolean).join(" / ");
     return `${idx + 1}. ${it.title?.trim() || it.asin} ${meta ? `（${meta}）` : ""}`.trim();
   });
 
   const roundupInstruction = [
     `這是一篇「Amazon.ca 精選 ${items.length} 件限時特價合輯」主帖文。`,
-    `請用簡潔、吸睛的香港繁體中文口語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選商品的中文簡稱、重點亮點與折後價／折扣幅度。`,
-    `所有商品購買連結會自動放在串文回覆中，主帖文結尾可自然提醒讀者「各商品連結放咗喺留言👇」，主帖文內不要放任何網址。`,
+    `請用簡潔自然的繁體中文書面語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選商品的中文簡稱、重點亮點、原價與折扣幅度（切勿顯示折後現價）。`,
+    `所有商品購買連結會自動放在串文回覆中，主帖文結尾可自然提醒讀者「各商品連結已附於下方留言👇」，主帖文內不要放任何網址。`,
     body?.customInstruction?.trim() || "",
   ]
     .filter(Boolean)
@@ -3439,12 +3399,12 @@ app.post("/api/amazon/generate-roundup", async (c) => {
 
   try {
     const generated = await generateAmazonPostWithGemini(c.env.DB, c.env, {
-      styleReference: settings.amazon_style_reference,
       productTitle: `Amazon.ca 精選 ${items.length} 件限時優惠合輯`,
       productInfo: productLines.join("\n"),
       paidLink: "",
       channel,
       customInstruction: roundupInstruction,
+      styleProfileId: body?.styleProfileId ?? null,
       preloadedSettings: settings,
     });
 
@@ -3573,6 +3533,7 @@ app.post("/api/walmart/generate", async (c) => {
     item?: Partial<WalmartClearanceItem>;
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
   } | null;
 
   const item = body?.item;
@@ -3593,8 +3554,10 @@ app.post("/api/walmart/generate", async (c) => {
 
   const infoLines: string[] = [];
   if (item?.brand) infoLines.push(`品牌：${item.brand}`);
-  if (item?.priceDisplay) infoLines.push(`清倉現價：${item.priceDisplay} CAD`);
   if (item?.wasPriceDisplay) infoLines.push(`原價：${item.wasPriceDisplay} CAD`);
+  else if (item?.priceDisplay && !(typeof item?.discountPercent === "number" && item.discountPercent > 0)) {
+    infoLines.push(`價格：${item.priceDisplay} CAD`);
+  }
   if (typeof item?.discountPercent === "number" && item.discountPercent > 0) {
     const saved = item?.savingsDisplay ? `（省 ${item.savingsDisplay}）` : "";
     infoLines.push(`折扣幅度：${Math.round(item.discountPercent)}% OFF${saved}`);
@@ -3622,6 +3585,7 @@ app.post("/api/walmart/generate", async (c) => {
       productUrl: productUrl ?? undefined,
       channel,
       customInstruction: body?.customInstruction,
+      styleProfileId: body?.styleProfileId ?? null,
       preloadedSettings: settings,
     });
 
@@ -3637,6 +3601,8 @@ app.post("/api/walmart/generate", async (c) => {
       topic_tag: channel?.default_topic_tag || DEFAULT_TOPIC_TAG,
       source_url: productUrl,
       include_source_url: false,
+      style_profile_id: generated.styleProfileId ?? null,
+      style_profile_name: generated.styleProfileName ?? null,
       walmart_publish: {
         source_type: "clearance",
         product_title: title,
@@ -3650,6 +3616,8 @@ app.post("/api/walmart/generate", async (c) => {
       content: generated.content,
       draft,
       model: generated.model,
+      styleProfileId: generated.styleProfileId ?? null,
+      styleProfileName: generated.styleProfileName ?? null,
     });
   } catch (err) {
     return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -3661,6 +3629,7 @@ app.post("/api/walmart/generate-roundup", async (c) => {
     items?: Array<Partial<WalmartClearanceItem>>;
     channelId?: string | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
   } | null;
 
   const rawItems = Array.isArray(body?.items) ? body!.items : [];
@@ -3680,19 +3649,18 @@ app.post("/api/walmart/generate-roundup", async (c) => {
     null;
 
   const productLines = items.map((it, idx) => {
-    const pricePart = it.priceDisplay ? `現價 ${it.priceDisplay}` : "";
     const origPart = it.wasPriceDisplay ? `原價 ${it.wasPriceDisplay}` : "";
     const discPart =
       typeof it.discountPercent === "number" && it.discountPercent > 0
         ? `${Math.round(it.discountPercent)}% OFF`
         : "";
-    const meta = [pricePart, origPart, discPart].filter(Boolean).join(" / ");
+    const meta = [origPart, discPart].filter(Boolean).join(" / ");
     return `${idx + 1}. ${it.title?.trim()} ${meta ? `（${meta}）` : ""}`.trim();
   });
 
   const roundupInstruction = [
     `這是一篇「Walmart Canada 精選 ${items.length} 件清倉特價合輯」主帖文。`,
-    `請用簡潔、吸睛的繁體中文書面語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選清倉商品的中文簡稱、折後價與折扣幅度。`,
+    `請用簡潔自然的繁體中文書面語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選清倉商品的中文簡稱、原價與折扣幅度（切勿顯示折後現價）。`,
     `所有商品連結會自動放在串文回覆中，主帖文結尾可自然提醒讀者「各商品連結已附於下方留言👇」，主帖文內不要放任何網址。`,
     body?.customInstruction?.trim() || "",
   ]
@@ -3705,6 +3673,7 @@ app.post("/api/walmart/generate-roundup", async (c) => {
       productInfo: productLines.join("\n"),
       channel,
       customInstruction: roundupInstruction,
+      styleProfileId: body?.styleProfileId ?? null,
       preloadedSettings: settings,
     });
 
@@ -4096,6 +4065,7 @@ app.post("/api/flyers/:id/generate", async (c) => {
     }>;
     includeSourceUrl?: boolean;
     sourceUrl?: string;
+    styleProfileId?: string | null;
   };
 
   const dbBatchRes = await c.env.DB.batch([
@@ -4160,6 +4130,7 @@ app.post("/api/flyers/:id/generate", async (c) => {
       channel,
       includeSourceUrl,
       sourceUrl,
+      styleProfileId: body.styleProfileId ?? null,
       preloadedSettings,
     });
 
@@ -4168,6 +4139,8 @@ app.post("/api/flyers/:id/generate", async (c) => {
       content: generated.content,
       channelId: channel?.id ?? null,
       model: generated.model,
+      styleProfileId: generated.styleProfileId ?? null,
+      styleProfileName: generated.styleProfileName ?? null,
     });
   } catch (err) {
     return c.json(

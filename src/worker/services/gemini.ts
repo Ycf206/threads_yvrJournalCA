@@ -1,11 +1,15 @@
 import {
   DEFAULT_TOPIC_TAG,
   GEMINI_MODELS,
+  inferFeedStyleTargetType,
+  resolvePostStyleProfile,
   type AmazonDealOptions,
   type AmazonStructuredFields,
   type Channel,
   type FeedItem,
   type FlippFlyerItem,
+  type GlobalPostStyleConfig,
+  type PostStyleProfile,
   type ThinkingLevel,
 } from "../../shared/types";
 import { computeAmazonDealMetrics } from "../../shared/amazonPromo";
@@ -40,6 +44,8 @@ export interface GeneratedPostResult {
   fileSearchUsed: boolean;
   fileSearchChunks: number;
   fileSearchSnippets: string[];
+  styleProfileId?: string | null;
+  styleProfileName?: string | null;
 }
 
 type GeminiContentPart =
@@ -84,17 +90,85 @@ function cleanRulesList(rules?: string[]): string[] {
   return (rules ?? []).map((r) => r.trim()).filter(Boolean);
 }
 
-function appendRuleListSection(lines: string[], heading: string, rules?: string[]): void {
-  const cleaned = cleanRulesList(rules);
-  if (cleaned.length === 0) return;
-  lines.push(heading);
-  cleaned.forEach((rule, idx) => {
+function appendGlobalStyleBlock(
+  lines: string[],
+  globalStyle?: GlobalPostStyleConfig | null
+): void {
+  if (!globalStyle) return;
+  const tone = (globalStyle.tone ?? "").trim();
+  const rules = cleanRulesList(globalStyle.rules);
+  if (!tone && rules.length === 0) return;
+
+  lines.push("【整體帖文風格（所有帖文一律適用）】");
+  if (tone) {
+    lines.push(`整體語調：${tone}`);
+  }
+  rules.forEach((rule, idx) => {
     lines.push(`${idx + 1}. ${rule}`);
   });
+  lines.push("");
+}
+
+function appendPostStyleProfileBlock(
+  lines: string[],
+  options: {
+    profile?: PostStyleProfile | null;
+    fallbackStyle?: string;
+    formatIntro?: string;
+  }
+): void {
+  const profile = options.profile;
+  if (!profile) {
+    if (options.fallbackStyle) {
+      lines.push(options.fallbackStyle, "");
+    }
+    return;
+  }
+
+  const fmt = profile.format.trim();
+  const sample = profile.sample.trim();
+  const rules = cleanRulesList(profile.rules);
+
+  lines.push(`【套用帖文風格：${profile.name}（最高優先，請嚴格遵守格式與規則）】`);
+
+  if (fmt) {
+    lines.push(
+      options.formatIntro ??
+        "請嚴格依照下方「格式」的結構、換行分段、符號／Emoji 習慣與元素順序撰寫（開頭【XX台】與文末連結由系統自動加上，正文請勿重複輸出）：",
+      "",
+      "=== 格式 ===",
+      fmt,
+      "============",
+      ""
+    );
+  }
+
+  if (sample) {
+    lines.push(
+      "請模仿下方「樣本」的語氣、段落節奏、標點與排版，嚴禁抄襲樣本中的舊事實、舊名稱、舊價格或舊網址：",
+      "",
+      "=== 樣本 ===",
+      sample,
+      "============",
+      ""
+    );
+  }
+
+  if (!fmt && !sample && options.fallbackStyle) {
+    lines.push(options.fallbackStyle, "");
+  }
+
+  if (rules.length > 0) {
+    lines.push(`【${profile.name} 生成風格清單（最高優先，請逐條嚴格遵守）】：`);
+    rules.forEach((rule, idx) => {
+      lines.push(`${idx + 1}. ${rule}`);
+    });
+    lines.push("");
+  }
 }
 
 function buildCurrentYearDateRule(year: number): string {
-  return `【日期年份規則（嚴格遵守）】：今年為 ${year} 年。凡原文日期、活動日期或優惠期屬於今年（${year} 年），請一律不要加上年份，只寫月與日（例如寫「12 月 19 日」或「12 月 19 日至 22 日」，切勿寫成「${year} 年 12 月 19 日」）；僅在日期屬於其他年份（如跨年至 ${year + 1} 年）時才標示年份。`;
+  return `【日期年份規則】：今年為 ${year} 年。若上方套用風格對日期格式另有指定（例如 yyyy-MM-dd），請優先依該格式；否則凡日期屬於今年（${year} 年）可僅寫月與日（如「12 月 19 日」），跨年或非今年日期才標示年份。`;
 }
 
 function buildChannelPrefixRule(channel: Channel | null): string {
@@ -110,33 +184,6 @@ function buildLengthBudgetRule(
 ): string {
   const softTarget = Math.max(70, Math.floor(maxBodyLength * softRatio));
   return `【字數與完整收尾（嚴格遵守）】：請將正文控制在約 ${softTarget} 字元以內、絕對不可超過 ${maxBodyLength} 字元（${suffixHint}）。請務必完整收尾每一句話與每一項條列，寧可精簡措辭或精選重點，嚴禁寫到一半斷尾或使用省略號（...／…）。`;
-}
-
-function appendStyleReferenceBlock(
-  lines: string[],
-  options: {
-    reference: string;
-    heading: string;
-    intro: string;
-    dividerLabel: string;
-    fallbackStyle: string;
-  }
-): void {
-  const ref = options.reference.trim();
-  if (ref) {
-    const bar = "=".repeat(Math.max(16, options.dividerLabel.length * 2 + 8));
-    lines.push(
-      options.heading,
-      options.intro,
-      "",
-      `=== ${options.dividerLabel} ===`,
-      ref,
-      bar,
-      ""
-    );
-  } else {
-    lines.push(options.fallbackStyle, "");
-  }
 }
 
 /**
@@ -625,9 +672,8 @@ export function buildGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
   useFileSearch?: boolean;
-  writingRules?: string[];
-  eventStyleReference?: string;
-  eventWritingRules?: string[];
+  globalStyle?: GlobalPostStyleConfig | null;
+  styleProfile?: PostStyleProfile | null;
   hasCustomInstruction?: boolean;
   hasCurrentDraft?: boolean;
   isEvent?: boolean;
@@ -635,93 +681,79 @@ export function buildGeminiSystemInstruction(params: {
 }): string {
   const year = params.currentYear ?? getCurrentVancouverYear();
 
-  // Event Tab: strictly isolated to Event Style Reference + Event Writing Rules (never Feed rules or File Search)
   if (params.isEvent) {
-    const eventRef = (params.eventStyleReference ?? "").trim();
     const lines: string[] = [
       "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫大溫哥華本地活動資訊帖文。",
+      "",
     ];
 
     if (params.hasCustomInstruction) {
       lines.push(
         "【最高優先規則 — 嚴格執行本次額外／修改指令】",
         params.hasCurrentDraft
-          ? "使用者提供了【目前編輯中的上一版草稿】與【本次最高優先修改／額外指令】。請直接以原文完整內容為事實依據，針對上一版草稿執行使用者的每一項修改或補充要求。當本次指令與活動風格範例的篇幅或排版習慣衝突時，一律以本次指令為最高優先，切勿交出與上一版雷同的結果。"
-          : "使用者提供了【本次最高優先修改／額外指令】。當本次指令與活動風格範例衝突時，一律以本次指令為最高優先，務必完整落實。",
+          ? "使用者提供了【目前編輯中的上一版草稿】與【本次最高優先修改／額外指令】。請直接以原文完整內容為事實依據，針對上一版草稿執行使用者的每一項修改或補充要求。當本次指令與風格範本的篇幅或排版習慣衝突時，一律以本次指令為最高優先，切勿交出與上一版雷同的結果。"
+          : "使用者提供了【本次最高優先修改／額外指令】。當本次指令與風格範本衝突時，一律以本次指令為最高優先，務必完整落實。",
         ""
       );
     }
 
-    appendStyleReferenceBlock(lines, {
-      reference: eventRef,
-      heading: "【首要任務 — 嚴格依照下方「活動帖文風格參考」統一排版撰寫】",
-      intro:
-        "請仔細模仿以下提供的活動帖文風格參考（包含排版結構、換行分段、開頭格式、符號／Emoji 運用與收尾方式），確保所有活動帖文保持一致統一的風格，切勿套用其他不相關範本或過往其他類型帖文：",
-      dividerLabel: "活動帖文風格參考",
+    appendGlobalStyleBlock(lines, params.globalStyle);
+    appendPostStyleProfileBlock(lines, {
+      profile: params.styleProfile,
       fallbackStyle:
         "【寫作風格】：請以流暢自然的繁體中文書面語撰寫，清楚呈現溫哥華本地活動亮點與實用參加資訊，真誠自然不浮誇。",
     });
 
     lines.push(
       "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如日期時段、場地地址、票價、品牌／主辦單位與參加方式）；嚴禁憑空捏造原文未提及的數字或細節。",
-      "【活動帖文必備基本資料（嚴格遵守）】：這是一篇活動資訊帖文，內容必須清楚包含活動的三大基本資料（若上方「活動帖文風格參考」或下方「活動帖文生成風格清單」已有指定排版格式，請依該格式呈現）：",
-      `1. 日期：明確寫出活動日期或起訖日期範圍（今年為 ${year} 年；請完整保留年份並嚴格依照上方「活動帖文風格參考」與下方「活動帖文生成風格清單」指定的日期格式呈現，切勿自行省略年份）。`,
+      "【活動帖文必備基本資料（嚴格遵守）】：這是一篇活動資訊帖文，內容必須清楚包含活動的基本資料（依上方套用風格格式呈現）：",
+      `1. 日期：明確寫出活動日期或起訖日期範圍（今年為 ${year} 年；請完整保留年份並依上方套用風格指定的日期格式呈現，切勿自行省略年份）。`,
       "2. 時間：若原文或活動資料有提供開始時間、開放時段或場次時間，務必明確寫出；若為全天活動請註明；若原文確實未註明具體時間，則切勿憑空捏造。",
       "3. 地點：明確寫出活動場地名稱、地址或所在城市區域（依原文資訊準確呈現）。",
-      ""
-    );
-
-    if (eventRef) {
-      lines.push(
-        "【風格與符號】：請嚴格跟隨上方「活動帖文風格參考」與下方「活動帖文生成風格清單」的篇幅及符號／Emoji 使用習慣，切勿自行加入與風格參考不符的問候語或格式。"
-      );
-    }
-
-    lines.push(
+      "",
       buildChannelPrefixRule(params.channel),
       buildLengthBudgetRule(
         params.maxBodyLength,
         "系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元"
       ),
-      "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。"
+      "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。",
+      PLAIN_TEXT_OUTPUT_FOOTER
     );
-
-    appendRuleListSection(
-      lines,
-      "【活動帖文生成風格清單（最高優先，請逐條嚴格遵守）】：",
-      params.eventWritingRules
-    );
-
-    lines.push(PLAIN_TEXT_OUTPUT_FOOTER);
     return lines.join("\n");
   }
 
-  // Feed Tab (including Manual New Post): uses Feed writing rules + Gemini File Search past-posts corpus
+  // Feed Tab & Manual New Post: Global Style + Matched Post Style Profile + optional File Search corpus
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者。",
+    "",
   ];
 
   if (params.hasCustomInstruction) {
     lines.push(
       "【最高優先規則 — 嚴格執行本次額外／修改指令】",
       params.hasCurrentDraft
-        ? "使用者提供了【目前編輯中的上一版草稿】與【本次最高優先修改／額外指令】。請直接以原文完整內容為事實依據，針對上一版草稿執行使用者的每一項修改或補充要求（例如補充機票價格、原價對比、日期、改條列或縮短篇幅）。當本次指令與過往風格範例的字數或排版習慣衝突時，一律以本次指令為最高優先，切勿交出與上一版雷同的結果。"
-        : "使用者提供了【本次最高優先修改／額外指令】。當本次指令與過往風格範例的字數或排版習慣衝突時，一律以本次指令為最高優先，務必完整落實。",
+        ? "使用者提供了【目前編輯中的上一版草稿】與【本次最高優先修改／額外指令】。請直接以原文完整內容為事實依據，針對上一版草稿執行使用者的每一項修改或補充要求（例如補充機票價格、原價對比、日期、改條列或縮短篇幅）。當本次指令與風格範本的字數或排版習慣衝突時，一律以本次指令為最高優先，切勿交出與上一版雷同的結果。"
+        : "使用者提供了【本次最高優先修改／額外指令】。當本次指令與風格範本衝突時，一律以本次指令為最高優先，務必完整落實。",
       ""
     );
   }
 
+  appendGlobalStyleBlock(lines, params.globalStyle);
+  appendPostStyleProfileBlock(lines, {
+    profile: params.styleProfile,
+  });
+
   lines.push(
-    "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如確切價格、原價對比、折扣幅度、日期時段、城市地點、航空／品牌名稱與訂購方式）；嚴禁憑空捏造原文未提及的數字或細節，亦勿在原文已有具體數據時僅用空泛字眼帶過。",
+    "【事實與數據準確性】：請從原文中提取並保留具體可驗證的事實與數字（例如確切價格、原價對比、折扣幅度、日期時段、城市地點、地址、航空／品牌名稱與訂購方式）；嚴禁憑空捏造原文未提及的數字或細節，亦勿在原文已有具體數據時僅用空泛字眼帶過。",
     ""
   );
 
-  // Managed RAG style retrieval via Gemini File Search (exclusively for Feed/Manual posts)
+  // Managed RAG style retrieval via Gemini File Search (secondary account tone reference for Feed/Manual)
   if (params.useFileSearch) {
     const channelHint = params.channel ? `（特別參考「${params.channel.name}」的過往寫法）` : "";
     lines.push(
-      "【帳號語感與排版風格參考（Gemini File Search 語料庫）】",
-      `你已連接本帳號「@yvr_journal.ca」的過往 Threads 帖文語料庫。請先透過 File Search 檢索與本次主題或目標分台最相關的過往帖文${channelHint}，學習本帳號真實的用詞口吻、繁體中文表達、空行節奏、標點習慣與自然收尾方式，讓新帖文像同一位作者所寫（勿套用制式範本或硬塞無關的結尾提問，亦嚴禁將過往帖文的舊事實、舊日期或舊網址混入本次新聞內容）；若「本次最高優先指令」要求補充更多數據或調整格式，請優先滿足本次要求。`,
+      "【帳號語感輔助參考（Gemini File Search 語料庫）】",
+      `你已連接本帳號「@yvr_journal.ca」的過往 Threads 帖文語料庫，可透過 File Search 輔助參考過往用詞與口吻${channelHint}（嚴禁混入過往帖文的舊事實、舊日期或舊網址）。若過往帖文與上方「套用帖文風格」或「整體帖文風格」衝突（例如指定無 Emoji、指定地點結尾格式等），一律以上方設定的風格與規則為最高優先。`,
       ""
     );
   }
@@ -733,16 +765,9 @@ export function buildGeminiSystemInstruction(params: {
       params.maxBodyLength,
       "系統會另外加上分台前綴與連結，確保總長 ≤ 500 字元"
     ),
-    "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。"
+    "【連結與標籤】：請勿在正文中附上網址連結（系統會依選項自動附加），亦勿堆砌 #hashtag。",
+    PLAIN_TEXT_OUTPUT_FOOTER
   );
-
-  appendRuleListSection(
-    lines,
-    "【資訊帖文生成風格清單（請逐條嚴格遵守）】：",
-    params.writingRules
-  );
-
-  lines.push(PLAIN_TEXT_OUTPUT_FOOTER);
   return lines.join("\n");
 }
 
@@ -816,6 +841,9 @@ export async function generateThreadsPostWithGemini(
     currentContent?: string;
     articleEnriched?: boolean;
     isEvent?: boolean;
+    isManual?: boolean;
+    sourceCategory?: string | null;
+    styleProfileId?: string | null;
     referenceImages?: GeminiReferenceImage[];
     preloadedSettings?: SettingsMap;
   }
@@ -837,9 +865,19 @@ export async function generateThreadsPostWithGemini(
   const cleanCurrentContent = params.currentContent?.trim() ?? "";
   const isEventPost = Boolean(params.isEvent || params.item.is_event === 1);
 
-  // Strict per-tab style isolation:
-  // - Events tab uses ONLY event_style_reference + event_writing_rules (never File Search)
-  // - Feed tab uses gemini_writing_rules + always-on Gemini File Search past-posts corpus
+  const targetType = inferFeedStyleTargetType({
+    isEvent: isEventPost,
+    isManual: params.isManual,
+    channelName: params.channel?.name,
+    channelSlug: params.channel?.slug,
+    sourceCategory: params.sourceCategory,
+  });
+  const profile = resolvePostStyleProfile(
+    settings.post_style_profiles,
+    targetType,
+    params.styleProfileId
+  );
+
   const fileSearchStore = !isEventPost
     ? await resolveFileSearchStoreForGeneration(db, env, settings)
     : null;
@@ -848,9 +886,8 @@ export async function generateThreadsPostWithGemini(
     maxBodyLength,
     channel: params.channel,
     useFileSearch: Boolean(fileSearchStore),
-    writingRules: isEventPost ? undefined : settings.gemini_writing_rules,
-    eventStyleReference: isEventPost ? settings.event_style_reference : undefined,
-    eventWritingRules: isEventPost ? settings.event_writing_rules : undefined,
+    globalStyle: settings.global_post_style,
+    styleProfile: profile,
     hasCustomInstruction: Boolean(cleanCustomInstruction),
     hasCurrentDraft: Boolean(cleanCurrentContent),
     isEvent: isEventPost,
@@ -893,19 +930,17 @@ export async function generateThreadsPostWithGemini(
     hardMax: maxBodyLength,
   });
 
-  const hasEventStyleRef = Boolean(settings.event_style_reference.trim());
-  const eventRulesCount = settings.event_writing_rules.length;
-  const feedRulesCount = settings.gemini_writing_rules.length;
   const fileSearchNote = genRes.fileSearchUsed
     ? ` · Gemini File Search 語料庫${
         genRes.fileSearchChunks > 0 ? `（檢索 ${genRes.fileSearchChunks} 段）` : ""
       }`
     : "";
+  const styleNote = `套用風格：${profile?.name ?? "預設"}`;
   const logSummary = isEventPost
-    ? `已使用 ${model} 生成活動帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用活動專屬風格${
-        hasEventStyleRef ? "範例" : ""
-      }與 ${eventRulesCount} 條規則${refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""}）`
-    : `已使用 ${model} 生成資訊帖文（${params.articleEnriched ? "含原文全文 · " : ""}套用 ${feedRulesCount} 條資訊風格規則${fileSearchNote}${
+    ? `已使用 ${model} 生成活動帖文（${params.articleEnriched ? "含原文全文 · " : ""}${styleNote}${
+        refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
+      }）`
+    : `已使用 ${model} 生成資訊帖文（${params.articleEnriched ? "含原文全文 · " : ""}${styleNote}${fileSearchNote}${
         refImages.length > 0 ? `＋${refImages.length} 張參考圖` : ""
       }）`;
 
@@ -929,8 +964,8 @@ export async function generateThreadsPostWithGemini(
     fileSearchSnippets: genRes.fileSearchSnippets,
     fileSearchIndexedPosts: fileSearchStore?.indexedPostCount ?? 0,
     referenceImagesCount: refImages.length,
-    writingRulesCount: isEventPost ? eventRulesCount : feedRulesCount,
-    hasEventStyleReference: isEventPost ? hasEventStyleRef : undefined,
+    styleProfileId: profile?.id ?? null,
+    styleProfileName: profile?.name ?? null,
     charLength: content.length,
   });
 
@@ -942,6 +977,8 @@ export async function generateThreadsPostWithGemini(
     fileSearchUsed: genRes.fileSearchUsed,
     fileSearchChunks: genRes.fileSearchChunks,
     fileSearchSnippets: genRes.fileSearchSnippets,
+    styleProfileId: profile?.id ?? null,
+    styleProfileName: profile?.name ?? null,
   };
 }
 
@@ -954,23 +991,21 @@ export async function generateThreadsPostWithGemini(
  * and Amazon writing rules (never Feed writing rules or past Threads posts).
  */
 export function buildAmazonGeminiSystemInstruction(params: {
-  styleReference: string;
   maxBodyLength: number;
   channel: Channel | null;
-  amazonWritingRules?: string[];
+  globalStyle?: GlobalPostStyleConfig | null;
+  styleProfile?: PostStyleProfile | null;
 }): string {
   const lines: string[] = [
-    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫加拿大 Amazon.ca 精選好物與優惠分享帖文，請以流暢自然的繁體中文書面語撰寫。",
+    "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門撰寫加拿大 Amazon.ca 精選好物與優惠分享帖文。",
+    "",
   ];
 
-  appendStyleReferenceBlock(lines, {
-    reference: params.styleReference,
-    heading: "【首要任務 — 嚴格依照下方「帖文風格參考」撰寫】",
-    intro:
-      "請仔細模仿以下提供的風格參考（包含排版結構、換行分段、開頭格式、符號／Emoji 運用、語氣與收尾方式），切勿套用其他不相關的範本：",
-    dividerLabel: "帖文風格參考",
+  appendGlobalStyleBlock(lines, params.globalStyle);
+  appendPostStyleProfileBlock(lines, {
+    profile: params.styleProfile,
     fallbackStyle:
-      "【寫作風格】：請重點突出商品核心賣點、價格或優惠亮點與適用場景，真誠自然不浮誇。",
+      "【寫作風格】：請重點突出商品核心賣點、原價與優惠折扣及適用場景，真誠自然不浮誇。",
   });
 
   lines.push(
@@ -979,17 +1014,10 @@ export function buildAmazonGeminiSystemInstruction(params: {
       params.maxBodyLength,
       "系統會另外處理分台前綴與文末「Paid link: 網址」，確保總長 ≤ 500 字元"
     ),
-    "【價格與優惠標示】：請依帖文風格清楚呈現商品原有的優惠折扣（如有）、【目前價格紀錄】（例如近 30 天最低價／歷史最低價）及【額外優惠選項】（例如頁面優惠券「$X OFF」、結帳優惠碼與「額外(如有) X% OFF」，或其他優惠）與使用方式，切勿遺漏。重要規定：帖文中絕對不要顯示任何折後價格、優惠後價格或最終實付金額（只顯示折扣幅度／優惠券 $X OFF／優惠碼與 X% OFF；若下方風格清單對格式另有要求，請優先依風格清單執行）。",
-    "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。"
+    "【價格與優惠標示】：請依帖文風格清楚呈現商品原有的原價與優惠折扣（如有）、【目前價格紀錄】（例如近 30 天最低價／歷史最低價）及【額外優惠選項】（例如頁面優惠券「$X OFF」、結帳優惠碼與「額外(如有) X% OFF」，或其他優惠）與使用方式，切勿遺漏。重要規定：帖文中絕對不要顯示任何折後價格、優惠後價格或最終實付金額（只顯示原價、折扣幅度／優惠券 $X OFF／優惠碼與 X% OFF）。",
+    "【連結與標籤】：請勿在正文中自行附上任何網址連結或「Paid link:」字樣（系統會自動於文末加上「Paid link: <網址>」），亦勿堆砌 #hashtag。",
+    PLAIN_TEXT_OUTPUT_FOOTER
   );
-
-  appendRuleListSection(
-    lines,
-    "【Amazon 帖文生成風格清單（最高優先，請逐條嚴格遵守）】：",
-    params.amazonWritingRules
-  );
-
-  lines.push(PLAIN_TEXT_OUTPUT_FOOTER);
   return lines.join("\n");
 }
 
@@ -1115,7 +1143,6 @@ export async function generateAmazonPostWithGemini(
   db: D1Database,
   env: WorkerEnv,
   params: {
-    styleReference: string;
     productTitle?: string;
     productInfo: string;
     paidLink: string;
@@ -1123,7 +1150,7 @@ export async function generateAmazonPostWithGemini(
     customInstruction?: string;
     dealOptions?: AmazonDealOptions;
     structuredFields?: AmazonStructuredFields;
-    amazonWritingRules?: string[];
+    styleProfileId?: string | null;
     preloadedSettings?: SettingsMap;
   }
 ): Promise<GeneratedPostResult> {
@@ -1139,13 +1166,17 @@ export async function generateAmazonPostWithGemini(
     linkReserve
   );
 
-  // Strictly isolated to Amazon style reference + Amazon writing rules only
-  const effectiveAmazonRules = params.amazonWritingRules ?? settings.amazon_writing_rules;
+  const profile = resolvePostStyleProfile(
+    settings.post_style_profiles,
+    "amazon",
+    params.styleProfileId
+  );
+
   const systemInstruction = buildAmazonGeminiSystemInstruction({
-    styleReference: params.styleReference,
     maxBodyLength,
     channel: params.channel,
-    amazonWritingRules: effectiveAmazonRules,
+    globalStyle: settings.global_post_style,
+    styleProfile: profile,
   });
 
   const userPromptText = buildAmazonUserPrompt({
@@ -1183,11 +1214,11 @@ export async function generateAmazonPostWithGemini(
     db,
     "success",
     "amazon",
-    `已使用 ${model} 生成 Amazon 帖文（套用風格參考與 ${effectiveAmazonRules.length} 條專屬風格規則）`,
+    `已使用 ${model} 生成 Amazon 帖文（套用風格：${profile?.name ?? "預設"}）`,
     {
       channel: params.channel?.name ?? null,
-      hasStyleReference: Boolean(params.styleReference.trim()),
-      amazonWritingRulesCount: effectiveAmazonRules.length,
+      styleProfileId: profile?.id ?? null,
+      styleProfileName: profile?.name ?? null,
       charLength: content.length,
     }
   );
@@ -1200,6 +1231,8 @@ export async function generateAmazonPostWithGemini(
     fileSearchUsed: false,
     fileSearchChunks: 0,
     fileSearchSnippets: [],
+    styleProfileId: profile?.id ?? null,
+    styleProfileName: profile?.name ?? null,
   };
 }
 
@@ -1271,36 +1304,34 @@ export function buildFlyerGeminiSystemInstruction(params: {
   maxBodyLength: number;
   channel: Channel | null;
   selectedCount: number;
-  flyerStyleReference?: string;
-  flyerWritingRules?: string[];
+  globalStyle?: GlobalPostStyleConfig | null;
+  styleProfile?: PostStyleProfile | null;
 }): string {
   const softTarget = Math.max(60, Math.floor(params.maxBodyLength * 0.88));
-  const flyerRef = (params.flyerStyleReference ?? "").trim();
+  const hasProfileRef = Boolean(
+    params.styleProfile?.format.trim() || params.styleProfile?.sample.trim()
+  );
 
   const lines: string[] = [
     "你是經營溫哥華本地資訊 Threads 帳號「@yvr_journal.ca」的作者，專門整理大溫哥華各大商店最新一期的優惠傳單（Flyer）清單。",
     "【禁止問候語與開場白（嚴格遵守）】：絕對不可加上任何問候語、開場白、標題行或結語（例如「溫哥華的朋友們好」、「大家好」、「Michaels 優惠清單」、「快去選購」等），系統已自動固定加入開頭標題與結尾傳單網址。",
     "【優惠期日期格式（嚴格遵守）】：優惠期日期一律固定採用 yyyy-MM-dd 至 yyyy-MM-dd 格式（例如 2026-12-18 至 2026-12-24）；若內容提及優惠期或日期，請完整保留年份並維持 yyyy-MM-dd 格式，切勿省略年份或改寫為其他日期格式。",
+    "",
   ];
 
-  if (flyerRef) {
-    lines.push("");
-    appendStyleReferenceBlock(lines, {
-      reference: flyerRef,
-      heading: "【Flyer 帖文風格參考】",
-      intro:
-        "請參考以下提供的 Flyer 帖文風格範例（包含商品條列格式、品牌與品名寫法、價格呈現與符號／Emoji 習慣），同時遵守系統自動附加開頭標題與文末連結的規範，切勿重複輸出商店標題行或網址：",
-      dividerLabel: "Flyer 帖文風格參考",
-      fallbackStyle: "",
-    });
-  }
+  appendGlobalStyleBlock(lines, params.globalStyle);
+  appendPostStyleProfileBlock(lines, {
+    profile: params.styleProfile,
+    formatIntro:
+      "請參考下方「格式」的條列風格與價格呈現，同時遵守系統已自動附加開頭標題與文末連結的規範，切勿重複輸出商店標題行或網址：",
+  });
 
   if (params.selectedCount > 0) {
     lines.push(
       "【固定產品清單格式（嚴格遵守）】：",
       "1. 使用者已勾選本次要列出的傳單商品，請**完整且只輸出**這些商品的清單，每項獨立一行，嚴禁自行捏造或加入清單以外的商品。",
-      flyerRef
-        ? "2. 請優先依照上方「Flyer 帖文風格參考」與下方「Flyer 帖文生成風格清單」撰寫每行商品；若參考範例未指定行首格式，則每行開頭加上 1 個貼合商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文品名與確切價格或折扣。"
+      hasProfileRef
+        ? "2. 請優先依照上方套用帖文風格的格式、樣本與規則撰寫每行商品；若未指定行首格式，則每行開頭加上 1 個貼合商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文品名與確切價格或折扣。"
         : "2. 每一行開頭加上 1 個最貼合該商品類型的 Emoji + 1 個空格，接著寫精簡繁體中文（可保留常用英文品牌名）品名與確切價格或折扣，例如：\n🎁 Studio Decor 聖誕相框系列 50% OFF\n🍪 Makery 等聖誕烘焙用品 50% OFF\n✨ Cricut EasyPress SE 加墊組特價 $109.99",
       "3. 各行之間單換行即可，不要加入空白行、項目編號、分台【購物台】前綴、商店標題行、優惠期、網址或 #hashtag。",
       `4. 【字數與完整收尾（嚴格遵守）】：產品清單總字數請控制在約 ${softTarget} 字元以內、絕對不可超過 ${params.maxBodyLength} 字元。請將每項品名精簡扼要，務必每一行皆完整收尾，嚴禁斷尾或使用省略號（...／…）。`
@@ -1312,12 +1343,6 @@ export function buildFlyerGeminiSystemInstruction(params: {
       "【連結與標籤】：請勿加入【購物台】前綴、網址連結或 #hashtag。"
     );
   }
-
-  appendRuleListSection(
-    lines,
-    "【Flyer 帖文生成風格清單（最高優先，請逐條嚴格遵守）】：",
-    params.flyerWritingRules
-  );
 
   lines.push(
     "\n請直接輸出純文字清單內容即可，切勿使用 JSON 格式、Markdown 程式碼區塊或任何前言／結語說明。"
@@ -1366,6 +1391,7 @@ export async function generateFlyerPostWithGemini(
     channel: Channel | null;
     includeSourceUrl: boolean;
     sourceUrl: string;
+    styleProfileId?: string | null;
     preloadedSettings?: SettingsMap;
   }
 ): Promise<GeneratedPostResult> {
@@ -1394,13 +1420,18 @@ export async function generateFlyerPostWithGemini(
   });
   const bulletHardMax = Math.max(60, maxBodyLength - headerLine.length - 2);
 
-  // Strictly isolated to Flyer style reference + Flyer writing rules (never Feed rules or past posts)
+  const profile = resolvePostStyleProfile(
+    settings.post_style_profiles,
+    "flyer",
+    params.styleProfileId
+  );
+
   const systemInstruction = buildFlyerGeminiSystemInstruction({
     maxBodyLength: bulletHardMax,
     channel: params.channel,
     selectedCount: params.selectedItems.length,
-    flyerStyleReference: settings.flyer_style_reference,
-    flyerWritingRules: settings.flyer_writing_rules,
+    globalStyle: settings.global_post_style,
+    styleProfile: profile,
   });
 
   const userPromptText = buildFlyerUserPrompt({
@@ -1440,23 +1471,21 @@ export async function generateFlyerPostWithGemini(
 
   const content = bodySection ? `${headerLine}\n\n${bodySection}` : headerLine;
 
-  const hasFlyerStyleRef = Boolean(settings.flyer_style_reference.trim());
-  const flyerRulesCount = settings.flyer_writing_rules.length;
   await writeLog(
     db,
     "success",
     "gemini",
-    `已使用 ${model} 生成 Flyer 帖文（${params.merchant} · 勾選 ${params.selectedItems.length} 項商品 · 套用 Flyer 風格${
-      hasFlyerStyleRef ? "範例" : ""
-    }與 ${flyerRulesCount} 條規則${fitted.condensed ? " · 已自動精簡至 500 字內" : ""}）`,
+    `已使用 ${model} 生成 Flyer 帖文（${params.merchant} · 勾選 ${params.selectedItems.length} 項商品 · 套用風格：${
+      profile?.name ?? "預設"
+    }${fitted.condensed ? " · 已自動精簡至 500 字內" : ""}）`,
     {
       flyerId: params.flyerId,
       merchant: params.merchant,
       period: normalizedPeriod,
       includePerPoundNote: Boolean(params.includePerPoundNote),
       selectedItemsCount: params.selectedItems.length,
-      hasFlyerStyleReference: hasFlyerStyleRef,
-      flyerWritingRulesCount: flyerRulesCount,
+      styleProfileId: profile?.id ?? null,
+      styleProfileName: profile?.name ?? null,
       condensed: fitted.condensed,
       charLength: content.length,
     }
@@ -1470,6 +1499,8 @@ export async function generateFlyerPostWithGemini(
     fileSearchUsed: false,
     fileSearchChunks: 0,
     fileSearchSnippets: [],
+    styleProfileId: profile?.id ?? null,
+    styleProfileName: profile?.name ?? null,
   };
 }
 
@@ -1486,6 +1517,7 @@ export async function generateWalmartPostWithGemini(
     productUrl?: string;
     channel: Channel | null;
     customInstruction?: string;
+    styleProfileId?: string | null;
     preloadedSettings?: SettingsMap;
   }
 ): Promise<GeneratedPostResult> {
@@ -1499,27 +1531,34 @@ export async function generateWalmartPostWithGemini(
     0
   );
 
-  const effectiveRules = settings.walmart_writing_rules;
-  const styleRef = settings.walmart_style_reference.trim();
+  const profile = resolvePostStyleProfile(
+    settings.post_style_profiles,
+    "walmart",
+    params.styleProfileId
+  );
 
-  const systemParts: string[] = [
-    "你是溫哥華／加拿大生活優惠 Threads 帳號 @yvr_journal.ca 的專業小編，負責撰寫 Walmart Canada 清倉優惠帖文。",
-    `字數必須嚴格控制在 ${maxBodyLength} 字以內（不含開頭分台前綴）。`,
-    "不要在開頭輸出任何【XX台】前綴（系統會自動加上），也不要在內文中貼上網址連結（系統會另行處理連結）。",
-    "嚴禁使用 Markdown 語法（例如 **粗體**、## 標題），直接輸出可發佈的純文字與適當換行／Emoji。",
-    "所有價格、原價、折扣與評價必須嚴格依據提供資料，切勿捏造。",
+  const systemLines: string[] = [
+    "你是溫哥華／加拿大生活優惠 Threads 帳號 @yvr_journal.ca 的專業作者，負責撰寫 Walmart Canada 清倉優惠帖文。",
+    "",
   ];
 
-  if (effectiveRules.length > 0) {
-    systemParts.push(
-      "【Walmart 專屬風格規則】\n" +
-        effectiveRules.map((rule, idx) => `${idx + 1}. ${rule}`).join("\n")
-    );
-  }
+  appendGlobalStyleBlock(systemLines, settings.global_post_style);
+  appendPostStyleProfileBlock(systemLines, {
+    profile,
+    fallbackStyle:
+      "【寫作風格】：請重點突出商品核心賣點、原價與折扣幅度及適用場景，真誠自然不浮誇。",
+  });
 
-  if (styleRef) {
-    systemParts.push(`【參考帖文風格範例（請模仿其排版節奏與語氣，勿照抄內容）】\n${styleRef}`);
-  }
+  systemLines.push(
+    buildChannelPrefixRule(params.channel),
+    buildLengthBudgetRule(
+      maxBodyLength,
+      "系統會另外處理分台前綴與連結，確保總長 ≤ 500 字元"
+    ),
+    "【連結與標籤】：請勿在正文中自行附上任何網址連結（系統會另行處理連結），亦勿堆砌 #hashtag。",
+    "【事實準確性】：所有原價、折扣與規格必須嚴格依據提供資料，切勿捏造。",
+    PLAIN_TEXT_OUTPUT_FOOTER
+  );
 
   const userParts: string[] = [
     `商品標題：${params.productTitle}`,
@@ -1531,7 +1570,7 @@ export async function generateWalmartPostWithGemini(
   userParts.push("請直接輸出最終 Threads 帖文正文：");
 
   const { text: rawText } = await invokeGeminiOrThrow(db, runtime, {
-    systemInstruction: systemParts.join("\n\n"),
+    systemInstruction: systemLines.join("\n"),
     userParts: [{ text: userParts.join("\n\n") }],
     temperature: 0.7,
     maxOutputTokens: 2048,
@@ -1553,11 +1592,11 @@ export async function generateWalmartPostWithGemini(
     db,
     "success",
     "walmart",
-    `已使用 ${model} 生成 Walmart 清倉帖文（套用 ${effectiveRules.length} 條規則）`,
+    `已使用 ${model} 生成 Walmart 清倉帖文（套用風格：${profile?.name ?? "預設"}）`,
     {
       channel: params.channel?.name ?? null,
-      hasStyleReference: Boolean(styleRef),
-      walmartWritingRulesCount: effectiveRules.length,
+      styleProfileId: profile?.id ?? null,
+      styleProfileName: profile?.name ?? null,
       charLength: content.length,
     }
   );
@@ -1570,6 +1609,8 @@ export async function generateWalmartPostWithGemini(
     fileSearchUsed: false,
     fileSearchChunks: 0,
     fileSearchSnippets: [],
+    styleProfileId: profile?.id ?? null,
+    styleProfileName: profile?.name ?? null,
   };
 }
 

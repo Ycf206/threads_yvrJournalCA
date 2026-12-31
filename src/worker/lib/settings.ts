@@ -2,14 +2,15 @@ import { decryptSecret, encryptSecret, sha256Hex } from "./crypto";
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
   AMAZON_CURATED_RETENTION_MAX_DAYS,
-  DEFAULT_AMAZON_WRITING_RULES,
-  DEFAULT_EVENT_WRITING_RULES,
-  DEFAULT_FLYER_WRITING_RULES,
   DEFAULT_WALMART_MIN_DISCOUNT,
-  DEFAULT_WALMART_WRITING_RULES,
-  DEFAULT_WRITING_RULES,
   WALMART_MIN_DISCOUNT_MAX,
+  cloneDefaultGlobalPostStyle,
+  cloneDefaultPostStyleProfiles,
+  sanitizeGlobalPostStyle,
+  sanitizePostStyleProfiles,
   type AmazonCaSearchIndex,
+  type GlobalPostStyleConfig,
+  type PostStyleProfile,
   type ThinkingLevel,
 } from "../../shared/types";
 import type { WorkerEnv } from "../types";
@@ -25,7 +26,8 @@ export interface SettingsMap {
   gemini_model: string;
   gemini_thinking_level: ThinkingLevel;
   gemini_default_max_length: number;
-  gemini_writing_rules: string[];
+  global_post_style: GlobalPostStyleConfig;
+  post_style_profiles: PostStyleProfile[];
   gemini_file_search_store_name: string | null;
   gemini_file_search_doc_name: string | null;
   gemini_file_search_corpus_hash: string | null;
@@ -34,8 +36,6 @@ export interface SettingsMap {
   gemini_file_search_last_used_at: string | null;
   gemini_file_search_last_chunks: number;
   gemini_file_search_last_error: string | null;
-  amazon_style_reference: string;
-  amazon_writing_rules: string[];
   amazon_search_default_category: AmazonCaSearchIndex;
   amazon_search_default_min_discount: number;
   amazon_history_retention_days: number;
@@ -47,12 +47,6 @@ export interface SettingsMap {
   amazon_creators_last_success_at: string | null;
   walmart_default_min_discount: number;
   walmart_history_retention_days: number;
-  walmart_style_reference: string;
-  walmart_writing_rules: string[];
-  event_style_reference: string;
-  event_writing_rules: string[];
-  flyer_style_reference: string;
-  flyer_writing_rules: string[];
   auto_refresh_threads_token: boolean;
   max_sources_per_cron: number;
   threads_token_encrypted: string | null;
@@ -104,78 +98,22 @@ export function parseFeedFilterKeywords(rawJson: string | undefined): string[] {
   }
 }
 
-function parseWritingRules(rawJson: string | undefined, legacyInstruction: string | undefined): string[] {
-  if (rawJson !== undefined) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        return parsed.map((x) => String(x).trim()).filter(Boolean);
-      }
-    } catch {
-      // fall through
-    }
+function parseGlobalPostStyle(rawJson: string | undefined): GlobalPostStyleConfig {
+  if (!rawJson) return cloneDefaultGlobalPostStyle();
+  try {
+    return sanitizeGlobalPostStyle(JSON.parse(rawJson));
+  } catch {
+    return cloneDefaultGlobalPostStyle();
   }
-  const base = [...DEFAULT_WRITING_RULES];
-  if (legacyInstruction?.trim()) {
-    base.push(legacyInstruction.trim());
-  }
-  return base;
 }
 
-function parseAmazonWritingRules(rawJson: string | undefined): string[] {
-  if (rawJson !== undefined) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        return parsed.map((x) => String(x).trim()).filter(Boolean);
-      }
-    } catch {
-      // fall through
-    }
+function parsePostStyleProfiles(rawJson: string | undefined): PostStyleProfile[] {
+  if (!rawJson) return cloneDefaultPostStyleProfiles();
+  try {
+    return sanitizePostStyleProfiles(JSON.parse(rawJson));
+  } catch {
+    return cloneDefaultPostStyleProfiles();
   }
-  return [...DEFAULT_AMAZON_WRITING_RULES];
-}
-
-function parseEventWritingRules(rawJson: string | undefined): string[] {
-  if (rawJson !== undefined) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        return parsed.map((x) => String(x).trim()).filter(Boolean);
-      }
-    } catch {
-      // fall through
-    }
-  }
-  return [...DEFAULT_EVENT_WRITING_RULES];
-}
-
-function parseFlyerWritingRules(rawJson: string | undefined): string[] {
-  if (rawJson !== undefined) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        return parsed.map((x) => String(x).trim()).filter(Boolean);
-      }
-    } catch {
-      // fall through
-    }
-  }
-  return [...DEFAULT_FLYER_WRITING_RULES];
-}
-
-function parseWalmartWritingRules(rawJson: string | undefined): string[] {
-  if (rawJson !== undefined) {
-    try {
-      const parsed = JSON.parse(rawJson);
-      if (Array.isArray(parsed)) {
-        return parsed.map((x) => String(x).trim()).filter(Boolean);
-      }
-    } catch {
-      // fall through
-    }
-  }
-  return [...DEFAULT_WALMART_WRITING_RULES];
 }
 
 export function parseSettingsRows(
@@ -210,10 +148,8 @@ export function parseSettingsRows(
       120,
       Math.min(490, Number(raw.get("gemini_default_max_length") ?? "450") || 450)
     ),
-    gemini_writing_rules: parseWritingRules(
-      raw.get("gemini_writing_rules"),
-      raw.get("gemini_default_instruction")
-    ),
+    global_post_style: parseGlobalPostStyle(raw.get("post_global_style")),
+    post_style_profiles: parsePostStyleProfiles(raw.get("post_style_profiles")),
     gemini_file_search_store_name: raw.get("gemini_file_search_store_name")?.trim() || null,
     gemini_file_search_doc_name: raw.get("gemini_file_search_doc_name")?.trim() || null,
     gemini_file_search_corpus_hash: raw.get("gemini_file_search_corpus_hash")?.trim() || null,
@@ -228,8 +164,6 @@ export function parseSettingsRows(
       Number(raw.get("gemini_file_search_last_chunks") ?? "0") || 0
     ),
     gemini_file_search_last_error: raw.get("gemini_file_search_last_error")?.trim() || null,
-    amazon_style_reference: raw.get("amazon_style_reference") ?? "",
-    amazon_writing_rules: parseAmazonWritingRules(raw.get("amazon_writing_rules")),
     amazon_search_default_category: (() => {
       const cat = raw.get("amazon_search_default_category")?.trim() || "All";
       const match = AMAZON_CREATORS_SEARCH_CATEGORIES.find((c) => c.value === cat);
@@ -278,12 +212,6 @@ export function parseSettingsRows(
       if (!Number.isFinite(n)) return 90;
       return Math.max(0, Math.min(3650, n));
     })(),
-    walmart_style_reference: raw.get("walmart_style_reference") ?? "",
-    walmart_writing_rules: parseWalmartWritingRules(raw.get("walmart_writing_rules")),
-    event_style_reference: raw.get("event_style_reference") ?? "",
-    event_writing_rules: parseEventWritingRules(raw.get("event_writing_rules")),
-    flyer_style_reference: raw.get("flyer_style_reference") ?? "",
-    flyer_writing_rules: parseFlyerWritingRules(raw.get("flyer_writing_rules")),
     auto_refresh_threads_token: (raw.get("auto_refresh_threads_token") ?? "true") === "true",
     max_sources_per_cron: Math.max(1, Math.min(12, Number(raw.get("max_sources_per_cron") ?? "6") || 6)),
     threads_token_encrypted: raw.get("threads_token_encrypted") ?? null,

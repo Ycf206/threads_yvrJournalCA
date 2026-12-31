@@ -1,4 +1,14 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Fragment,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -17,6 +27,7 @@ import {
   Layers,
   Loader2,
   Newspaper,
+  Palette,
   Plus,
   RefreshCw,
   Rss,
@@ -26,7 +37,6 @@ import {
   ShoppingBag,
   Sparkles,
   Store,
-  Tag,
   Trash2,
   X,
   XCircle,
@@ -46,12 +56,15 @@ import {
   type AmazonCreatorsRuntimeState,
   type Channel,
   type DataSource,
+  type GlobalPostStyleConfig,
+  type PostStyleProfile,
   type SystemStatus,
   type ThinkingLevel,
 } from "../../shared/types";
 import { api } from "../api";
 import { AmazonCreatorsCard } from "../components/AmazonCreatorsCard";
 import { FileSearchStatusCard } from "../components/FileSearchStatusCard";
+import { PostStyleSettingsPanel } from "../components/PostStyleSettingsPanel";
 import {
   formatVancouverTime,
   readAmazonAutoGeneratePref,
@@ -62,7 +75,7 @@ const SourcesTab = lazy(() =>
   import("./SourcesTab").then((m) => ({ default: m.SourcesTab }))
 );
 
-export type SettingsSubTab = "system" | "feed" | "events" | "amazon" | "walmart" | "flyer";
+export type SettingsSubTab = "system" | "styles" | "feed" | "events" | "amazon" | "walmart";
 
 const LOG_RETENTION_OPTIONS = [1, 3];
 
@@ -74,13 +87,19 @@ const SUB_TABS: Array<{
   id: SettingsSubTab;
   label: string;
   icon: ReactNode;
+  dividerAfter?: boolean;
 }> = [
   { id: "system", label: "系統", icon: <Settings className="h-3.5 w-3.5" /> },
+  {
+    id: "styles",
+    label: "帖文風格",
+    icon: <Palette className="h-3.5 w-3.5" />,
+    dividerAfter: true,
+  },
   { id: "feed", label: "資訊", icon: <Newspaper className="h-3.5 w-3.5" /> },
   { id: "events", label: "活動", icon: <CalendarDays className="h-3.5 w-3.5" /> },
   { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-3.5 w-3.5" /> },
   { id: "walmart", label: "Walmart", icon: <Store className="h-3.5 w-3.5" /> },
-  { id: "flyer", label: "Flyers", icon: <Tag className="h-3.5 w-3.5" /> },
 ];
 
 interface SettingsTabProps {
@@ -91,11 +110,10 @@ interface SettingsTabProps {
   onSubTabChange: (sub: SettingsSubTab) => void;
   onRefresh: () => Promise<void>;
   onDataMutated: () => void;
-  onFeedStyleSaved: (next: { writingRules: string[] }) => void;
-  onAmazonStyleSaved: (nextStyle: string, nextRules: string[]) => void;
-  onWalmartStyleSaved: (nextStyle: string, nextRules: string[]) => void;
-  onEventStyleSaved: (nextStyle: string, nextRules: string[]) => void;
-  onFlyerStyleSaved: (nextStyle: string, nextRules: string[]) => void;
+  onPostStylesSaved: (
+    nextGlobal: GlobalPostStyleConfig,
+    nextProfiles: PostStyleProfile[]
+  ) => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }
 
@@ -107,11 +125,7 @@ export const SettingsTab = memo(function SettingsTab({
   onSubTabChange,
   onRefresh,
   onDataMutated,
-  onFeedStyleSaved,
-  onAmazonStyleSaved,
-  onWalmartStyleSaved,
-  onEventStyleSaved,
-  onFlyerStyleSaved,
+  onPostStylesSaved,
   notify,
 }: SettingsTabProps) {
   const [autoSaveState, setAutoSaveState] = useState<"idle" | "saving" | "saved">("idle");
@@ -149,21 +163,28 @@ export const SettingsTab = memo(function SettingsTab({
           {SUB_TABS.map((tab) => {
             const active = activeSubTab === tab.id;
             return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onSubTabChange(tab.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-[0.98] ${
-                  active
-                    ? "bg-slate-900 text-white shadow-2xs"
-                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
+              <Fragment key={tab.id}>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onSubTabChange(tab.id)}
+                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition active:scale-[0.98] ${
+                    active
+                      ? "bg-slate-900 text-white shadow-2xs"
+                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+                {tab.dividerAfter && (
+                  <span
+                    aria-hidden="true"
+                    className="mx-1 h-5 w-px shrink-0 bg-slate-200"
+                  />
+                )}
+              </Fragment>
             );
           })}
         </div>
@@ -194,15 +215,24 @@ export const SettingsTab = memo(function SettingsTab({
         />
       )}
 
-      {/* Sub-tab 2: 資訊 */}
+      {/* Sub-tab 2: 帖文風格 */}
+      {activeSubTab === "styles" && (
+        <PostStyleSettingsPanel
+          initialGlobalStyle={status.globalPostStyle}
+          initialProfiles={status.postStyleProfiles}
+          onStylesSaved={onPostStylesSaved}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 3: 資訊 */}
       {activeSubTab === "feed" && (
         <FeedSettingsPanel
           sources={sources}
           crawlerEnabled={status.crawlerEnabled}
           initialRetentionPastDays={status.feedRetentionPastDays}
           initialFilterKeywords={status.feedFilterKeywords}
-          initialWritingRules={status.geminiWritingRules}
-          onFeedStyleSaved={onFeedStyleSaved}
           onRefreshSources={async () => {
             await onRefresh();
             onDataMutated();
@@ -212,13 +242,10 @@ export const SettingsTab = memo(function SettingsTab({
         />
       )}
 
-      {/* Sub-tab 3: 活動 */}
+      {/* Sub-tab 4: 活動 */}
       {activeSubTab === "events" && (
         <EventSettingsPanel
           eventClusterEnabled={status.eventClusterEnabled}
-          initialStyleReference={status.eventStyleReference}
-          initialWritingRules={status.eventWritingRules}
-          onEventStyleSaved={onEventStyleSaved}
           onRefresh={async () => {
             await onRefresh();
             onDataMutated();
@@ -228,7 +255,7 @@ export const SettingsTab = memo(function SettingsTab({
         />
       )}
 
-      {/* Sub-tab 4: Amazon */}
+      {/* Sub-tab 5: Amazon */}
       {activeSubTab === "amazon" && (
         <AmazonSettingsPanel
           status={status}
@@ -236,37 +263,16 @@ export const SettingsTab = memo(function SettingsTab({
             await onRefresh();
             onDataMutated();
           }}
-          onAmazonStyleSaved={onAmazonStyleSaved}
           markAutoSave={markAutoSave}
           notify={notify}
         />
       )}
 
-      {/* Sub-tab 5: Walmart */}
+      {/* Sub-tab 6: Walmart */}
       {activeSubTab === "walmart" && (
         <WalmartSettingsPanel
           status={status}
           onRefresh={onRefresh}
-          onWalmartStyleSaved={onWalmartStyleSaved}
-          markAutoSave={markAutoSave}
-          notify={notify}
-        />
-      )}
-
-      {/* Sub-tab 6: Flyers */}
-      {activeSubTab === "flyer" && (
-        <StyleSettingsPanel
-          title="Flyer 帖文風格設定"
-          styleKey="flyerStyleReference"
-          rulesKey="flyerWritingRules"
-          initialStyleReference={status.flyerStyleReference}
-          initialWritingRules={status.flyerWritingRules}
-          stylePlaceholder="貼上 Flyer 傳單帖文範例或排版格式..."
-          rulesLabel="Flyer 帖文生成風格清單"
-          rulePlaceholder="新增 Flyer 風格規則..."
-          emptyRulesText="尚未加入風格規則"
-          errorMessage="自動儲存 Flyer 風格設定失敗"
-          onSaved={onFlyerStyleSaved}
           markAutoSave={markAutoSave}
           notify={notify}
         />
@@ -908,8 +914,6 @@ function FeedSettingsPanel({
   crawlerEnabled,
   initialRetentionPastDays,
   initialFilterKeywords,
-  initialWritingRules,
-  onFeedStyleSaved,
   onRefreshSources,
   markAutoSave,
   notify,
@@ -918,8 +922,6 @@ function FeedSettingsPanel({
   crawlerEnabled: boolean;
   initialRetentionPastDays: number;
   initialFilterKeywords: string[];
-  initialWritingRules: string[];
-  onFeedStyleSaved: (next: { writingRules: string[] }) => void;
   onRefreshSources: () => Promise<void>;
   markAutoSave: (state: "idle" | "saving" | "saved") => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -933,7 +935,6 @@ function FeedSettingsPanel({
   const [filterKeywords, setFilterKeywords] = useState<string[]>(initialFilterKeywords);
   const [filterInput, setFilterInput] = useState("");
   const [savingFilter, setSavingFilter] = useState(false);
-  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
 
   useEffect(() => {
     setRetentionPastDays(initialRetentionPastDays);
@@ -951,10 +952,6 @@ function FeedSettingsPanel({
   useEffect(() => {
     setFilterKeywords(initialFilterKeywords);
   }, [initialFilterKeywords]);
-
-  useEffect(() => {
-    setRulesDraft(initialWritingRules);
-  }, [initialWritingRules]);
 
   async function saveRetentionPastDays(nextDays: number) {
     const normalized = Math.max(
@@ -1067,153 +1064,127 @@ function FeedSettingsPanel({
     void persistFilterKeywords(next);
   }
 
-  async function handleRulesChange(nextRules: string[]) {
-    const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
-    setRulesDraft(cleaned);
-    markAutoSave("saving");
-    try {
-      await api.updateSettings({ geminiWritingRules: cleaned });
-      onFeedStyleSaved({ writingRules: cleaned });
-      markAutoSave("saved");
-    } catch (err) {
-      markAutoSave("idle");
-      notify("error", err instanceof Error ? err.message : "自動儲存資訊風格設定失敗");
-    }
-  }
-
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
-        {/* Left column: Grouped Feed Controls + Filter Keywords */}
-        <div className="space-y-4 lg:col-span-5">
-          <section className="rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100">
-            <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600 shrink-0">
-                  <CalendarDays className="h-4 w-4" />
-                </div>
-                <h3
-                  className="text-sm font-semibold text-slate-900 truncate"
-                  title="0 天 = 每天清除昨天及更早的資訊（僅保留當日）；N 天 = 保留當日及過去 N 天"
-                >
-                  刪除過去項目天數
-                </h3>
+        {/* Left column: Retention Past Days */}
+        <section className="rounded-2xl border border-slate-200 bg-white shadow-xs lg:col-span-5">
+          <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="rounded-lg bg-amber-50 p-1.5 text-amber-600 shrink-0">
+                <CalendarDays className="h-4 w-4" />
               </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  title="0 = 僅保留當日（清除昨日資訊）；上限 30 天"
-                  aria-label="刪除過去項目天數"
-                  disabled={savingRetention}
-                  value={retentionPastDaysInput}
-                  onChange={(e) => handleRetentionInputChange(e.target.value)}
-                  onBlur={() => commitRetentionInput(retentionPastDaysInput)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      commitRetentionInput(retentionPastDaysInput);
-                    }
-                  }}
-                  className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-center font-mono text-base sm:text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-                />
-                <span className="text-xs text-slate-500">天</span>
-              </div>
-            </div>
-          </section>
-
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="rounded-lg bg-rose-50 p-1.5 text-rose-600 shrink-0">
-                  <Filter className="h-4 w-4" />
-                </div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  過濾清單 ({filterKeywords.length})
-                </h3>
-              </div>
-              {filterKeywords.length > 0 && (
-                <button
-                  type="button"
-                  disabled={savingFilter}
-                  onClick={() => void persistFilterKeywords([])}
-                  title="清空所有過濾關鍵字"
-                  className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40"
-                >
-                  清空
-                </button>
-              )}
+              <h3
+                className="text-sm font-semibold text-slate-900 truncate"
+                title="0 天 = 每天清除昨天及更早的資訊（僅保留當日）；N 天 = 保留當日及過去 N 天"
+              >
+                刪除過去項目天數
+              </h3>
             </div>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                handleAddFilterKeyword();
-              }}
-              className="flex items-center gap-1.5"
-            >
+            <div className="flex items-center gap-1.5 shrink-0">
               <input
                 type="text"
-                value={filterInput}
-                onChange={(e) => setFilterInput(e.target.value)}
-                placeholder="輸入過濾字詞（可用逗號分隔）..."
-                className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                title="0 = 僅保留當日（清除昨日資訊）；上限 30 天"
+                aria-label="刪除過去項目天數"
+                disabled={savingRetention}
+                value={retentionPastDaysInput}
+                onChange={(e) => handleRetentionInputChange(e.target.value)}
+                onBlur={() => commitRetentionInput(retentionPastDaysInput)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    commitRetentionInput(retentionPastDaysInput);
+                  }
+                }}
+                className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-center font-mono text-base sm:text-xs font-semibold text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
               />
-              <button
-                type="submit"
-                disabled={savingFilter || !filterInput.trim()}
-                title="新增過濾字詞"
-                aria-label="新增過濾字詞"
-                className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 active:scale-95 transition disabled:opacity-40"
-              >
-                {savingFilter ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Plus className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </form>
+              <span className="text-xs text-slate-500">天</span>
+            </div>
+          </div>
+        </section>
 
-            {filterKeywords.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 text-center text-xs text-slate-400">
-                尚未設定過濾字詞
-              </p>
-            ) : (
-              <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto overscroll-contain">
-                {filterKeywords.map((kw) => (
-                  <span
-                    key={kw}
-                    className="inline-flex max-w-full items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-800"
-                  >
-                    <span className="truncate">{kw}</span>
-                    <button
-                      type="button"
-                      disabled={savingFilter}
-                      onClick={() => handleRemoveFilterKeyword(kw)}
-                      title={`移除「${kw}」`}
-                      aria-label={`移除「${kw}」`}
-                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-rose-500 hover:bg-rose-200/70 hover:text-rose-800 disabled:opacity-40"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </span>
-                ))}
+        {/* Right column: Filter Keywords */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3 lg:col-span-7">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="rounded-lg bg-rose-50 p-1.5 text-rose-600 shrink-0">
+                <Filter className="h-4 w-4" />
               </div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                過濾清單 ({filterKeywords.length})
+              </h3>
+            </div>
+            {filterKeywords.length > 0 && (
+              <button
+                type="button"
+                disabled={savingFilter}
+                onClick={() => void persistFilterKeywords([])}
+                title="清空所有過濾關鍵字"
+                className="rounded-lg px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+              >
+                清空
+              </button>
             )}
-          </section>
-        </div>
+          </div>
 
-        {/* Right column: Feed Writing Rules */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:col-span-7">
-          <WritingRulesListEditor
-            label={`資訊帖文風格設定 (${rulesDraft.length})`}
-            rules={rulesDraft}
-            placeholder="新增資訊風格規則..."
-            emptyText="尚未加入風格規則"
-            onChange={(next) => void handleRulesChange(next)}
-          />
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddFilterKeyword();
+            }}
+            className="flex items-center gap-1.5"
+          >
+            <input
+              type="text"
+              value={filterInput}
+              onChange={(e) => setFilterInput(e.target.value)}
+              placeholder="輸入過濾字詞（可用逗號分隔）..."
+              className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={savingFilter || !filterInput.trim()}
+              title="新增過濾字詞"
+              aria-label="新增過濾字詞"
+              className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 active:scale-95 transition disabled:opacity-40"
+            >
+              {savingFilter ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" />
+              )}
+            </button>
+          </form>
+
+          {filterKeywords.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-3 py-2.5 text-center text-xs text-slate-400">
+              尚未設定過濾字詞
+            </p>
+          ) : (
+            <div className="flex max-h-40 flex-wrap gap-1.5 overflow-y-auto overscroll-contain">
+              {filterKeywords.map((kw) => (
+                <span
+                  key={kw}
+                  className="inline-flex max-w-full items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-xs font-medium text-rose-800"
+                >
+                  <span className="truncate">{kw}</span>
+                  <button
+                    type="button"
+                    disabled={savingFilter}
+                    onClick={() => handleRemoveFilterKeyword(kw)}
+                    title={`移除「${kw}」`}
+                    aria-label={`移除「${kw}」`}
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-rose-500 hover:bg-rose-200/70 hover:text-rose-800 disabled:opacity-40"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
         </section>
       </div>
 
@@ -1250,13 +1221,11 @@ function FeedSettingsPanel({
 function AmazonSettingsPanel({
   status,
   onRefresh,
-  onAmazonStyleSaved,
   markAutoSave,
   notify,
 }: {
   status: SystemStatus;
   onRefresh: () => Promise<void>;
-  onAmazonStyleSaved: (nextStyle: string, nextRules: string[]) => void;
   markAutoSave: (state: "idle" | "saving" | "saved") => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }) {
@@ -1729,23 +1698,6 @@ function AmazonSettingsPanel({
           </div>
         </section>
       </div>
-
-      {/* Section: Amazon Post Style Reference & Writing Rules (2-column on desktop) */}
-      <StyleSettingsPanel
-        title="Amazon 帖文風格設定"
-        styleKey="amazonStyleReference"
-        rulesKey="amazonWritingRules"
-        initialStyleReference={status.amazonStyleReference}
-        initialWritingRules={status.amazonWritingRules}
-        stylePlaceholder="貼上 Amazon 帖文範例或排版格式..."
-        rulesLabel="Amazon 帖文生成風格清單"
-        rulePlaceholder="新增 Amazon 風格規則..."
-        emptyRulesText="尚未加入風格規則"
-        errorMessage="自動儲存 Amazon 風格設定失敗"
-        onSaved={onAmazonStyleSaved}
-        markAutoSave={markAutoSave}
-        notify={notify}
-      />
     </div>
   );
 }
@@ -1753,13 +1705,11 @@ function AmazonSettingsPanel({
 function WalmartSettingsPanel({
   status,
   onRefresh,
-  onWalmartStyleSaved,
   markAutoSave,
   notify,
 }: {
   status: SystemStatus;
   onRefresh: () => Promise<void>;
-  onWalmartStyleSaved: (nextStyle: string, nextRules: string[]) => void;
   markAutoSave: (state: "idle" | "saving" | "saved") => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
 }) {
@@ -1918,43 +1868,17 @@ function WalmartSettingsPanel({
           </div>
         </div>
       </section>
-
-      <StyleSettingsPanel
-        title="Walmart 帖文風格設定"
-        styleKey="walmartStyleReference"
-        rulesKey="walmartWritingRules"
-        initialStyleReference={status.walmartStyleReference}
-        initialWritingRules={status.walmartWritingRules}
-        stylePlaceholder="貼上 Walmart 清倉帖文範例或排版格式..."
-        rulesLabel="Walmart 帖文生成風格清單"
-        rulePlaceholder="新增 Walmart 風格規則..."
-        emptyRulesText="尚未加入風格規則"
-        errorMessage="自動儲存 Walmart 風格設定失敗"
-        onSaved={onWalmartStyleSaved}
-        markAutoSave={markAutoSave}
-        notify={notify}
-      />
     </div>
   );
 }
 
-/* -------------------------------------------------------------------------- */
-/* Reusable Style Reference + Writing Rules Panel (Amazon / Walmart / Events / Flyers) */
-/* -------------------------------------------------------------------------- */
-
 function EventSettingsPanel({
   eventClusterEnabled,
-  initialStyleReference,
-  initialWritingRules,
-  onEventStyleSaved,
   onRefresh,
   markAutoSave,
   notify,
 }: {
   eventClusterEnabled: boolean;
-  initialStyleReference: string;
-  initialWritingRules: string[];
-  onEventStyleSaved: (nextStyle: string, nextRules: string[]) => void;
   onRefresh: () => Promise<void>;
   markAutoSave: (state: "idle" | "saving" | "saved") => void;
   notify: (type: "success" | "error" | "info", text: string) => void;
@@ -2019,320 +1943,6 @@ function EventSettingsPanel({
           </button>
         </div>
       </section>
-
-      <StyleSettingsPanel
-        title="活動帖文風格設定"
-        styleKey="eventStyleReference"
-        rulesKey="eventWritingRules"
-        initialStyleReference={initialStyleReference}
-        initialWritingRules={initialWritingRules}
-        stylePlaceholder="貼上活動帖文範例或排版格式..."
-        rulesLabel="活動帖文生成風格清單"
-        rulePlaceholder="新增活動風格規則..."
-        emptyRulesText="尚未加入風格規則"
-        errorMessage="自動儲存活動風格設定失敗"
-        onSaved={onEventStyleSaved}
-        markAutoSave={markAutoSave}
-        notify={notify}
-      />
-    </div>
-  );
-}
-
-function StyleSettingsPanel({
-  title,
-  styleKey,
-  rulesKey,
-  initialStyleReference,
-  initialWritingRules,
-  stylePlaceholder,
-  rulesLabel,
-  rulePlaceholder,
-  emptyRulesText,
-  errorMessage,
-  onSaved,
-  markAutoSave,
-  notify,
-}: {
-  title: string;
-  styleKey:
-    | "amazonStyleReference"
-    | "walmartStyleReference"
-    | "eventStyleReference"
-    | "flyerStyleReference";
-  rulesKey:
-    | "amazonWritingRules"
-    | "walmartWritingRules"
-    | "eventWritingRules"
-    | "flyerWritingRules";
-  initialStyleReference: string;
-  initialWritingRules: string[];
-  stylePlaceholder: string;
-  rulesLabel: string;
-  rulePlaceholder: string;
-  emptyRulesText: string;
-  errorMessage: string;
-  onSaved: (nextStyle: string, nextRules: string[]) => void;
-  markAutoSave: (state: "idle" | "saving" | "saved") => void;
-  notify: (type: "success" | "error" | "info", text: string) => void;
-}) {
-  const [styleDraft, setStyleDraft] = useState(initialStyleReference);
-  const [rulesDraft, setRulesDraft] = useState<string[]>(initialWritingRules);
-  const debounceRef = useRef<number | null>(null);
-  const latestRef = useRef({ styleDraft, rulesDraft });
-  latestRef.current = { styleDraft, rulesDraft };
-
-  useEffect(() => {
-    setStyleDraft(initialStyleReference);
-  }, [initialStyleReference]);
-
-  useEffect(() => {
-    setRulesDraft(initialWritingRules);
-  }, [initialWritingRules]);
-
-  const persist = useCallback(
-    async (nextStyle: string, nextRules: string[]) => {
-      const cleaned = nextRules.map((r) => r.trim()).filter(Boolean).slice(0, 30);
-      markAutoSave("saving");
-      try {
-        await api.updateSettings({
-          [styleKey]: nextStyle,
-          [rulesKey]: cleaned,
-        });
-        onSaved(nextStyle, cleaned);
-        markAutoSave("saved");
-      } catch (err) {
-        markAutoSave("idle");
-        notify("error", err instanceof Error ? err.message : errorMessage);
-      }
-    },
-    [errorMessage, markAutoSave, notify, onSaved, rulesKey, styleKey]
-  );
-
-  // Flush pending debounced textarea edits if user switches sub-tab or leaves Settings
-  useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        window.clearTimeout(debounceRef.current);
-        debounceRef.current = null;
-        void persist(latestRef.current.styleDraft, latestRef.current.rulesDraft);
-      }
-    };
-  }, [persist]);
-
-  function scheduleSave(nextStyle: string, nextRules: string[], immediate = false) {
-    if (debounceRef.current) {
-      window.clearTimeout(debounceRef.current);
-      debounceRef.current = null;
-    }
-    if (immediate) {
-      void persist(nextStyle, nextRules);
-      return;
-    }
-    debounceRef.current = window.setTimeout(() => {
-      debounceRef.current = null;
-      void persist(nextStyle, nextRules);
-    }, 550);
-  }
-
-  return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
-      <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="min-w-0 space-y-2 lg:col-span-6">
-          <label className="block text-xs font-semibold text-slate-800">帖文風格參考</label>
-          <textarea
-            rows={10}
-            value={styleDraft}
-            onChange={(e) => {
-              const next = e.target.value;
-              setStyleDraft(next);
-              scheduleSave(next, rulesDraft, false);
-            }}
-            onBlur={() => scheduleSave(styleDraft, rulesDraft, true)}
-            placeholder={stylePlaceholder}
-            className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-base sm:text-sm leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
-          />
-        </div>
-
-        <div className="min-w-0 lg:col-span-6">
-          <WritingRulesListEditor
-            label={`${rulesLabel} (${rulesDraft.length})`}
-            rules={rulesDraft}
-            placeholder={rulePlaceholder}
-            emptyText={emptyRulesText}
-            onChange={(nextRules) => {
-              setRulesDraft(nextRules);
-              scheduleSave(styleDraft, nextRules, true);
-            }}
-          />
-        </div>
-      </div>
-    </section>
-  );
-}
-
-function WritingRulesListEditor({
-  label,
-  rules,
-  placeholder,
-  emptyText,
-  onChange,
-}: {
-  label: string;
-  rules: string[];
-  placeholder: string;
-  emptyText: string;
-  onChange: (nextRules: string[]) => void;
-}) {
-  const [newRuleText, setNewRuleText] = useState("");
-  const [editingRuleIdx, setEditingRuleIdx] = useState<number | null>(null);
-  const [editingRuleText, setEditingRuleText] = useState("");
-  const rulesListRef = useRef<HTMLDivElement | null>(null);
-
-  function handleAdd(e: React.FormEvent) {
-    e.preventDefault();
-    const text = newRuleText.trim();
-    if (!text) return;
-    const nextRules = [...rules, text].slice(0, 30);
-    setNewRuleText("");
-    onChange(nextRules);
-    requestAnimationFrame(() => {
-      const el = rulesListRef.current;
-      if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    });
-  }
-
-  function handleSaveEdit(index: number) {
-    const text = editingRuleText.trim();
-    const nextRules = !text
-      ? rules.filter((_, i) => i !== index)
-      : rules.map((r, i) => (i === index ? text : r));
-    setEditingRuleIdx(null);
-    onChange(nextRules);
-  }
-
-  function handleDelete(index: number) {
-    const nextRules = rules.filter((_, i) => i !== index);
-    if (editingRuleIdx === index) {
-      setEditingRuleIdx(null);
-    } else if (editingRuleIdx !== null && editingRuleIdx > index) {
-      setEditingRuleIdx(editingRuleIdx - 1);
-    }
-    onChange(nextRules);
-  }
-
-  return (
-    <div className="min-w-0 space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <label className="text-xs font-semibold text-slate-800">{label}</label>
-      </div>
-
-      <form onSubmit={handleAdd} className="flex items-center gap-1.5">
-        <input
-          type="text"
-          value={newRuleText}
-          onChange={(e) => setNewRuleText(e.target.value)}
-          placeholder={placeholder}
-          className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={!newRuleText.trim()}
-          title="新增規則"
-          aria-label="新增規則"
-          className="inline-flex h-8 w-8 sm:h-7 sm:w-7 shrink-0 items-center justify-center rounded-lg bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </button>
-      </form>
-
-      <div
-        ref={rulesListRef}
-        className="max-h-64 lg:max-h-72 divide-y divide-slate-100 overflow-y-auto overflow-x-hidden overscroll-contain rounded-xl border border-slate-200 bg-white"
-      >
-        {rules.length === 0 ? (
-          <div className="py-6 text-center text-[11px] text-slate-400">{emptyText}</div>
-        ) : (
-          rules.map((rule, idx) => {
-            const isEditing = editingRuleIdx === idx;
-            return (
-              <div
-                key={idx}
-                className="flex items-start justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50/70"
-              >
-                {isEditing ? (
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <input
-                      type="text"
-                      autoFocus
-                      value={editingRuleText}
-                      onChange={(e) => setEditingRuleText(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleSaveEdit(idx);
-                        } else if (e.key === "Escape") {
-                          setEditingRuleIdx(null);
-                        }
-                      }}
-                      className="min-w-0 flex-1 rounded-lg border border-slate-400 px-2 py-1 text-base sm:text-xs focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleSaveEdit(idx)}
-                      title="確定"
-                      aria-label="確定"
-                      className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md bg-slate-900 text-white"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditingRuleIdx(null)}
-                      title="取消"
-                      aria-label="取消"
-                      className="inline-flex h-7 w-7 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded-md border border-slate-300 text-slate-600"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <span className="min-w-0 flex-1 leading-relaxed text-slate-800 break-words [overflow-wrap:anywhere]">
-                      {rule}
-                    </span>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingRuleIdx(idx);
-                          setEditingRuleText(rule);
-                        }}
-                        title="編輯規則"
-                        aria-label="編輯規則"
-                        className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(idx)}
-                        title="刪除規則"
-                        aria-label="刪除規則"
-                        className="inline-flex h-7 w-7 sm:h-6 sm:w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
     </div>
   );
 }

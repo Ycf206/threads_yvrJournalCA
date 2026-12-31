@@ -39,30 +39,24 @@ export const FEED_RETENTION_OPTIONS: ReadonlyArray<{ days: number; label: string
 export const THREADS_SYNC_ALL = 0;
 export const THREADS_SYNC_LIMIT_OPTIONS: readonly number[] = [100, THREADS_SYNC_ALL];
 
-export const DEFAULT_WRITING_RULES: readonly string[] = [
-  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",
-];
-
-export const DEFAULT_AMAZON_WRITING_RULES: readonly string[] = [
-  "帖文【購物台】右方的標題除了品牌名稱保留英文，標題的產品要翻譯成中文",
-  "如果價格小數點前多於4位數，不需要每3個數位加上\",\"",
-  "標題不用加上折後的價格",
-];
-
-export const DEFAULT_EVENT_WRITING_RULES: readonly string[] = [
-  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞",
-  "帖文必須清楚包含活動的日期、時間及地點（原文未註明具體時間者切勿捏造）",
-];
-
-export const DEFAULT_FLYER_WRITING_RULES: readonly string[] = [
-  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞",
-];
-
-export const DEFAULT_WALMART_WRITING_RULES: readonly string[] = [
-  "帖文【購物台】右方的標題除了品牌名稱保留英文，產品名稱請翻譯成繁體中文",
-  "清楚標示 Walmart Canada 清倉現價、原價及折扣幅度，切勿捏造未提供的規格或優惠碼",
-  "必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞",
-];
+export {
+  DEFAULT_GLOBAL_POST_STYLE,
+  DEFAULT_POST_STYLE_PROFILES,
+  MAX_POST_STYLE_PROFILES,
+  MAX_STYLE_RULES_PER_SECTION,
+  POST_STYLE_TARGET_OPTIONS,
+  VALID_POST_STYLE_TARGETS,
+  cloneDefaultGlobalPostStyle,
+  cloneDefaultPostStyleProfiles,
+  getPostStyleTargetLabel,
+  inferFeedStyleTargetType,
+  resolvePostStyleProfile,
+  sanitizeGlobalPostStyle,
+  sanitizePostStyleProfiles,
+  type GlobalPostStyleConfig,
+  type PostStyleProfile,
+  type PostStyleTargetType,
+} from "./postStyles";
 
 export const WALMART_MIN_DISCOUNT_MAX = 99;
 export const DEFAULT_WALMART_MIN_DISCOUNT = 30;
@@ -357,6 +351,8 @@ export interface PostComposeDraft {
   fileSearchChunks?: number;
   fileSearchSnippets?: string[];
   articleEnriched?: boolean;
+  style_profile_id?: string | null;
+  style_profile_name?: string | null;
 }
 
 export interface FlippFlyerItem {
@@ -855,11 +851,10 @@ export interface SystemStatus {
   geminiModel: string;
   geminiThinkingLevel: ThinkingLevel;
   geminiDefaultMaxLength: number;
-  geminiWritingRules: string[];
+  globalPostStyle: import("./postStyles").GlobalPostStyleConfig;
+  postStyleProfiles: import("./postStyles").PostStyleProfile[];
   geminiFileSearch: GeminiFileSearchStatus;
   publishedPostsCount: number;
-  amazonStyleReference: string;
-  amazonWritingRules: string[];
   amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
   amazonHistoryRetentionDays: number;
@@ -867,12 +862,6 @@ export interface SystemStatus {
   amazonCreators: AmazonCreatorsRuntimeState;
   walmartDefaultMinDiscount: number;
   walmartHistoryRetentionDays: number;
-  walmartStyleReference: string;
-  walmartWritingRules: string[];
-  eventStyleReference: string;
-  eventWritingRules: string[];
-  flyerStyleReference: string;
-  flyerWritingRules: string[];
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;

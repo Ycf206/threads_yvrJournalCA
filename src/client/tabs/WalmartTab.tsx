@@ -419,7 +419,7 @@ export const WalmartTab = memo(function WalmartTab({
           <button
             type="button"
             onClick={onOpenSettings}
-            title="Walmart 分頁設定（預設高折扣、保存期限與帖文風格）"
+            title="Walmart 分頁設定（預設高折扣與保存期限）"
             aria-label="Walmart 分頁設定"
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
           >
