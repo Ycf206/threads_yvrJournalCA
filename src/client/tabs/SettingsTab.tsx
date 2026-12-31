@@ -15,7 +15,6 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
-  ClipboardList,
   Copy,
   Database,
   Edit3,
@@ -43,12 +42,11 @@ import {
 } from "lucide-react";
 import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
-  AMAZON_HISTORY_RETENTION_MAX_DAYS,
   AMAZON_SEARCH_MIN_DISCOUNT_MAX,
   FEED_RETENTION_PAST_DAYS_MAX,
   GEMINI_MODELS,
+  PRODUCT_HISTORY_RETENTION_MAX_DAYS,
   THINKING_LEVEL_LABELS,
-  WALMART_HISTORY_RETENTION_MAX_DAYS,
   WALMART_MIN_DISCOUNT_MAX,
   type AmazonCaSearchIndex,
   type AmazonCreatorsRuntimeState,
@@ -295,6 +293,9 @@ function SystemSettingsPanel({
   const [logRetentionDays, setLogRetentionDays] = useState(() =>
     normalizeLogRetention(status.logRetentionDays)
   );
+  const [productHistoryRetentionInput, setProductHistoryRetentionInput] = useState(
+    String(status.productHistoryRetentionDays)
+  );
 
   const [pruningFeed, setPruningFeed] = useState(false);
 
@@ -321,6 +322,7 @@ function SystemSettingsPanel({
     setAutoRefreshToken(status.autoRefreshThreadsToken);
     setMaxSourcesPerCronInput(String(status.maxSourcesPerCron));
     setLogRetentionDays(normalizeLogRetention(status.logRetentionDays));
+    setProductHistoryRetentionInput(String(status.productHistoryRetentionDays));
   }, [status]);
 
   const currentModelMeta =
@@ -361,6 +363,20 @@ function SystemSettingsPanel({
     setMaxSourcesPerCronInput(String(clamped));
     if (clamped !== status.maxSourcesPerCron) {
       void autoSavePatch({ maxSourcesPerCron: clamped });
+    }
+  }
+
+  function commitProductHistoryRetention() {
+    const trimmed = productHistoryRetentionInput.trim();
+    const parsed = trimmed === "" ? 0 : Number.parseInt(trimmed, 10);
+    if (!Number.isFinite(parsed)) {
+      setProductHistoryRetentionInput(String(status.productHistoryRetentionDays));
+      return;
+    }
+    const clamped = Math.max(0, Math.min(PRODUCT_HISTORY_RETENTION_MAX_DAYS, parsed));
+    setProductHistoryRetentionInput(String(clamped));
+    if (clamped !== status.productHistoryRetentionDays) {
+      void autoSavePatch({ productHistoryRetentionDays: clamped });
     }
   }
 
@@ -826,7 +842,7 @@ function SystemSettingsPanel({
               </button>
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-slate-600">
                   系統日誌保留天數
@@ -846,6 +862,33 @@ function SystemSettingsPanel({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              <div>
+                <label
+                  title="Amazon 與 Walmart 發佈記錄保存天數（0 = 永久）"
+                  className="mb-1 block text-[11px] font-medium text-slate-600"
+                >
+                  發佈記錄保存天數
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  title="0 = 永久"
+                  aria-label="發佈記錄保存天數"
+                  value={productHistoryRetentionInput}
+                  onChange={(e) =>
+                    setProductHistoryRetentionInput(e.target.value.replace(/\D/g, "").slice(0, 4))
+                  }
+                  onBlur={commitProductHistoryRetention}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  placeholder="90"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none"
+                />
               </div>
 
               <div>
@@ -1217,36 +1260,23 @@ function AmazonSettingsPanel({
     String(status.amazonSearchDefaultMinDiscount)
   );
   const [savingDefaultDiscount, setSavingDefaultDiscount] = useState(false);
-  const [historyRetentionDays, setHistoryRetentionDays] = useState<number>(
-    status.amazonHistoryRetentionDays
-  );
-  const [historyRetentionInput, setHistoryRetentionInput] = useState<string>(
-    String(status.amazonHistoryRetentionDays)
-  );
-  const [savingHistoryRetention, setSavingHistoryRetention] = useState(false);
   const [autoGenerateOnOpen, setAutoGenerateOnOpen] = useState<boolean>(() =>
     readAmazonAutoGeneratePref()
   );
 
   const defaultDiscountDebounceRef = useRef<number | null>(null);
-  const historyRetentionDebounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     setCreatorsState(status.amazonCreators);
     setSearchDefaultCategory(status.amazonSearchDefaultCategory);
     setSearchDefaultMinDiscount(status.amazonSearchDefaultMinDiscount);
     setSearchDefaultDiscountInput(String(status.amazonSearchDefaultMinDiscount));
-    setHistoryRetentionDays(status.amazonHistoryRetentionDays);
-    setHistoryRetentionInput(String(status.amazonHistoryRetentionDays));
   }, [status]);
 
   useEffect(() => {
     return () => {
       if (defaultDiscountDebounceRef.current) {
         window.clearTimeout(defaultDiscountDebounceRef.current);
-      }
-      if (historyRetentionDebounceRef.current) {
-        window.clearTimeout(historyRetentionDebounceRef.current);
       }
     };
   }, []);
@@ -1356,67 +1386,6 @@ function AmazonSettingsPanel({
     void handleChangeSearchDefaultMinDiscount(parsed);
   }
 
-  async function handleChangeHistoryRetentionDays(nextRaw: number) {
-    const next = Math.max(0, Math.min(AMAZON_HISTORY_RETENTION_MAX_DAYS, Math.round(nextRaw)));
-    if (next === historyRetentionDays) {
-      setHistoryRetentionInput(String(next));
-      return;
-    }
-    const prev = historyRetentionDays;
-    setHistoryRetentionDays(next);
-    setHistoryRetentionInput(String(next));
-    setSavingHistoryRetention(true);
-    markAutoSave("saving");
-    try {
-      await api.updateSettings({ amazonHistoryRetentionDays: next });
-      await onRefresh();
-      markAutoSave("saved");
-      const label = next === 0 ? "永久保留" : `${next} 天`;
-      notify("success", `已將發佈記錄保存期限設為「${label}」`);
-    } catch (err) {
-      setHistoryRetentionDays(prev);
-      setHistoryRetentionInput(String(prev));
-      markAutoSave("idle");
-      notify("error", err instanceof Error ? err.message : "更新發佈記錄保存期限失敗");
-    } finally {
-      setSavingHistoryRetention(false);
-    }
-  }
-
-  function handleHistoryRetentionInputChange(rawValue: string) {
-    const cleaned = rawValue.replace(/[^0-9]/g, "").slice(0, 4);
-    setHistoryRetentionInput(cleaned);
-    if (historyRetentionDebounceRef.current) {
-      window.clearTimeout(historyRetentionDebounceRef.current);
-      historyRetentionDebounceRef.current = null;
-    }
-    if (cleaned === "") return;
-    const parsed = Number(cleaned);
-    if (!Number.isFinite(parsed)) return;
-    historyRetentionDebounceRef.current = window.setTimeout(() => {
-      historyRetentionDebounceRef.current = null;
-      void handleChangeHistoryRetentionDays(parsed);
-    }, 550);
-  }
-
-  function commitHistoryRetentionInput(rawValue: string) {
-    if (historyRetentionDebounceRef.current) {
-      window.clearTimeout(historyRetentionDebounceRef.current);
-      historyRetentionDebounceRef.current = null;
-    }
-    const trimmed = rawValue.trim();
-    if (trimmed === "") {
-      setHistoryRetentionInput(String(historyRetentionDays));
-      return;
-    }
-    const parsed = Number(trimmed);
-    if (!Number.isFinite(parsed)) {
-      setHistoryRetentionInput(String(historyRetentionDays));
-      return;
-    }
-    void handleChangeHistoryRetentionDays(parsed);
-  }
-
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
@@ -1492,39 +1461,6 @@ function AmazonSettingsPanel({
             </div>
           </div>
 
-          {/* Publish History Retention */}
-          <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600 shrink-0">
-                <ClipboardList className="h-4 w-4" />
-              </div>
-              <h3 className="text-sm font-semibold text-slate-900 truncate">發佈記錄保存期限</h3>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              <input
-                type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                title="0 = 永久"
-                aria-label="發佈記錄保存天數"
-                disabled={savingHistoryRetention}
-                value={historyRetentionInput}
-                onChange={(e) => handleHistoryRetentionInputChange(e.target.value)}
-                onBlur={() => commitHistoryRetentionInput(historyRetentionInput)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    commitHistoryRetentionInput(historyRetentionInput);
-                  }
-                }}
-                placeholder="90"
-                className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-              />
-              <span className="text-xs font-medium text-slate-600">天</span>
-            </div>
-          </div>
-
           {/* Auto-Generate Post When Opening Amazon Editor */}
           <div className="flex items-center justify-between gap-3 px-4 py-3.5">
             <div className="flex items-center gap-2 min-w-0">
@@ -1579,18 +1515,10 @@ function WalmartSettingsPanel({
     String(status.walmartDefaultMinDiscount)
   );
   const [savingDiscount, setSavingDiscount] = useState(false);
-  const [historyRetentionInput, setHistoryRetentionInput] = useState<string>(
-    String(status.walmartHistoryRetentionDays)
-  );
-  const [savingHistoryRetention, setSavingHistoryRetention] = useState(false);
 
   useEffect(() => {
     setMinDiscountInput(String(status.walmartDefaultMinDiscount));
   }, [status.walmartDefaultMinDiscount]);
-
-  useEffect(() => {
-    setHistoryRetentionInput(String(status.walmartHistoryRetentionDays));
-  }, [status.walmartHistoryRetentionDays]);
 
   function handleDiscountChange(raw: string) {
     const digits = raw.replace(/[^0-9]/g, "").slice(0, 2);
@@ -1623,40 +1551,6 @@ function WalmartSettingsPanel({
       notify("error", err instanceof Error ? err.message : "儲存 Walmart 折扣設定失敗");
     } finally {
       setSavingDiscount(false);
-    }
-  }
-
-  function handleHistoryRetentionChange(raw: string) {
-    const digits = raw.replace(/[^0-9]/g, "").slice(0, 4);
-    setHistoryRetentionInput(digits);
-  }
-
-  async function commitHistoryRetention(raw: string) {
-    const parsed = raw.trim() === "" ? 0 : Math.round(Number(raw));
-    const normalized = Number.isFinite(parsed)
-      ? Math.max(0, Math.min(WALMART_HISTORY_RETENTION_MAX_DAYS, parsed))
-      : status.walmartHistoryRetentionDays;
-    setHistoryRetentionInput(String(normalized));
-    if (normalized === status.walmartHistoryRetentionDays) return;
-
-    setSavingHistoryRetention(true);
-    markAutoSave("saving");
-    try {
-      await api.updateSettings({ walmartHistoryRetentionDays: normalized });
-      await onRefresh();
-      markAutoSave("saved");
-      notify(
-        "success",
-        normalized === 0
-          ? "已更新 Walmart 發佈記錄保存期限為永久保存"
-          : `已更新 Walmart 發佈記錄保存期限為 ${normalized} 天`
-      );
-    } catch (err) {
-      setHistoryRetentionInput(String(status.walmartHistoryRetentionDays));
-      markAutoSave("idle");
-      notify("error", err instanceof Error ? err.message : "儲存保存期限失敗");
-    } finally {
-      setSavingHistoryRetention(false);
     }
   }
 
@@ -1695,38 +1589,6 @@ function WalmartSettingsPanel({
               className="w-16 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
             />
             <span className="font-medium text-slate-600">%</span>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="rounded-lg bg-emerald-50 p-1.5 text-emerald-600 shrink-0">
-              <ClipboardList className="h-4 w-4" />
-            </div>
-            <h3 className="text-sm font-semibold text-slate-900 truncate">發佈記錄保存期限</h3>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <input
-              type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              title="0 = 永久"
-              aria-label="Walmart 發佈記錄保存天數"
-              disabled={savingHistoryRetention}
-              value={historyRetentionInput}
-              onChange={(e) => handleHistoryRetentionChange(e.target.value)}
-              onBlur={() => void commitHistoryRetention(historyRetentionInput)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void commitHistoryRetention(historyRetentionInput);
-                }
-              }}
-              placeholder="90"
-              className="w-20 rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-right font-mono text-base sm:text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
-            />
-            <span className="text-xs font-medium text-slate-600">天</span>
           </div>
         </div>
       </section>

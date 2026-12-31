@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import {
   BarChart3,
   CalendarDays,
+  ClipboardList,
   FileText,
   Loader2,
   Lock,
@@ -71,6 +72,9 @@ const AnalyticsTab = lazy(() =>
 const SettingsTab = lazy(() =>
   import("./tabs/SettingsTab").then((m) => ({ default: m.SettingsTab }))
 );
+const PublishHistoryTab = lazy(() =>
+  import("./tabs/PublishHistoryTab").then((m) => ({ default: m.PublishHistoryTab }))
+);
 const LogsTab = lazy(() =>
   import("./tabs/LogsTab").then((m) => ({ default: m.LogsTab }))
 );
@@ -84,6 +88,7 @@ type TabId =
   | "posts"
   | "analytics"
   | "settings"
+  | "publish_history"
   | "logs";
 
 export function App() {
@@ -244,7 +249,8 @@ export function App() {
         tabId === "amazon" ||
         tabId === "walmart" ||
         tabId === "flyer" ||
-        tabId === "posts"
+        tabId === "posts" ||
+        tabId === "publish_history"
       ) {
         setRefreshSignal((s) => s + 1);
       } else if (tabId === "settings") {
@@ -518,6 +524,7 @@ export function App() {
 
   const adminTabs: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "settings", label: "設定", icon: <Settings className="h-4 w-4" /> },
+    { id: "publish_history", label: "發佈記錄", icon: <ClipboardList className="h-4 w-4" /> },
     { id: "logs", label: "系統日誌", icon: <ScrollText className="h-4 w-4" /> },
   ];
 
@@ -536,6 +543,7 @@ export function App() {
     { id: "posts", label: "帖文", icon: <FileText className="h-5 w-5" /> },
     { id: "analytics", label: "數據", icon: <BarChart3 className="h-5 w-5" /> },
     { id: "settings", label: "設定", icon: <Settings className="h-5 w-5" /> },
+    { id: "publish_history", label: "記錄", icon: <ClipboardList className="h-5 w-5" /> },
     { id: "logs", label: "日誌", icon: <ScrollText className="h-5 w-5" /> },
   ];
 
@@ -593,8 +601,8 @@ export function App() {
       id: "tab-amazon",
       group: "前往分頁",
       label: "Amazon 專區",
-      hint: "產品搜尋、特價合輯與發佈記錄",
-      keywords: "amazon search deals history 產品搜尋 記錄",
+      hint: "即時降價、精選情報與產品搜尋",
+      keywords: "amazon search deals 即時 精選 產品搜尋",
       icon: <ShoppingBag className="h-4 w-4" />,
       onSelect: () => handleSelectTab("amazon"),
     },
@@ -647,7 +655,7 @@ export function App() {
       id: "tab-settings-styles",
       group: "前往分頁",
       label: "設定：帖文風格",
-      hint: "整體語調與各類型帖文格式、樣本及規則清單",
+      hint: "整體風格清單與各類型帖文格式、樣本及規則清單",
       keywords: "styles format template 帖文 風格 格式 樣本",
       icon: <Palette className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("styles"),
@@ -674,10 +682,19 @@ export function App() {
       id: "tab-settings-walmart",
       group: "前往分頁",
       label: "設定：Walmart",
-      hint: "Walmart 清倉預設高折扣門檻與保存期限",
+      hint: "Walmart 清倉預設高折扣門檻",
       keywords: "walmart settings clearance discount 設定 清倉",
       icon: <Store className="h-4 w-4" />,
       onSelect: () => openSettingsSubTab("walmart"),
+    },
+    {
+      id: "tab-publish-history",
+      group: "前往分頁",
+      label: "發佈記錄",
+      hint: "Amazon 與 Walmart 產品發佈歷史記錄",
+      keywords: "history publish amazon walmart 發佈記錄 歷史",
+      icon: <ClipboardList className="h-4 w-4" />,
+      onSelect: () => handleSelectTab("publish_history"),
     },
     {
       id: "tab-logs",
@@ -891,7 +908,6 @@ export function App() {
                       isActive={activeTab === "amazon"}
                       initialSearchDefaultCategory={status.amazonSearchDefaultCategory}
                       initialSearchDefaultMinDiscount={status.amazonSearchDefaultMinDiscount}
-                      initialHistoryRetentionDays={status.amazonHistoryRetentionDays}
                       initialCreatorsState={status.amazonCreators}
                       refreshSignal={refreshSignal}
                       onOpenAmazonEditor={handleOpenAmazonEditor}
@@ -908,7 +924,6 @@ export function App() {
                   <Suspense fallback={<TabSkeleton />}>
                     <WalmartTab
                       defaultMinDiscount={status.walmartDefaultMinDiscount}
-                      initialHistoryRetentionDays={status.walmartHistoryRetentionDays}
                       refreshSignal={refreshSignal}
                       onOpenWalmartEditor={handleOpenWalmartEditor}
                       onOpenPostComposer={openPostComposer}
@@ -965,6 +980,17 @@ export function App() {
                     />
                   </Suspense>
                 </div>
+              )}
+
+              {activeTab === "publish_history" && (
+                <Suspense fallback={<TabSkeleton />}>
+                  <PublishHistoryTab
+                    retentionDays={status.productHistoryRetentionDays}
+                    refreshSignal={refreshSignal}
+                    onHistoryChanged={() => setRefreshSignal((s) => s + 1)}
+                    notify={notify}
+                  />
+                </Suspense>
               )}
 
               {activeTab === "analytics" && (

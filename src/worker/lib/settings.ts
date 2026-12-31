@@ -29,14 +29,13 @@ export interface SettingsMap {
   post_style_profiles: PostStyleProfile[];
   amazon_search_default_category: AmazonCaSearchIndex;
   amazon_search_default_min_discount: number;
-  amazon_history_retention_days: number;
   amazon_creators_enabled: boolean;
   amazon_creators_cooldown_until: string | null;
   amazon_creators_cooldown_reason: "ineligible" | "rate_limit" | "error" | null;
   amazon_creators_last_error: string | null;
   amazon_creators_last_success_at: string | null;
   walmart_default_min_discount: number;
-  walmart_history_retention_days: number;
+  product_history_retention_days: number;
   auto_refresh_threads_token: boolean;
   max_sources_per_cron: number;
   threads_token_encrypted: string | null;
@@ -152,13 +151,6 @@ export function parseSettingsRows(
       if (!Number.isFinite(n)) return 0;
       return Math.max(0, Math.min(99, n));
     })(),
-    amazon_history_retention_days: (() => {
-      const rawVal = raw.get("amazon_history_retention_days");
-      if (rawVal === undefined || rawVal.trim() === "") return 90;
-      const n = Math.round(Number(rawVal));
-      if (!Number.isFinite(n)) return 90;
-      return Math.max(0, Math.min(3650, n));
-    })(),
     amazon_creators_enabled: (raw.get("amazon_creators_enabled") ?? "true") !== "false",
     amazon_creators_cooldown_until: raw.get("amazon_creators_cooldown_until")?.trim() || null,
     amazon_creators_cooldown_reason: (() => {
@@ -174,8 +166,11 @@ export function parseSettingsRows(
       if (!Number.isFinite(n)) return DEFAULT_WALMART_MIN_DISCOUNT;
       return Math.max(0, Math.min(WALMART_MIN_DISCOUNT_MAX, n));
     })(),
-    walmart_history_retention_days: (() => {
-      const rawVal = raw.get("walmart_history_retention_days");
+    product_history_retention_days: (() => {
+      const rawVal =
+        raw.get("product_history_retention_days") ??
+        raw.get("amazon_history_retention_days") ??
+        raw.get("walmart_history_retention_days");
       if (rawVal === undefined || rawVal.trim() === "") return 90;
       const n = Math.round(Number(rawVal));
       if (!Number.isFinite(n)) return 90;

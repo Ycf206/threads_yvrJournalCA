@@ -6,7 +6,7 @@ import {
   DEFAULT_TOPIC_TAG,
   EVENT_SOURCE_IDS,
   GEMINI_MODELS,
-  WALMART_HISTORY_RETENTION_MAX_DAYS,
+  PRODUCT_HISTORY_RETENTION_MAX_DAYS,
   WALMART_MIN_DISCOUNT_MAX,
   formatWalmartFlagZh,
   sanitizeGlobalPostStyle,
@@ -14,7 +14,6 @@ import {
   type AmazonCreatorsSortBy,
   type AmazonDeal,
   type AmazonDealOptions,
-  type AmazonPublishSourceType,
   type AmazonStructuredFields,
   type AnalyticsSummary,
   type Channel,
@@ -26,12 +25,13 @@ import {
   type Post,
   type PostComposeDraft,
   type PostStyleProfile,
+  type ProductPublishHistorySortBy,
+  type ProductPublishPlatform,
+  type ProductPublishSourceType,
   type SourceConfig,
   type SystemLog,
   type SystemStatus,
   type WalmartClearanceItem,
-  type WalmartPublishHistorySortBy,
-  type WalmartPublishSourceType,
 } from "../shared/types";
 import { estimateFreeTierQuota } from "../shared/quota";
 import {
@@ -67,16 +67,13 @@ import {
   runScheduledCrawl,
 } from "./services/crawler";
 import {
+  ensureProductHistoryTable,
+  findLatestAmazonHistoryByAsin,
   getAmazonPublishCountsByAsin,
-  listAmazonPublishHistory,
-  pruneExpiredAmazonPublishHistory,
-} from "./services/amazonHistory";
-import {
-  ensureWalmartHistoryTable,
   getWalmartPublishCountsByItemId,
-  listWalmartPublishHistory,
-  pruneExpiredWalmartPublishHistory,
-} from "./services/walmartHistory";
+  listProductPublishHistory,
+  pruneExpiredProductPublishHistory,
+} from "./services/productHistory";
 import {
   applyAmazonPartnerTagToUrl,
   computeAmazonCreatorsRuntimeState,
@@ -412,7 +409,6 @@ async function buildSystemStatusFromData(
     publishedPostsCount,
     amazonSearchDefaultCategory: settings.amazon_search_default_category,
     amazonSearchDefaultMinDiscount: settings.amazon_search_default_min_discount,
-    amazonHistoryRetentionDays: settings.amazon_history_retention_days,
     amazonCreators: computeAmazonCreatorsRuntimeState(env, {
       enabled: settings.amazon_creators_enabled,
       cooldownUntil: settings.amazon_creators_cooldown_until,
@@ -421,7 +417,7 @@ async function buildSystemStatusFromData(
       lastSuccessAt: settings.amazon_creators_last_success_at,
     }),
     walmartDefaultMinDiscount: settings.walmart_default_min_discount,
-    walmartHistoryRetentionDays: settings.walmart_history_retention_days,
+    productHistoryRetentionDays: settings.product_history_retention_days,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
     authProtected: Boolean(env.ADMIN_PASSWORD?.trim()),
@@ -745,10 +741,9 @@ app.put("/api/settings", async (c) => {
     postStyleProfiles: PostStyleProfile[];
     amazonSearchDefaultCategory: string;
     amazonSearchDefaultMinDiscount: number;
-    amazonHistoryRetentionDays: number;
     amazonCreatorsEnabled: boolean;
     walmartDefaultMinDiscount: number;
-    walmartHistoryRetentionDays: number;
+    productHistoryRetentionDays: number;
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
   }> | null;
@@ -759,8 +754,7 @@ app.put("/api/settings", async (c) => {
   const updates: Array<[string, string]> = [];
   let updatedLogRetentionDays: number | null = null;
   let updatedFeedRetentionPastDays: number | null = null;
-  let updatedAmazonHistoryRetentionDays: number | null = null;
-  let updatedWalmartHistoryRetentionDays: number | null = null;
+  let updatedProductHistoryRetentionDays: number | null = null;
   if (typeof body.crawlerEnabled === "boolean") {
     updates.push(["crawler_enabled", String(body.crawlerEnabled)]);
   }
@@ -841,14 +835,6 @@ app.put("/api/settings", async (c) => {
     const normalized = Math.max(0, Math.min(99, Math.round(body.amazonSearchDefaultMinDiscount)));
     updates.push(["amazon_search_default_min_discount", String(normalized)]);
   }
-  if (
-    typeof body.amazonHistoryRetentionDays === "number" &&
-    Number.isFinite(body.amazonHistoryRetentionDays)
-  ) {
-    const normalized = Math.max(0, Math.min(3650, Math.round(body.amazonHistoryRetentionDays)));
-    updatedAmazonHistoryRetentionDays = normalized;
-    updates.push(["amazon_history_retention_days", String(normalized)]);
-  }
   if (typeof body.amazonCreatorsEnabled === "boolean") {
     updates.push(["amazon_creators_enabled", String(body.amazonCreatorsEnabled)]);
     if (body.amazonCreatorsEnabled) {
@@ -868,15 +854,15 @@ app.put("/api/settings", async (c) => {
     updates.push(["walmart_default_min_discount", String(normalized)]);
   }
   if (
-    typeof body.walmartHistoryRetentionDays === "number" &&
-    Number.isFinite(body.walmartHistoryRetentionDays)
+    typeof body.productHistoryRetentionDays === "number" &&
+    Number.isFinite(body.productHistoryRetentionDays)
   ) {
     const normalized = Math.max(
       0,
-      Math.min(WALMART_HISTORY_RETENTION_MAX_DAYS, Math.round(body.walmartHistoryRetentionDays))
+      Math.min(PRODUCT_HISTORY_RETENTION_MAX_DAYS, Math.round(body.productHistoryRetentionDays))
     );
-    updatedWalmartHistoryRetentionDays = normalized;
-    updates.push(["walmart_history_retention_days", String(normalized)]);
+    updatedProductHistoryRetentionDays = normalized;
+    updates.push(["product_history_retention_days", String(normalized)]);
   }
   if (typeof body.autoRefreshThreadsToken === "boolean") {
     updates.push(["auto_refresh_threads_token", String(body.autoRefreshThreadsToken)]);
@@ -895,16 +881,9 @@ app.put("/api/settings", async (c) => {
   if (updatedFeedRetentionPastDays !== null) {
     await pruneExpiredFeedItems(c.env.DB, updatedFeedRetentionPastDays + 1);
   }
-  if (updatedAmazonHistoryRetentionDays !== null && updatedAmazonHistoryRetentionDays > 0) {
+  if (updatedProductHistoryRetentionDays !== null && updatedProductHistoryRetentionDays > 0) {
     try {
-      await pruneExpiredAmazonPublishHistory(c.env.DB, updatedAmazonHistoryRetentionDays);
-    } catch {
-      // Ignore if table migration is not yet applied
-    }
-  }
-  if (updatedWalmartHistoryRetentionDays !== null && updatedWalmartHistoryRetentionDays > 0) {
-    try {
-      await pruneExpiredWalmartPublishHistory(c.env.DB, updatedWalmartHistoryRetentionDays);
+      await pruneExpiredProductPublishHistory(c.env.DB, updatedProductHistoryRetentionDays);
     } catch {
       // Ignore if table migration is not yet applied
     }
@@ -2813,11 +2792,7 @@ app.post("/api/posts/:id/restore-source", async (c) => {
   const asinMatch = (trimmedUrl || post.content).match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
   if (asinMatch?.[1]) {
     const asin = asinMatch[1].toUpperCase();
-    const histRow = await c.env.DB.prepare(
-      `SELECT product_title, product_url FROM amazon_publish_history WHERE UPPER(asin) = ? ORDER BY published_at DESC LIMIT 1`
-    )
-      .bind(asin)
-      .first<{ product_title: string; product_url: string | null }>();
+    const histRow = await findLatestAmazonHistoryByAsin(c.env.DB, asin);
     const nowIso = new Date().toISOString();
     const todayDate = getVancouverDateString();
     const syntheticDeal: AmazonDeal = {
@@ -3127,7 +3102,7 @@ app.get("/api/amazon/curated", async (c) => {
   const settings = await getAllSettings(c.env.DB, c.env);
   const result = await fetchAmazonCuratedDeals(c.env, c.env.DB, {
     force,
-    historyRetentionDays: settings.amazon_history_retention_days,
+    historyRetentionDays: settings.product_history_retention_days,
   });
   return c.json(result, 200);
 });
@@ -3137,26 +3112,32 @@ app.get("/api/amazon/camel", async (c) => {
   const settings = await getAllSettings(c.env.DB, c.env);
   const result = await fetchAmazonCamelDeals(c.env, c.env.DB, {
     force,
-    historyRetentionDays: settings.amazon_history_retention_days,
+    historyRetentionDays: settings.product_history_retention_days,
   });
   return c.json(result, 200);
 });
 
-app.get("/api/amazon/history", async (c) => {
-  const search = c.req.query("search")?.trim() || "";
+app.get("/api/publish-history", async (c) => {
+  const rawPlatform = c.req.query("platform")?.trim() || "";
+  const platform: "" | ProductPublishPlatform =
+    rawPlatform === "amazon" || rawPlatform === "walmart" ? rawPlatform : "";
   const rawSourceType = c.req.query("sourceType")?.trim() || "";
-  const sourceType: "" | AmazonPublishSourceType =
+  const sourceType: "" | ProductPublishSourceType =
     rawSourceType === "search" ||
     rawSourceType === "curated" ||
     rawSourceType === "camel" ||
-    rawSourceType === "manual"
+    rawSourceType === "manual" ||
+    rawSourceType === "clearance" ||
+    rawSourceType === "roundup"
       ? rawSourceType
       : "";
+  const search = c.req.query("search")?.trim() || "";
   const rawSortBy = c.req.query("sortBy")?.trim() || "";
-  const sortBy =
+  const sortBy: ProductPublishHistorySortBy =
     rawSortBy === "oldest" ||
     rawSortBy === "title_asc" ||
     rawSortBy === "title_desc" ||
+    rawSortBy === "platform" ||
     rawSortBy === "source"
       ? rawSortBy
       : "newest";
@@ -3164,18 +3145,19 @@ app.get("/api/amazon/history", async (c) => {
   const offset = Math.max(0, Number(c.req.query("offset") ?? "0") || 0);
 
   const settings = await getAllSettings(c.env.DB, c.env);
-  const retentionDays = settings.amazon_history_retention_days;
+  const retentionDays = settings.product_history_retention_days;
   if (retentionDays > 0) {
     try {
-      await pruneExpiredAmazonPublishHistory(c.env.DB, retentionDays);
+      await pruneExpiredProductPublishHistory(c.env.DB, retentionDays);
     } catch {
       // Ignore if table not yet migrated
     }
   }
 
-  const listed = await listAmazonPublishHistory(c.env.DB, {
-    search,
+  const listed = await listProductPublishHistory(c.env.DB, {
+    platform,
     sourceType,
+    search,
     sortBy,
     limit,
     offset,
@@ -3188,25 +3170,26 @@ app.get("/api/amazon/history", async (c) => {
   });
 });
 
-app.get("/api/amazon/history/counts", async (c) => {
-  const settings = await getAllSettings(c.env.DB, c.env);
-  const retentionDays = settings.amazon_history_retention_days;
-  const result = await getAmazonPublishCountsByAsin(c.env.DB, { retentionDays });
-  return c.json(result);
-});
-
-app.delete("/api/amazon/history/:id", async (c) => {
+app.delete("/api/publish-history/:id", async (c) => {
   const id = c.req.param("id");
+  await ensureProductHistoryTable(c.env.DB);
   const existing = await c.env.DB.prepare(
-    `SELECT id, product_title FROM amazon_publish_history WHERE id = ?`
+    `SELECT id, product_title FROM product_publish_history WHERE id = ?`
   )
     .bind(id)
     .first<{ id: string; product_title: string }>();
   if (!existing) {
-    return c.json({ error: "找不到該筆 Amazon 發佈記錄" }, 404);
+    return c.json({ error: "找不到該筆發佈記錄" }, 404);
   }
-  await c.env.DB.prepare(`DELETE FROM amazon_publish_history WHERE id = ?`).bind(id).run();
+  await c.env.DB.prepare(`DELETE FROM product_publish_history WHERE id = ?`).bind(id).run();
   return c.json({ ok: true, id });
+});
+
+app.get("/api/amazon/history/counts", async (c) => {
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const retentionDays = settings.product_history_retention_days;
+  const result = await getAmazonPublishCountsByAsin(c.env.DB, { retentionDays });
+  return c.json(result);
 });
 
 app.post("/api/amazon/generate", async (c) => {
@@ -3419,7 +3402,7 @@ app.post("/api/amazon/generate-roundup", async (c) => {
 });
 
 // ========================
-// Walmart.ca Clearance (/api/walmart/*) — 60-min D1 cached, zero extra cron triggers
+// Walmart.ca Clearance (/api/walmart/*) — 60-min on-demand D1 cached, zero background cron triggers
 // ========================
 
 app.get("/api/walmart/clearance", async (c) => {
@@ -3427,72 +3410,16 @@ app.get("/api/walmart/clearance", async (c) => {
   const settings = await getAllSettings(c.env.DB, c.env);
   const result = await fetchWalmartClearance(c.env.DB, {
     force,
-    retentionDays: settings.walmart_history_retention_days,
+    retentionDays: settings.product_history_retention_days,
   });
   return c.json(result);
-});
-
-app.get("/api/walmart/history", async (c) => {
-  const search = c.req.query("search")?.trim() || "";
-  const rawSourceType = c.req.query("sourceType")?.trim() || "";
-  const sourceType: "" | WalmartPublishSourceType =
-    rawSourceType === "clearance" || rawSourceType === "roundup" ? rawSourceType : "";
-  const rawSortBy = c.req.query("sortBy")?.trim() || "";
-  const sortBy: WalmartPublishHistorySortBy =
-    rawSortBy === "oldest" ||
-    rawSortBy === "title_asc" ||
-    rawSortBy === "title_desc" ||
-    rawSortBy === "source"
-      ? rawSortBy
-      : "newest";
-  const limit = Math.max(1, Math.min(100, Number(c.req.query("limit") ?? "30") || 30));
-  const offset = Math.max(0, Number(c.req.query("offset") ?? "0") || 0);
-
-  const settings = await getAllSettings(c.env.DB, c.env);
-  const retentionDays = settings.walmart_history_retention_days;
-  if (retentionDays > 0) {
-    try {
-      await pruneExpiredWalmartPublishHistory(c.env.DB, retentionDays);
-    } catch {
-      // Ignore if table not yet migrated
-    }
-  }
-
-  const listed = await listWalmartPublishHistory(c.env.DB, {
-    search,
-    sourceType,
-    sortBy,
-    limit,
-    offset,
-  });
-  return c.json({
-    ...listed,
-    limit,
-    offset,
-    retentionDays,
-  });
 });
 
 app.get("/api/walmart/history/counts", async (c) => {
   const settings = await getAllSettings(c.env.DB, c.env);
-  const retentionDays = settings.walmart_history_retention_days;
+  const retentionDays = settings.product_history_retention_days;
   const result = await getWalmartPublishCountsByItemId(c.env.DB, { retentionDays });
   return c.json(result);
-});
-
-app.delete("/api/walmart/history/:id", async (c) => {
-  const id = c.req.param("id");
-  await ensureWalmartHistoryTable(c.env.DB);
-  const existing = await c.env.DB.prepare(
-    `SELECT id, product_title FROM walmart_publish_history WHERE id = ?`
-  )
-    .bind(id)
-    .first<{ id: string; product_title: string }>();
-  if (!existing) {
-    return c.json({ error: "找不到該筆 Walmart 發佈記錄" }, 404);
-  }
-  await c.env.DB.prepare(`DELETE FROM walmart_publish_history WHERE id = ?`).bind(id).run();
-  return c.json({ ok: true, id });
 });
 
 app.post("/api/walmart/generate", async (c) => {
@@ -4611,27 +4538,27 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
-  // 1.6 Prune expired Amazon publish history
-  if (settings.amazon_history_retention_days > 0) {
+  // 1.6 Prune expired unified product publish history (Amazon + Walmart)
+  if (settings.product_history_retention_days > 0) {
     try {
-      const prunedHistory = await pruneExpiredAmazonPublishHistory(
+      const prunedHistory = await pruneExpiredProductPublishHistory(
         env.DB,
-        settings.amazon_history_retention_days
+        settings.product_history_retention_days
       );
       if (prunedHistory > 0) {
         await writeLog(
           env.DB,
           "info",
-          "amazon",
-          `每日排程自動清理 ${prunedHistory} 筆超過 ${settings.amazon_history_retention_days} 天的 Amazon 發佈記錄`
+          "system",
+          `每日排程自動清理 ${prunedHistory} 筆超過 ${settings.product_history_retention_days} 天的產品發佈記錄`
         );
       }
     } catch (err) {
       await writeLog(
         env.DB,
         "warn",
-        "amazon",
-        `每日排程清理過期 Amazon 發佈記錄失敗：${err instanceof Error ? err.message : String(err)}`
+        "system",
+        `每日排程清理過期產品發佈記錄失敗：${err instanceof Error ? err.message : String(err)}`
       );
     }
   }
@@ -4641,31 +4568,6 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     await pruneExpiredAmazonSearchCache(env.DB);
   } catch {
     // Non-critical cache cleanup
-  }
-
-  // 1.7 Prune expired Walmart publish history
-  if (settings.walmart_history_retention_days > 0) {
-    try {
-      const prunedWalmartHistory = await pruneExpiredWalmartPublishHistory(
-        env.DB,
-        settings.walmart_history_retention_days
-      );
-      if (prunedWalmartHistory > 0) {
-        await writeLog(
-          env.DB,
-          "info",
-          "walmart",
-          `每日排程自動清理 ${prunedWalmartHistory} 筆超過 ${settings.walmart_history_retention_days} 天的 Walmart 發佈記錄`
-        );
-      }
-    } catch (err) {
-      await writeLog(
-        env.DB,
-        "warn",
-        "walmart",
-        `每日排程清理過期 Walmart 發佈記錄失敗：${err instanceof Error ? err.message : String(err)}`
-      );
-    }
   }
 
   // 2. Prune expired system logs & snapshots > 90 days
@@ -4800,31 +4702,7 @@ export default {
     }
 
     if (cron === "5,35 * * * *") {
-      ctx.waitUntil(
-        (async () => {
-          await handleAmazonSearchPrewarm(env);
-          // Prewarm Walmart.ca Clearance every 30 minutes (on both :05 and :35 ticks, aligned with 29-min D1 cache TTL)
-          try {
-            const wmRes = await fetchWalmartClearance(env.DB, { force: false });
-            console.log(
-              JSON.stringify({
-                message: "walmart clearance 30-min prewarm finished",
-                ok: wmRes.ok,
-                itemCount: wmRes.items.length,
-                cached: wmRes.cached,
-                blockedByVerification: Boolean(wmRes.blockedByVerification),
-              })
-            );
-          } catch (err) {
-            await writeLog(
-              env.DB,
-              "warn",
-              "walmart",
-              `Walmart 清倉每 30 分鐘背景預熱例外：${err instanceof Error ? err.message : String(err)}`
-            );
-          }
-        })()
-      );
+      ctx.waitUntil(handleAmazonSearchPrewarm(env));
       return;
     }
 
@@ -4845,7 +4723,7 @@ export default {
           const settings = await getAllSettings(env.DB, env);
           const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, {
             force: false,
-            historyRetentionDays: settings.amazon_history_retention_days,
+            historyRetentionDays: settings.product_history_retention_days,
           });
           console.log(
             JSON.stringify({
@@ -4861,7 +4739,7 @@ export default {
           try {
             const camelRes = await fetchAmazonCamelDeals(env, env.DB, {
               force: false,
-              historyRetentionDays: settings.amazon_history_retention_days,
+              historyRetentionDays: settings.product_history_retention_days,
             });
             console.log(
               JSON.stringify({

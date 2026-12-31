@@ -36,7 +36,6 @@ export const POST_STYLE_TARGET_OPTIONS: ReadonlyArray<{
 ];
 
 export interface GlobalPostStyleConfig {
-  tone: string;
   rules: string[];
 }
 
@@ -53,7 +52,6 @@ export const MAX_POST_STYLE_PROFILES = 20;
 export const MAX_STYLE_RULES_PER_SECTION = 30;
 
 export const DEFAULT_GLOBAL_POST_STYLE: GlobalPostStyleConfig = {
-  tone: "中文書面語",
   rules: [
     "所有帖文必須使用流暢自然的繁體中文書面語撰寫，切勿使用廣東話口語字詞（如：係、嘅、唔、咁、啲、喺、咗、咩）",
   ],
@@ -222,7 +220,6 @@ export const DEFAULT_POST_STYLE_PROFILES: readonly PostStyleProfile[] = [
 
 export function cloneDefaultGlobalPostStyle(): GlobalPostStyleConfig {
   return {
-    tone: DEFAULT_GLOBAL_POST_STYLE.tone,
     rules: [...DEFAULT_GLOBAL_POST_STYLE.rules],
   };
 }
@@ -239,18 +236,27 @@ export function sanitizeGlobalPostStyle(raw: unknown): GlobalPostStyleConfig {
   if (!raw || typeof raw !== "object") {
     return cloneDefaultGlobalPostStyle();
   }
-  const obj = raw as Partial<GlobalPostStyleConfig>;
-  const tone =
-    typeof obj.tone === "string"
-      ? obj.tone.trim().slice(0, 500)
-      : DEFAULT_GLOBAL_POST_STYLE.tone;
+  const obj = raw as Partial<GlobalPostStyleConfig> & { tone?: unknown };
   const rules = Array.isArray(obj.rules)
     ? obj.rules
         .map((r) => String(r ?? "").trim().slice(0, 300))
         .filter(Boolean)
         .slice(0, MAX_STYLE_RULES_PER_SECTION)
     : [...DEFAULT_GLOBAL_POST_STYLE.rules];
-  return { tone, rules };
+
+  // Backward-compat: if a previously saved DB record had a custom legacy `tone`
+  // not already covered by `rules`, fold it into the rules list cleanly.
+  const legacyTone = typeof obj.tone === "string" ? obj.tone.trim().slice(0, 300) : "";
+  if (
+    legacyTone &&
+    !rules.some((r) => r.includes(legacyTone)) &&
+    !(legacyTone === "中文書面語" && rules.some((r) => r.includes("書面語"))) &&
+    rules.length < MAX_STYLE_RULES_PER_SECTION
+  ) {
+    rules.unshift(`語調風格：${legacyTone}`);
+  }
+
+  return { rules };
 }
 
 export function sanitizePostStyleProfiles(raw: unknown): PostStyleProfile[] {

@@ -9,7 +9,6 @@ import type {
   AmazonCuratedDealsResponse,
   AmazonDeal,
   AmazonDealOptions,
-  AmazonPublishHistoryItem,
   AmazonPublishSourceType,
   AmazonStructuredFields,
   AnalyticsSummary,
@@ -21,13 +20,15 @@ import type {
   LinkPreviewData,
   Post,
   PostComposeDraft,
+  ProductPublishHistoryItem,
+  ProductPublishHistorySortBy,
+  ProductPublishPlatform,
+  ProductPublishSourceType,
   QuotaEstimate,
   SystemLog,
   SystemStatus,
   WalmartClearanceItem,
   WalmartClearanceResponse,
-  WalmartPublishHistoryItem,
-  WalmartPublishHistorySortBy,
   WalmartPublishSourceType,
 } from "../shared/types";
 
@@ -589,37 +590,40 @@ export const api = {
       "/api/amazon/creators/reset-cooldown",
       { method: "POST" }
     ),
-  getAmazonPublishHistory: (params?: {
+  // Unified Product Publish History (Amazon + Walmart)
+  getProductPublishHistory: (params?: {
+    platform?: "" | ProductPublishPlatform;
+    sourceType?: "" | ProductPublishSourceType;
     search?: string;
-    sourceType?: "" | AmazonPublishSourceType;
-    sortBy?: import("../shared/types").AmazonPublishHistorySortBy;
+    sortBy?: ProductPublishHistorySortBy;
     limit?: number;
     offset?: number;
   }) => {
     const qs = new URLSearchParams();
-    if (params?.search) qs.set("search", params.search);
+    if (params?.platform) qs.set("platform", params.platform);
     if (params?.sourceType) qs.set("sourceType", params.sourceType);
+    if (params?.search) qs.set("search", params.search);
     if (params?.sortBy) qs.set("sortBy", params.sortBy);
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<{
-      items: AmazonPublishHistoryItem[];
+      items: ProductPublishHistoryItem[];
       total: number;
       limit: number;
       offset: number;
       retentionDays: number;
-    }>(`/api/amazon/history${suffix}`);
+    }>(`/api/publish-history${suffix}`);
   },
+  deleteProductPublishHistoryItem: (id: string) =>
+    request<{ ok: boolean; id: string }>(`/api/publish-history/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   getAmazonPublishCounts: () =>
     request<{
       counts: Record<string, number>;
       lastPublishedAt: Record<string, string>;
     }>("/api/amazon/history/counts"),
-  deleteAmazonPublishHistoryItem: (id: string) =>
-    request<{ ok: boolean; id: string }>(`/api/amazon/history/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    }),
   generateAmazonPost: (payload: {
     productTitle?: string;
     productInfo: string;
@@ -665,42 +669,16 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Walmart.ca Clearance & Publish History
+  // Walmart.ca Clearance
   getWalmartClearance: (options?: { force?: boolean }) =>
     request<WalmartClearanceResponse>(
       options?.force ? "/api/walmart/clearance?force=1" : "/api/walmart/clearance"
     ),
-  getWalmartPublishHistory: (params?: {
-    search?: string;
-    sourceType?: "" | WalmartPublishSourceType;
-    sortBy?: WalmartPublishHistorySortBy;
-    limit?: number;
-    offset?: number;
-  }) => {
-    const qs = new URLSearchParams();
-    if (params?.search) qs.set("search", params.search);
-    if (params?.sourceType) qs.set("sourceType", params.sourceType);
-    if (params?.sortBy) qs.set("sortBy", params.sortBy);
-    if (params?.limit) qs.set("limit", String(params.limit));
-    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
-    const suffix = qs.toString() ? `?${qs.toString()}` : "";
-    return request<{
-      items: WalmartPublishHistoryItem[];
-      total: number;
-      limit: number;
-      offset: number;
-      retentionDays: number;
-    }>(`/api/walmart/history${suffix}`);
-  },
   getWalmartPublishCounts: () =>
     request<{
       counts: Record<string, number>;
       lastPublishedAt: Record<string, string>;
     }>("/api/walmart/history/counts"),
-  deleteWalmartPublishHistoryItem: (id: string) =>
-    request<{ ok: boolean; id: string }>(`/api/walmart/history/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    }),
   generateWalmartPost: (payload: {
     item: WalmartClearanceItem;
     channelId?: string | null;

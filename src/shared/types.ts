@@ -714,14 +714,19 @@ export const AMAZON_CREATORS_SEARCH_CATEGORIES: ReadonlyArray<{
 
 export const AMAZON_SEARCH_MIN_DISCOUNT_MAX = 99;
 
-export const AMAZON_HISTORY_RETENTION_MAX_DAYS = 3650;
+export const PRODUCT_HISTORY_RETENTION_MAX_DAYS = 3650;
+
+export type ProductPublishPlatform = "amazon" | "walmart";
 
 export type AmazonPublishSourceType = "search" | "curated" | "camel" | "manual";
+export type WalmartPublishSourceType = "clearance" | "roundup";
+export type ProductPublishSourceType = AmazonPublishSourceType | WalmartPublishSourceType;
 
-export interface AmazonPublishHistoryItem {
+export interface ProductPublishHistoryItem {
   id: string;
-  source_type: AmazonPublishSourceType;
-  asin: string | null;
+  platform: ProductPublishPlatform;
+  source_type: ProductPublishSourceType;
+  product_code: string | null;
   product_title: string;
   product_url: string | null;
   threads_post_id: string | null;
@@ -731,11 +736,12 @@ export interface AmazonPublishHistoryItem {
   created_at: string;
 }
 
-export type AmazonPublishHistorySortBy =
+export type ProductPublishHistorySortBy =
   | "newest"
   | "oldest"
   | "title_asc"
   | "title_desc"
+  | "platform"
   | "source";
 
 export type AmazonCreatorsSortBy =
@@ -781,30 +787,6 @@ export interface AmazonCreatorsSearchResponse {
   creatorsState: AmazonCreatorsRuntimeState;
   error?: string;
 }
-
-export const WALMART_HISTORY_RETENTION_MAX_DAYS = 3650;
-
-export type WalmartPublishSourceType = "clearance" | "roundup";
-
-export interface WalmartPublishHistoryItem {
-  id: string;
-  source_type: WalmartPublishSourceType;
-  item_id: string | null;
-  product_title: string;
-  product_url: string | null;
-  threads_post_id: string | null;
-  threads_permalink: string | null;
-  post_id: string | null;
-  published_at: string;
-  created_at: string;
-}
-
-export type WalmartPublishHistorySortBy =
-  | "newest"
-  | "oldest"
-  | "title_asc"
-  | "title_desc"
-  | "source";
 
 /** Translates English Walmart popularity flags (e.g. "500+ bought in past month") into Traditional Chinese */
 export function formatWalmartFlagZh(raw: string | null | undefined): string | null {
@@ -876,10 +858,9 @@ export interface SystemStatus {
   publishedPostsCount: number;
   amazonSearchDefaultCategory: AmazonCaSearchIndex;
   amazonSearchDefaultMinDiscount: number;
-  amazonHistoryRetentionDays: number;
   amazonCreators: AmazonCreatorsRuntimeState;
   walmartDefaultMinDiscount: number;
-  walmartHistoryRetentionDays: number;
+  productHistoryRetentionDays: number;
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
   authProtected: boolean;

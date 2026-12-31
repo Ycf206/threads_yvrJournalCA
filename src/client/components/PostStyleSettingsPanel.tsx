@@ -62,7 +62,6 @@ export function PostStyleSettingsPanel({
     async (nextGlobal: GlobalPostStyleConfig, nextProfiles: PostStyleProfile[]) => {
       dirtyRef.current = false;
       const cleanedGlobal: GlobalPostStyleConfig = {
-        tone: nextGlobal.tone.trim().slice(0, 500),
         rules: nextGlobal.rules
           .map((r) => r.trim().slice(0, 300))
           .filter(Boolean)
@@ -266,44 +265,26 @@ export function PostStyleSettingsPanel({
 
   return (
     <div className="space-y-4">
-      {/* Section 1: 整體風格（所有帖文適用） */}
+      {/* Section 1: 整體風格 */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="rounded-lg bg-indigo-50 p-1.5 text-indigo-600 shrink-0">
               <Globe className="h-4 w-4" />
             </div>
-            <h2 className="text-sm font-semibold text-slate-900">整體風格</h2>
-            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-              全部帖文適用
-            </span>
+            <h2 className="text-sm font-semibold text-slate-900">
+              整體風格 ({globalStyle.rules.length})
+            </h2>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 items-start">
-          <div className="min-w-0 space-y-1.5 lg:col-span-4">
-            <label className="block text-xs font-semibold text-slate-800">語調風格</label>
-            <textarea
-              rows={4}
-              value={globalStyle.tone}
-              onChange={(e) => updateGlobal({ tone: e.target.value }, false)}
-              onBlur={flushIfDirty}
-              placeholder="例如：中文書面語"
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-base sm:text-xs leading-relaxed text-slate-800 focus:border-slate-900 focus:outline-none"
-            />
-          </div>
-
-          <div className="min-w-0 lg:col-span-8">
-            <StyleRulesEditor
-              label={`整體生成風格清單 (${globalStyle.rules.length})`}
-              rules={globalStyle.rules}
-              placeholder="新增適用於所有帖文的規則..."
-              emptyText="尚未加入整體風格規則"
-              maxHeightClass="max-h-44"
-              onChange={(nextRules) => updateGlobal({ rules: nextRules }, true)}
-            />
-          </div>
-        </div>
+        <StyleRulesEditor
+          rules={globalStyle.rules}
+          placeholder="新增整體風格規則（例如語調、用字規範等）..."
+          emptyText="尚未加入整體風格規則"
+          maxHeightClass="max-h-48"
+          onChange={(nextRules) => updateGlobal({ rules: nextRules }, true)}
+        />
       </section>
 
       {/* Section 2: 獨立類型帖文風格 */}
@@ -553,7 +534,7 @@ function StyleRulesEditor({
   maxHeightClass = "max-h-60",
   onChange,
 }: {
-  label: string;
+  label?: string;
   rules: string[];
   placeholder: string;
   emptyText: string;
@@ -599,7 +580,7 @@ function StyleRulesEditor({
 
   return (
     <div className="min-w-0 space-y-2">
-      <label className="block text-xs font-semibold text-slate-800">{label}</label>
+      {label && <label className="block text-xs font-semibold text-slate-800">{label}</label>}
 
       <form onSubmit={handleAdd} className="flex items-center gap-1.5">
         <input

@@ -12,12 +12,12 @@ import {
   getAmazonCreatorsItemsBatch,
   retagCreatorsItem,
 } from "./amazonCreators";
-import { getAmazonPublishCountsByAsin } from "./amazonHistory";
+import { getAmazonPublishCountsByAsin } from "./productHistory";
 
 export const SOFARSOCHEAP_SOURCE_NAME = "SoFarSoCheap 精選情報";
 export const SOFARSOCHEAP_PAGE_URL = "https://www.sofarsocheap.com/category/latest-deals";
 const SOFARSOCHEAP_WP_API_URL =
-  "https://www.sofarsocheap.com/wp-json/wp/v2/posts?categories=1554&per_page=30&_embed=wp:featuredmedia&_fields=id,date_gmt,link,title,content,categories,_links,_embedded";
+  "https://www.sofarsocheap.com/wp-json/wp/v2/posts?categories=1554&per_page=30&_embed=wp:featuredmedia&_fields=id,date_gmt,link,title,content,_links,_embedded";
 const CURATED_CACHE_KEY = "sofarsocheap_amazon_v2";
 
 const CURATED_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -28,23 +28,6 @@ const PRICE_TOLERANCE = 0.05;
 
 const CURATED_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-// Known SoFarSoCheap WordPress category IDs (omits generic "Amazon精選" / "最新情報")
-const WP_CATEGORY_LABELS: Record<number, string> = {
-  2: "Back to School",
-  3: "Cyber Monday",
-  4: "Boxing Week",
-  6: "免費",
-  7: "其他",
-  8: "旅遊",
-  9: "編輯推薦",
-  10: "服裝",
-  12: "遊戲",
-  13: "電器",
-  14: "電腦",
-  15: "飲食",
-  1556: "兒童嬰孩用品",
-};
 
 const CHINESE_DIGIT_MAP: Record<string, number> = {
   零: 0,
@@ -395,10 +378,6 @@ export function parseSoFarSoCheapPost(
       ? Math.round((savingsAmount / referencePrice) * 100)
       : null;
 
-  const categories = (post.categories ?? [])
-    .map((cid) => WP_CATEGORY_LABELS[cid])
-    .filter((label): label is string => Boolean(label));
-
   const publishedAt = post.date_gmt
     ? post.date_gmt.endsWith("Z")
       ? post.date_gmt
@@ -414,7 +393,7 @@ export function parseSoFarSoCheapPost(
     amazonUrl: buildCleanAmazonCaUrl(asin, partnerTag),
     imageUrl: extractFeaturedImage(post),
     publishedAt,
-    categories,
+    categories: [],
     dealPrice,
     dealPriceDisplay: formatPriceDisplay(dealPrice),
     listingPrice,
@@ -756,6 +735,7 @@ function parseCachedItems(
         ) ?? buildCleanAmazonCaUrl(item.asin, partnerTag);
       return {
         ...item,
+        categories: [],
         couponPercentOff: typeof item.couponPercentOff === "number" ? item.couponPercentOff : null,
         liveCheck,
         amazonUrl: preferredUrl,

@@ -2,7 +2,6 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpDown,
-  ClipboardList,
   ExternalLink,
   EyeOff,
   Filter,
@@ -25,7 +24,6 @@ import {
 } from "../../shared/types";
 import { api } from "../api";
 import { PaginationBar } from "../components/PaginationBar";
-import { WalmartPublishHistoryPanel } from "../components/WalmartPublishHistoryPanel";
 import { formatVancouverTime, scrollToListTop } from "../utils";
 
 type WalmartSortKey =
@@ -97,7 +95,6 @@ function formatUpdatedAge(iso: string | null, nowMs: number): string | null {
 
 interface WalmartTabProps {
   defaultMinDiscount: number;
-  initialHistoryRetentionDays: number;
   refreshSignal: number;
   onOpenWalmartEditor: (item: WalmartClearanceItem) => void;
   onOpenPostComposer: (draft: PostComposeDraft | null) => void;
@@ -107,14 +104,12 @@ interface WalmartTabProps {
 
 export const WalmartTab = memo(function WalmartTab({
   defaultMinDiscount,
-  initialHistoryRetentionDays,
   refreshSignal,
   onOpenWalmartEditor,
   onOpenPostComposer,
   onOpenSettings,
   notify,
 }: WalmartTabProps) {
-  const [viewMode, setViewMode] = useState<"clearance" | "history">("clearance");
   const [items, setItems] = useState<WalmartClearanceItem[]>([]);
   const [publishedCounts, setPublishedCounts] = useState<Record<string, number>>({});
   const [lastPublishedAt, setLastPublishedAt] = useState<Record<string, string>>({});
@@ -386,123 +381,83 @@ export const WalmartTab = memo(function WalmartTab({
 
   return (
     <div className="space-y-3.5">
-      {/* Top Mode Bar: Clearance List vs Publish History + Settings */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-xs">
-          <button
-            type="button"
-            onClick={() => setViewMode("clearance")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              viewMode === "clearance"
-                ? "bg-slate-900 text-white"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
-          >
-            <Store className="h-3.5 w-3.5" />
-            <span>清倉清單</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("history")}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              viewMode === "history"
-                ? "bg-slate-900 text-white"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
-          >
-            <ClipboardList className="h-3.5 w-3.5" />
-            <span>發佈記錄</span>
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            title="Walmart 分頁設定（預設高折扣與保存期限）"
-            aria-label="Walmart 分頁設定"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-          >
-            <Settings className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      {viewMode === "history" ? (
-        <WalmartPublishHistoryPanel
-          retentionDays={initialHistoryRetentionDays}
-          refreshSignal={refreshSignal}
-          onHistoryChanged={() => void loadClearance({ silent: true })}
-          notify={notify}
-        />
-      ) : (
-        <>
-          {/* Toolbar: Search, Filters & Actions */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2.5">
-            <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-              {/* Search + Mobile Action Row */}
-              <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                <div className="relative min-w-0 flex-1">
-                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => {
-                      setSearch(e.target.value);
-                      setPage(1);
-                    }}
-                    placeholder="篩選 Walmart 清倉商品名稱、品牌或編號..."
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
-                  />
-                  {search && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSearch("");
-                        setPage(1);
-                      }}
-                      title="清除搜尋"
-                      aria-label="清除搜尋"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                {/* Mobile Filter Drawer Toggle */}
+      {/* Toolbar: Search, Filters & Actions */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs space-y-2.5">
+        <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+          {/* Search + Mobile Action Row */}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="篩選 Walmart 清倉商品名稱、品牌或編號..."
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-8 py-1.5 sm:py-2 text-base sm:text-xs focus:border-slate-900 focus:bg-white focus:outline-none"
+              />
+              {search && (
                 <button
                   type="button"
-                  onClick={() => setMobileFiltersOpen((prev) => !prev)}
-                  aria-expanded={mobileFiltersOpen}
-                  title="篩選與排序條件"
-                  aria-label="篩選與排序條件"
-                  className={`relative inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
-                    mobileFiltersOpen || activeFilterCount > 0
-                      ? "border-sky-300 bg-sky-50 text-sky-700"
-                      : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
-                  }`}
+                  onClick={() => {
+                    setSearch("");
+                    setPage(1);
+                  }}
+                  title="清除搜尋"
+                  aria-label="清除搜尋"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
                 >
-                  <Filter className="h-4 w-4" />
-                  {activeFilterCount > 0 && (
-                    <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-600 px-1 font-mono text-[9px] font-bold text-white">
-                      {activeFilterCount}
-                    </span>
-                  )}
+                  <X className="h-3.5 w-3.5" />
                 </button>
+              )}
+            </div>
 
-                {/* Mobile Refresh Button */}
-                <button
-                  type="button"
-                  disabled={refreshing || loading}
-                  onClick={() => void loadClearance({ force: true })}
-                  title={refreshTooltip}
-                  aria-label={refreshTooltip}
-                  className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-                </button>
-              </div>
+            {/* Mobile Filter Drawer Toggle */}
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((prev) => !prev)}
+              aria-expanded={mobileFiltersOpen}
+              title="篩選與排序條件"
+              aria-label="篩選與排序條件"
+              className={`relative inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border transition active:scale-95 ${
+                mobileFiltersOpen || activeFilterCount > 0
+                  ? "border-sky-300 bg-sky-50 text-sky-700"
+                  : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Filter className="h-4 w-4" />
+              {activeFilterCount > 0 && (
+                <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-sky-600 px-1 font-mono text-[9px] font-bold text-white">
+                  {activeFilterCount}
+                </span>
+              )}
+            </button>
+
+            {/* Mobile Refresh Button */}
+            <button
+              type="button"
+              disabled={refreshing || loading}
+              onClick={() => void loadClearance({ force: true })}
+              title={refreshTooltip}
+              aria-label={refreshTooltip}
+              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+            </button>
+
+            {/* Mobile Settings Button */}
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              title="Walmart 分頁設定（預設高折扣）"
+              aria-label="Walmart 分頁設定"
+              className="inline-flex lg:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+          </div>
 
               {/* Filter & Sort Controls (Always visible on lg+, collapsible on mobile) */}
               <div
@@ -649,6 +604,17 @@ export const WalmartTab = memo(function WalmartTab({
                   className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                </button>
+
+                {/* Desktop Settings Icon Button */}
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  title="Walmart 分頁設定（預設高折扣）"
+                  aria-label="Walmart 分頁設定"
+                  className="hidden lg:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                >
+                  <Settings className="h-3.5 w-3.5" />
                 </button>
               </div>
             </div>
@@ -966,8 +932,6 @@ export const WalmartTab = memo(function WalmartTab({
               />
             )}
           </div>
-        </>
-      )}
     </div>
   );
 });

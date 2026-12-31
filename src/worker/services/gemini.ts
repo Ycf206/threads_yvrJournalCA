@@ -78,14 +78,10 @@ function appendGlobalStyleBlock(
   globalStyle?: GlobalPostStyleConfig | null
 ): void {
   if (!globalStyle) return;
-  const tone = (globalStyle.tone ?? "").trim();
   const rules = cleanRulesList(globalStyle.rules);
-  if (!tone && rules.length === 0) return;
+  if (rules.length === 0) return;
 
   lines.push("【整體帖文風格（所有帖文一律適用）】");
-  if (tone) {
-    lines.push(`整體語調：${tone}`);
-  }
   rules.forEach((rule, idx) => {
     lines.push(`${idx + 1}. ${rule}`);
   });

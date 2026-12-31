@@ -13,7 +13,7 @@ import {
   isCreatorsItemOutOfStock,
   retagCreatorsItem,
 } from "./amazonCreators";
-import { getAmazonPublishCountsByAsin } from "./amazonHistory";
+import { getAmazonPublishCountsByAsin } from "./productHistory";
 import { decodeHtmlEntities } from "./crawler";
 
 export const CAMEL_RECENT_SOURCE_NAME = "CamelCamelCamel 即時降價";

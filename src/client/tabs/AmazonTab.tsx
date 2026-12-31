@@ -1,5 +1,5 @@
 import { memo, useEffect, useState } from "react";
-import { ClipboardList, Flame, Plus, Search, Settings } from "lucide-react";
+import { Flame, Plus, Search, Settings } from "lucide-react";
 import type {
   AmazonCaSearchIndex,
   AmazonCreatorsRuntimeState,
@@ -8,13 +8,11 @@ import type {
 } from "../../shared/types";
 import { AmazonDealsOverviewPanel } from "../components/AmazonDealsOverviewPanel";
 import { AmazonOfficialSearchPanel } from "../components/AmazonOfficialSearchPanel";
-import { AmazonPublishHistoryPanel } from "../components/AmazonPublishHistoryPanel";
 
 interface AmazonTabProps {
   isActive: boolean;
   initialSearchDefaultCategory: AmazonCaSearchIndex;
   initialSearchDefaultMinDiscount: number;
-  initialHistoryRetentionDays: number;
   initialCreatorsState: AmazonCreatorsRuntimeState;
   refreshSignal: number;
   onOpenAmazonEditor: (deal: AmazonDeal | null) => void;
@@ -27,7 +25,6 @@ export const AmazonTab = memo(function AmazonTab({
   isActive,
   initialSearchDefaultCategory,
   initialSearchDefaultMinDiscount,
-  initialHistoryRetentionDays,
   initialCreatorsState,
   refreshSignal,
   onOpenAmazonEditor,
@@ -37,8 +34,7 @@ export const AmazonTab = memo(function AmazonTab({
 }: AmazonTabProps) {
   const [creatorsState, setCreatorsState] =
     useState<AmazonCreatorsRuntimeState>(initialCreatorsState);
-  const [viewMode, setViewMode] = useState<"deals" | "search" | "history">("deals");
-  const [historyVersion, setHistoryVersion] = useState(0);
+  const [viewMode, setViewMode] = useState<"deals" | "search">("deals");
 
   useEffect(() => {
     setCreatorsState(initialCreatorsState);
@@ -52,7 +48,7 @@ export const AmazonTab = memo(function AmazonTab({
 
   return (
     <div className="space-y-3.5">
-      {/* Top Mode Bar: Instant & Curated Deals | Product Search | Publish History + Quick Actions */}
+      {/* Top Mode Bar: Instant & Curated Deals | Product Search + Quick Actions */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="inline-flex max-w-full overflow-x-auto rounded-xl border border-slate-200 bg-white p-1 shadow-xs [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           <button
@@ -88,18 +84,6 @@ export const AmazonTab = memo(function AmazonTab({
               }`}
             />
           </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("history")}
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              viewMode === "history"
-                ? "bg-slate-900 text-white"
-                : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-            }`}
-          >
-            <ClipboardList className="h-3.5 w-3.5" />
-            <span>發佈記錄</span>
-          </button>
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -127,28 +111,21 @@ export const AmazonTab = memo(function AmazonTab({
 
       {viewMode === "deals" ? (
         <AmazonDealsOverviewPanel
-          historyRefreshKey={refreshSignal + historyVersion}
+          historyRefreshKey={refreshSignal}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onOpenRoundupComposer={onOpenPostComposer}
           notify={notify}
         />
-      ) : viewMode === "search" ? (
+      ) : (
         <AmazonOfficialSearchPanel
           creatorsState={creatorsState}
           defaultCategory={initialSearchDefaultCategory}
           defaultMinDiscount={initialSearchDefaultMinDiscount}
-          historyRefreshKey={refreshSignal + historyVersion}
+          historyRefreshKey={refreshSignal}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onOpenRoundupComposer={onOpenPostComposer}
           onStateChange={setCreatorsState}
           onOpenSettings={onOpenSettings}
-          notify={notify}
-        />
-      ) : (
-        <AmazonPublishHistoryPanel
-          retentionDays={initialHistoryRetentionDays}
-          refreshSignal={refreshSignal}
-          onHistoryChanged={() => setHistoryVersion((v) => v + 1)}
           notify={notify}
         />
       )}

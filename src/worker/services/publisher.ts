@@ -19,7 +19,7 @@ import {
   publishThreadChainToThreads,
 } from "./threads";
 import { extractWalmartItemIdFromUrl } from "./walmart";
-import { ensureWalmartHistoryTable } from "./walmartHistory";
+import { ensureProductHistoryTable } from "./productHistory";
 
 export interface DirectPublishPayload {
   content?: string;
@@ -429,11 +429,12 @@ export async function executeDirectPublish(
 
     await db.batch(batch);
 
-    // Record published Amazon item(s) into amazon_publish_history (supports single item or multi-item roundup)
+    // Record published Amazon item(s) into unified product_publish_history (supports single item or multi-item roundup)
     const amazonPublishMeta =
       body.amazon_publish && typeof body.amazon_publish === "object" ? body.amazon_publish : null;
     if (amazonPublishMeta) {
       try {
+        await ensureProductHistoryTable(db);
         const rawSource = amazonPublishMeta.source_type;
         const sourceType: AmazonPublishSourceType =
           rawSource === "search" ||
@@ -458,7 +459,8 @@ export async function executeDirectPublish(
         if (extraItems.length > 0) {
           for (const item of extraItems.slice(0, 10)) {
             const asin = item.asin?.trim().toUpperCase() || null;
-            const title = item.product_title?.trim().slice(0, 300) || (asin ? `Amazon ${asin}` : "Amazon 商品");
+            const title =
+              item.product_title?.trim().slice(0, 300) || (asin ? `Amazon ${asin}` : "Amazon 商品");
             const url =
               item.product_url?.trim() || (asin ? `https://www.amazon.ca/dp/${asin}` : null);
             historyRowsToInsert.push({ asin, title, url });
@@ -482,10 +484,10 @@ export async function executeDirectPublish(
         }
 
         const histStmt = db.prepare(
-          `INSERT INTO amazon_publish_history (
-            id, source_type, asin, product_title, product_url,
+          `INSERT INTO product_publish_history (
+            id, platform, source_type, product_code, product_title, product_url,
             threads_post_id, threads_permalink, post_id, published_at, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, 'amazon', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         await db.batch(
           historyRowsToInsert.map((entry) =>
@@ -506,7 +508,7 @@ export async function executeDirectPublish(
       } catch (histErr) {
         console.error(
           JSON.stringify({
-            message: "amazon_publish_history insert failed",
+            message: "product_publish_history (amazon) insert failed",
             error: histErr instanceof Error ? histErr.message : String(histErr),
           })
         );
@@ -517,7 +519,7 @@ export async function executeDirectPublish(
       body.walmart_publish && typeof body.walmart_publish === "object" ? body.walmart_publish : null;
     if (walmartPublishMeta) {
       try {
-        await ensureWalmartHistoryTable(db);
+        await ensureProductHistoryTable(db);
         const rawSource = walmartPublishMeta.source_type;
         const sourceType: WalmartPublishSourceType =
           rawSource === "roundup" ? "roundup" : "clearance";
@@ -566,10 +568,10 @@ export async function executeDirectPublish(
         }
 
         const histStmt = db.prepare(
-          `INSERT INTO walmart_publish_history (
-            id, source_type, item_id, product_title, product_url,
+          `INSERT INTO product_publish_history (
+            id, platform, source_type, product_code, product_title, product_url,
             threads_post_id, threads_permalink, post_id, published_at, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, 'walmart', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         await db.batch(
           historyRowsToInsert.map((entry) =>
@@ -590,7 +592,7 @@ export async function executeDirectPublish(
       } catch (histErr) {
         console.error(
           JSON.stringify({
-            message: "walmart_publish_history insert failed",
+            message: "product_publish_history (walmart) insert failed",
             error: histErr instanceof Error ? histErr.message : String(histErr),
           })
         );

@@ -800,7 +800,6 @@ export function AmazonDealsOverviewPanel({
           item.asin,
           item.promoCode ?? "",
           item.couponNote ?? "",
-          item.categories.join(" "),
         ]
           .join(" ")
           .toLowerCase();

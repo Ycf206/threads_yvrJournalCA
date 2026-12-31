@@ -579,7 +579,7 @@ export function AmazonOfficialSearchPanel({
     }
   }
 
-  // Load publish count per ASIN from amazon_publish_history and keep synced on new publishes / deletions
+  // Load publish count per ASIN from product_publish_history and keep synced on new publishes / deletions
   useEffect(() => {
     let active = true;
     void api

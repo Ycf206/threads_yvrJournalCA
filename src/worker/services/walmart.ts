@@ -1,14 +1,14 @@
 import type { WalmartClearanceItem, WalmartClearanceResponse } from "../../shared/types";
 import { writeLog } from "../lib/logger";
-import { getWalmartPublishCountsByItemId } from "./walmartHistory";
+import { getWalmartPublishCountsByItemId } from "./productHistory";
 
 export const WALMART_CLEARANCE_URL = "https://www.walmart.ca/en/shop/clearance/6000204800999";
 const WALMART_BASE_URL = "https://www.walmart.ca";
 const WALMART_CACHE_KEY = "clearance_6000204800999";
 
-// 29-min D1 cache TTL aligned with the 30-min (:05/:35) background prewarm schedule
-const WALMART_CACHE_TTL_MS = 29 * 60 * 1000;
-const WALMART_VERIFICATION_COOLDOWN_MS = 15 * 60 * 1000;
+// 60-min on-demand D1 cache TTL + 2-hour verification cooldown (no background prewarm to avoid triggering PerimeterX)
+const WALMART_CACHE_TTL_MS = 60 * 60 * 1000;
+const WALMART_VERIFICATION_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 const WALMART_MANUAL_REFRESH_COOLDOWN_MS = 15 * 1000;
 const WALMART_MAX_HTML_BYTES = 2_500_000;
 
@@ -570,9 +570,19 @@ export async function fetchWalmartClearance(
         signal: controller.signal,
       });
       httpStatus = res.status;
-      if (res.status === 403 || res.status === 412 || res.status === 429) {
+      const redirectedToBlocked = /\/blocked(?:[/?#]|$)/i.test(res.url || "");
+      if (redirectedToBlocked) {
         blockedByVerification = true;
-        fetchError = `Walmart 暫時回傳 HTTP ${res.status}（安全驗證／限流），請稍後再試或直接於瀏覽器開啟。`;
+        fetchError =
+          "Walmart 暫時要求人機驗證（Verify Your Identity），已進入 2 小時冷卻保護並保留快取資料。";
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
+        }
+      } else if (res.status === 403 || res.status === 412 || res.status === 429) {
+        blockedByVerification = true;
+        fetchError = `Walmart 暫時回傳 HTTP ${res.status}（安全驗證／限流），已進入 2 小時冷卻保護，請稍後再試或直接於瀏覽器開啟。`;
       } else if (!res.ok) {
         fetchError = `Walmart 伺服器回傳 HTTP ${res.status}`;
       } else {
