@@ -16,50 +16,6 @@ const VALID_SOURCES: readonly ProductPublishSourceType[] = [
   "roundup",
 ];
 
-let productHistoryTableEnsured = false;
-
-export async function ensureProductHistoryTable(db: D1Database): Promise<void> {
-  if (productHistoryTableEnsured) return;
-  try {
-    await db.batch([
-      db.prepare(
-        `CREATE TABLE IF NOT EXISTS product_publish_history (
-           id TEXT PRIMARY KEY,
-           platform TEXT NOT NULL,
-           source_type TEXT NOT NULL,
-           product_code TEXT,
-           product_title TEXT NOT NULL,
-           product_url TEXT,
-           threads_post_id TEXT,
-           threads_permalink TEXT,
-           post_id TEXT,
-           published_at TEXT NOT NULL,
-           created_at TEXT NOT NULL DEFAULT (datetime('now'))
-         )`
-      ),
-      db.prepare(
-        `CREATE INDEX IF NOT EXISTS idx_product_publish_history_published_at
-           ON product_publish_history (published_at DESC)`
-      ),
-      db.prepare(
-        `CREATE INDEX IF NOT EXISTS idx_product_publish_history_platform_published
-           ON product_publish_history (platform, published_at DESC)`
-      ),
-      db.prepare(
-        `CREATE INDEX IF NOT EXISTS idx_product_publish_history_platform_source
-           ON product_publish_history (platform, source_type, published_at DESC)`
-      ),
-      db.prepare(
-        `CREATE INDEX IF NOT EXISTS idx_product_publish_history_platform_code
-           ON product_publish_history (platform, product_code, published_at DESC)`
-      ),
-    ]);
-    productHistoryTableEnsured = true;
-  } catch {
-    // Ignore if already exists or read-only
-  }
-}
-
 export async function pruneExpiredProductPublishHistory(
   db: D1Database,
   retentionDays: number,
@@ -68,7 +24,6 @@ export async function pruneExpiredProductPublishHistory(
   if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
     return 0;
   }
-  await ensureProductHistoryTable(db);
   const cutoffIso = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000).toISOString();
   const res = await db
     .prepare(`DELETE FROM product_publish_history WHERE published_at < ?`)
@@ -88,7 +43,6 @@ export async function listProductPublishHistory(
     offset?: number;
   }
 ): Promise<{ items: ProductPublishHistoryItem[]; total: number }> {
-  await ensureProductHistoryTable(db);
   const platform = options?.platform ?? "";
   const sourceType = options?.sourceType ?? "";
   const search = options?.search?.trim() ?? "";
@@ -163,7 +117,6 @@ export async function getAmazonPublishCountsByAsin(
   counts: Record<string, number>;
   lastPublishedAt: Record<string, string>;
 }> {
-  await ensureProductHistoryTable(db);
   const retentionDays = options?.retentionDays ?? 0;
   const now = options?.now ?? new Date();
   let rows: Array<{
@@ -206,13 +159,21 @@ export async function getAmazonPublishCountsByAsin(
   const lastPublishedAt: Record<string, string> = {};
   for (const row of rows) {
     const rawCode = row.product_code?.trim() || "";
-    const asin =
-      (rawCode ? extractAmazonAsinFromInput(rawCode) : null) ||
-      (row.product_url ? extractAmazonAsinFromInput(row.product_url) : null);
-    if (!asin) continue;
-    counts[asin] = (counts[asin] ?? 0) + 1;
-    if (!lastPublishedAt[asin] && row.published_at) {
-      lastPublishedAt[asin] = row.published_at;
+    const rowAsins = new Set<string>();
+    if (rawCode) {
+      const codeAsin = extractAmazonAsinFromInput(rawCode);
+      if (codeAsin) rowAsins.add(codeAsin);
+    }
+    if (row.product_url) {
+      const urlAsin = extractAmazonAsinFromInput(row.product_url);
+      if (urlAsin) rowAsins.add(urlAsin);
+    }
+    if (rowAsins.size === 0) continue;
+    for (const asin of rowAsins) {
+      counts[asin] = (counts[asin] ?? 0) + 1;
+      if (!lastPublishedAt[asin] && row.published_at) {
+        lastPublishedAt[asin] = row.published_at;
+      }
     }
   }
 
@@ -226,7 +187,6 @@ export async function getWalmartPublishCountsByItemId(
   counts: Record<string, number>;
   lastPublishedAt: Record<string, string>;
 }> {
-  await ensureProductHistoryTable(db);
   const retentionDays = options?.retentionDays ?? 0;
   const now = options?.now ?? new Date();
   let rows: Array<{
@@ -285,7 +245,6 @@ export async function findLatestAmazonHistoryByAsin(
   db: D1Database,
   asin: string
 ): Promise<{ product_title: string; product_url: string | null } | null> {
-  await ensureProductHistoryTable(db);
   return db
     .prepare(
       `SELECT product_title, product_url

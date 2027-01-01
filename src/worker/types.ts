@@ -4,6 +4,7 @@ export interface WorkerEnv extends Env {
   GEMINI_API_KEY?: string;
   THREADS_ACCESS_TOKEN?: string;
   THREADS_APP_SECRET?: string;
+  TOKEN_ENCRYPTION_KEY?: string;
   THREADS_USER_ID?: string;
   ADMIN_PASSWORD?: string;
   CF_ACCESS_TEAM_DOMAIN?: string;

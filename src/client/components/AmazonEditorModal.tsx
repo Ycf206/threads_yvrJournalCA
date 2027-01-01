@@ -794,7 +794,7 @@ export function AmazonEditorModal({
               : "search")
         : "manual";
       const resolvedAsin =
-        liveVerify.item?.asin?.trim() || deal?.asin?.trim() || null;
+        deal?.asin?.trim() || liveVerify.item?.asin?.trim() || null;
       const resolvedProductTitle =
         productTitle.trim() ||
         deal?.title?.trim() ||

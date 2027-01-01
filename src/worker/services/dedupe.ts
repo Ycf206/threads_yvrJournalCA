@@ -30,6 +30,10 @@ const TRACKING_PARAMS = new Set([
 // Preserve synthetic item fragments generated for multi-item JSON/API sources (TransLink alerts/banners, ECCC weather alerts)
 const SYNTHETIC_ITEM_FRAGMENT_RE = /^#(?:alert|banner|eccc)-/i;
 
+// Strict Amazon marketplace hostname matcher (avoids false positives like notamazon.com or amazon.evil.com)
+const AMAZON_HOSTNAME_RE =
+  /^(?:[a-z0-9-]+\.)*amazon\.(?:ca|com|co\.uk|co\.jp|com\.au|com\.mx|com\.br|com\.be|com\.tr|de|fr|es|it|in|sg|nl|se|pl|ae|sa|eg|ie)$/i;
+
 export function normalizeCanonicalUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
   try {
@@ -40,8 +44,10 @@ export function normalizeCanonicalUrl(rawUrl: string): string {
     parsed.hostname = parsed.hostname.toLowerCase();
 
     // Canonicalize Amazon product URLs down to /dp/ASIN so affiliate/tracking variants dedupe cleanly
-    const amazonAsinMatch = parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
-    if (parsed.hostname.includes("amazon.") && amazonAsinMatch) {
+    const amazonAsinMatch = parsed.pathname.match(
+      /\/(?:dp|gp\/product|gp\/aw\/d)\/([A-Z0-9]{10})(?:[/?#]|$)/i
+    );
+    if (AMAZON_HOSTNAME_RE.test(parsed.hostname) && amazonAsinMatch) {
       return `https://${parsed.hostname}/dp/${amazonAsinMatch[1].toUpperCase()}`;
     }
 

@@ -34,6 +34,7 @@ import { api } from "../api";
 import { formatVancouverTime, getVisiblePageNumbers, scrollToListTop } from "../utils";
 
 interface AmazonDealsOverviewPanelProps {
+  isActive?: boolean;
   historyRefreshKey?: number;
   onSelectItemForEditor: (syntheticDeal: AmazonDeal) => void;
   onOpenRoundupComposer?: (draft: PostComposeDraft) => void;
@@ -362,6 +363,7 @@ function PaginationBar({
 }
 
 export function AmazonDealsOverviewPanel({
+  isActive = true,
   historyRefreshKey = 0,
   onSelectItemForEditor,
   onOpenRoundupComposer,
@@ -403,9 +405,38 @@ export function AmazonDealsOverviewPanel({
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
 
-  // Unified publish count lookup across both columns
+  // Unified publish count lookup across both columns (authoritative once synced from /api/amazon/history/counts)
   const [publishedCountsByAsin, setPublishedCountsByAsin] = useState<Record<string, number>>({});
   const [publishedLastAtByAsin, setPublishedLastAtByAsin] = useState<Record<string, string>>({});
+  const [publishCountsSynced, setPublishCountsSynced] = useState(false);
+
+  const resolveItemPublishStats = useCallback(
+    (
+      primaryAsin: string,
+      variantAsin?: string | null,
+      fallbackCount?: number,
+      fallbackLastAt?: string | null
+    ): { count: number; lastAt: string | null } => {
+      const primaryKey = primaryAsin.trim().toUpperCase();
+      const variantKey = variantAsin?.trim().toUpperCase() || null;
+      const countA = publishedCountsByAsin[primaryKey] ?? 0;
+      const countB =
+        variantKey && variantKey !== primaryKey ? (publishedCountsByAsin[variantKey] ?? 0) : 0;
+      const mapCount = Math.max(countA, countB);
+      const atA = publishedLastAtByAsin[primaryKey] ?? null;
+      const atB =
+        variantKey && variantKey !== primaryKey ? (publishedLastAtByAsin[variantKey] ?? null) : null;
+      const mapAt = atA && atB ? (atA >= atB ? atA : atB) : atA || atB;
+      if (publishCountsSynced) {
+        return { count: mapCount, lastAt: mapAt };
+      }
+      return {
+        count: mapCount > 0 ? mapCount : (fallbackCount ?? 0),
+        lastAt: mapAt || fallbackLastAt || null,
+      };
+    },
+    [publishedCountsByAsin, publishedLastAtByAsin, publishCountsSynced]
+  );
 
   // Cross-column multi-select roundup selection (2–5 items)
   const [selectedRoundupMap, setSelectedRoundupMap] = useState<
@@ -572,10 +603,22 @@ export function AmazonDealsOverviewPanel({
     [mergePublishCounts, notify]
   );
 
+  const loadPublishCounts = useCallback(async () => {
+    try {
+      const res = await api.getAmazonPublishCounts();
+      setPublishedCountsByAsin(res.counts ?? {});
+      setPublishedLastAtByAsin(res.lastPublishedAt ?? {});
+      setPublishCountsSynced(true);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   const handleRefreshAll = useCallback(async () => {
     const [camelRes, curatedRes] = await Promise.all([
       loadCamelDeals({ force: true, silent: true }),
       loadCuratedDeals({ force: true, silent: true }),
+      loadPublishCounts(),
     ]);
     if (camelRes?.ok || curatedRes?.ok) {
       notify(
@@ -585,16 +628,23 @@ export function AmazonDealsOverviewPanel({
     } else {
       notify("error", camelRes?.error || curatedRes?.error || "更新失敗");
     }
-  }, [loadCamelDeals, loadCuratedDeals, camelItems.length, curatedItems.length, notify]);
+  }, [
+    loadCamelDeals,
+    loadCuratedDeals,
+    loadPublishCounts,
+    camelItems.length,
+    curatedItems.length,
+    notify,
+  ]);
 
   // Initial parallel fetch
   useEffect(() => {
     void Promise.all([loadCamelDeals(), loadCuratedDeals()]);
   }, [loadCamelDeals, loadCuratedDeals]);
 
-  // Sync publish counts after user publishes any Amazon post
+  // Sync authoritative publish counts on mount, tab activation, and after publish/history mutations
   useEffect(() => {
-    if (historyRefreshKey <= 0) return;
+    if (!isActive) return;
     let cancelled = false;
     api
       .getAmazonPublishCounts()
@@ -602,6 +652,7 @@ export function AmazonDealsOverviewPanel({
         if (cancelled) return;
         setPublishedCountsByAsin(res.counts ?? {});
         setPublishedLastAtByAsin(res.lastPublishedAt ?? {});
+        setPublishCountsSynced(true);
       })
       .catch(() => {
         // non-fatal
@@ -609,7 +660,7 @@ export function AmazonDealsOverviewPanel({
     return () => {
       cancelled = true;
     };
-  }, [historyRefreshKey]);
+  }, [isActive, historyRefreshKey]);
 
   const resetBothPages = useCallback(() => {
     setCamelPage(1);
@@ -716,7 +767,13 @@ export function AmazonDealsOverviewPanel({
         const pct = item.discountPercent ?? 0;
         if (pct < minDiscount) return false;
       }
-      const isPub = (publishedCountsByAsin[item.asin.toUpperCase()] ?? item.publishCount ?? 0) > 0;
+      const isPub =
+        resolveItemPublishStats(
+          item.asin,
+          item.creatorsItem?.asin,
+          item.publishCount,
+          item.lastPublishedAt
+        ).count > 0;
       if (isPub) pub++;
       if (item.isOutOfStock) oos++;
       if (hideUnavailable && item.isOutOfStock) return false;
@@ -765,7 +822,7 @@ export function AmazonDealsOverviewPanel({
     sortBy,
     hideUnavailable,
     hidePublished,
-    publishedCountsByAsin,
+    resolveItemPublishStats,
   ]);
 
   // Filter & sort Right column (精選情報)
@@ -779,7 +836,13 @@ export function AmazonDealsOverviewPanel({
     let pub = 0;
 
     const list = curatedItems.filter((item) => {
-      const isPub = (publishedCountsByAsin[item.asin.toUpperCase()] ?? item.publishCount ?? 0) > 0;
+      const isPub =
+        resolveItemPublishStats(
+          item.asin,
+          item.liveCheck?.creatorsItem?.asin,
+          item.publishCount,
+          item.lastPublishedAt
+        ).count > 0;
       if (isPub) pub++;
       const lcStatus = item.liveCheck?.status;
       const isUnavailable = lcStatus === "out_of_stock" || lcStatus === "expired";
@@ -852,7 +915,7 @@ export function AmazonDealsOverviewPanel({
     hideUnavailable,
     hidePublished,
     onlyWithPromo,
-    publishedCountsByAsin,
+    resolveItemPublishStats,
   ]);
 
   // Pagination: Left column
@@ -1171,8 +1234,12 @@ export function AmazonDealsOverviewPanel({
               {camelPageItems.map((item) => {
                 const creators = item.creatorsItem ?? null;
                 const asinKey = item.asin.toUpperCase();
-                const pubCount = publishedCountsByAsin[asinKey] ?? item.publishCount ?? 0;
-                const lastPubAt = publishedLastAtByAsin[asinKey] ?? item.lastPublishedAt ?? null;
+                const { count: pubCount, lastAt: lastPubAt } = resolveItemPublishStats(
+                  item.asin,
+                  creators?.asin,
+                  item.publishCount,
+                  item.lastPublishedAt
+                );
                 const displayImage = creators?.imageUrl ?? item.imageUrl;
                 const showImg = Boolean(displayImage && !brokenImages[`c_${item.asin}`]);
                 const isSelectedForRoundup = Boolean(selectedRoundupMap[asinKey]);
@@ -1282,6 +1349,19 @@ export function AmazonDealsOverviewPanel({
                       {/* Layer 3: Signals + Actions */}
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          {pubCount > 0 && (
+                            <span
+                              title={
+                                lastPubAt
+                                  ? `已發佈 ${pubCount} 次（上次：${formatVancouverTime(lastPubAt)}）`
+                                  : `已發佈 ${pubCount} 次`
+                              }
+                              className="inline-flex items-center gap-0.5 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700"
+                            >
+                              <Send className="h-2.5 w-2.5 shrink-0" />
+                              <span>已發 {pubCount} 次</span>
+                            </span>
+                          )}
                           {clockLabel && (
                             <span
                               title={`降價偵測時間：${formatVancouverTime(item.pubDate)}`}
@@ -1338,19 +1418,6 @@ export function AmazonDealsOverviewPanel({
                           >
                             {item.asin}
                           </button>
-                          {pubCount > 0 && (
-                            <span
-                              title={
-                                lastPubAt
-                                  ? `已發佈 ${pubCount} 次（上次：${formatVancouverTime(lastPubAt)}）`
-                                  : `已發佈 ${pubCount} 次`
-                              }
-                              className="inline-flex items-center gap-0.5 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700"
-                            >
-                              <Send className="h-2.5 w-2.5" />
-                              <span>已發 {pubCount} 次</span>
-                            </span>
-                          )}
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1">
@@ -1471,8 +1538,12 @@ export function AmazonDealsOverviewPanel({
                   item.originalPriceDisplay ?? lc?.liveOriginalPriceDisplay
                 );
                 const savingsDisplay = formatSavingsDisplay(item.savingsAmount);
-                const publishCount = publishedCountsByAsin[asinKey] ?? item.publishCount ?? 0;
-                const lastPubAt = publishedLastAtByAsin[asinKey] ?? item.lastPublishedAt ?? null;
+                const { count: publishCount, lastAt: lastPubAt } = resolveItemPublishStats(
+                  item.asin,
+                  creators?.asin,
+                  item.publishCount,
+                  item.lastPublishedAt
+                );
                 const publishTooltip =
                   publishCount > 0
                     ? `已發佈 ${publishCount} 次${
@@ -1622,6 +1693,15 @@ export function AmazonDealsOverviewPanel({
                       {/* Layer 3: Signals + Generate Button */}
                       <div className="flex items-center justify-between gap-2 pt-0.5">
                         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          {publishCount > 0 && (
+                            <span
+                              title={publishTooltip}
+                              className="inline-flex items-center gap-0.5 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-emerald-700"
+                            >
+                              <Send className="h-2.5 w-2.5 shrink-0" />
+                              <span>已發 {publishCount} 次</span>
+                            </span>
+                          )}
                           {creators?.dealBadge && (
                             <span
                               title={creators.dealBadge}
@@ -1706,15 +1786,6 @@ export function AmazonDealsOverviewPanel({
                               className="max-w-[120px] truncate rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium leading-none text-slate-600"
                             >
                               {sellerLabel}
-                            </span>
-                          )}
-                          {publishCount > 0 && (
-                            <span
-                              title={publishTooltip}
-                              className="inline-flex items-center gap-1 rounded border border-emerald-200/80 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-emerald-700"
-                            >
-                              <Send className="h-2.5 w-2.5 shrink-0" />
-                              <span>已發 {publishCount} 次</span>
                             </span>
                           )}
                           <span

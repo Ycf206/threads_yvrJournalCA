@@ -111,6 +111,7 @@ export const AmazonTab = memo(function AmazonTab({
 
       {viewMode === "deals" ? (
         <AmazonDealsOverviewPanel
+          isActive={isActive && viewMode === "deals"}
           historyRefreshKey={refreshSignal}
           onSelectItemForEditor={(syntheticDeal) => onOpenAmazonEditor(syntheticDeal)}
           onOpenRoundupComposer={onOpenPostComposer}

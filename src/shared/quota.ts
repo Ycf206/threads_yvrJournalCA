@@ -46,8 +46,9 @@ export function estimateFreeTierQuota(
   const enabledSources = sources.filter((s) => Boolean(s.enabled));
   const tenMinSources = enabledSources.filter((s) => s.frequency_minutes === 10);
 
-  // Two cron triggers: */10 * * * * (144/day) + 0 9 * * * (1/day)
-  const dailyCronInvocations = 144 + 1;
+  // Five staggered cron triggers (exact Free Tier cap):
+  // */10 (144) + staggered Amazon 10-min (144) + 5,35 prewarm (48) + 0 9 daily maintenance (1) + 15 9 daily analytics (1)
+  const dailyCronInvocations = 144 + 144 + 48 + 1 + 1;
   const dailyWorkerRequestsEst = dailyCronInvocations + dashboardRequests;
 
   // Subrequests per source: RSS/HTML/API typically 1 primary fetch (1.5 avg headroom)
@@ -158,7 +159,7 @@ export function estimateFreeTierQuota(
     d1ReadsPct,
     enabledSourcesCount: enabledSources.length,
     tenMinSourcesCount: tenMinSources.length,
-    cronTriggerCount: 2,
+    cronTriggerCount: 5,
     cronTriggerLimit: FREE_TIER_LIMITS.CRON_TRIGGERS_PER_WORKER,
     warnings,
     recommendations,

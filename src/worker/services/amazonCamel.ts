@@ -73,52 +73,6 @@ interface ParsedCamelRecentItem {
   pubDateVancouver: string;
 }
 
-let tableEnsured = false;
-
-async function ensureCamelDealsTable(db: D1Database): Promise<void> {
-  if (tableEnsured) return;
-  await db.batch([
-    db.prepare(
-      `CREATE TABLE IF NOT EXISTS amazon_camel_deals (
-        id TEXT PRIMARY KEY,
-        asin TEXT NOT NULL,
-        guid TEXT NOT NULL,
-        title TEXT NOT NULL,
-        raw_title TEXT NOT NULL,
-        price_summary TEXT NOT NULL DEFAULT '',
-        discount_pct REAL,
-        savings_amount REAL,
-        current_price REAL,
-        original_price REAL,
-        current_price_display TEXT,
-        original_price_display TEXT,
-        savings_display TEXT,
-        camel_url TEXT NOT NULL,
-        amazon_url TEXT NOT NULL,
-        image_url TEXT,
-        brand TEXT,
-        deal_badge TEXT,
-        features_json TEXT,
-        creators_json TEXT,
-        is_out_of_stock INTEGER NOT NULL DEFAULT 0,
-        pub_date TEXT NOT NULL,
-        fetched_date TEXT NOT NULL,
-        fetched_at TEXT NOT NULL,
-        enriched_at TEXT
-      )`
-    ),
-    db.prepare(
-      `CREATE UNIQUE INDEX IF NOT EXISTS idx_amazon_camel_deals_day_asin
-       ON amazon_camel_deals (fetched_date, asin)`
-    ),
-    db.prepare(
-      `CREATE INDEX IF NOT EXISTS idx_amazon_camel_deals_date_pub
-       ON amazon_camel_deals (fetched_date, pub_date DESC)`
-    ),
-  ]);
-  tableEnsured = true;
-}
-
 function extractXmlTag(block: string, tagName: string): string {
   const re = new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i");
   const match = block.match(re);
@@ -248,7 +202,6 @@ export async function prunePastDayCamelDeals(
   todayDate: string = getVancouverDateString()
 ): Promise<number> {
   try {
-    await ensureCamelDealsTable(db);
     const res = await db
       .prepare(`DELETE FROM amazon_camel_deals WHERE fetched_date < ?`)
       .bind(todayDate)
@@ -345,11 +298,25 @@ async function readTodayCamelDeals(
       retentionDays: historyRetentionDays,
     });
     return items.map((item) => {
-      const key = item.asin.toUpperCase();
+      const primaryKey = item.asin.toUpperCase();
+      const variantKey = item.creatorsItem?.asin?.trim().toUpperCase() || null;
+      const primaryCount = counts[primaryKey] ?? 0;
+      const variantCount =
+        variantKey && variantKey !== primaryKey ? (counts[variantKey] ?? 0) : 0;
+      const publishCount = Math.max(primaryCount, variantCount);
+      const primaryAt = lastPublishedAt[primaryKey] ?? null;
+      const variantAt =
+        variantKey && variantKey !== primaryKey ? (lastPublishedAt[variantKey] ?? null) : null;
+      const resolvedLastAt =
+        primaryAt && variantAt
+          ? primaryAt >= variantAt
+            ? primaryAt
+            : variantAt
+          : primaryAt || variantAt;
       return {
         ...item,
-        publishCount: counts[key] ?? 0,
-        lastPublishedAt: lastPublishedAt[key] ?? null,
+        publishCount,
+        lastPublishedAt: resolvedLastAt,
       };
     });
   } catch {
@@ -392,8 +359,6 @@ export async function fetchAmazonCamelDeals(
   const partnerTag = env.AMAZON_PARTNER_TAG?.trim() || null;
   const force = Boolean(options?.force);
   const historyRetentionDays = options?.historyRetentionDays ?? 0;
-
-  await ensureCamelDealsTable(db);
 
   // 1. Always purge previous-day items immediately on day rollover (Vancouver timezone)
   const prunedCount = await prunePastDayCamelDeals(db, todayDate);

@@ -2,9 +2,11 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 // Cache public Cloudflare Access JWKS & imported read-only RS256 CryptoKeys per teamDomain
-// (5 min TTL, automatically bypassed on unknown `kid` rotation). Never stores user/request state.
+// (5 min TTL, with 60s refetch cooldown on unknown `kid` to prevent refetch/CPU DoS). Never stores user/request state.
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const JWKS_REFETCH_COOLDOWN_MS = 60 * 1000;
 interface CachedTeamJwks {
+  fetchedAt: number;
   expiresAt: number;
   keys: JwkKey[];
   imported: Map<string, CryptoKey>;
@@ -103,17 +105,26 @@ async function getImportedRsaKey(
   }
 }
 
+type ParsedAccessJwt =
+  | {
+      ok: true;
+      headerSeg: string;
+      payloadSeg: string;
+      sigSeg: string;
+      header: { alg?: string; kid?: string };
+      payload: AccessJwtPayload;
+    }
+  | { ok: false; error: string };
+
 /**
- * Verifies a Cloudflare Access RS256 JWT against a provided set of JWKs.
- * Exported separately so unit tests can verify cryptographic signatures offline.
+ * Validates inexpensive JWT structure & claims (alg, exp, nbf, iss, aud, allowedEmails)
+ * BEFORE triggering any remote JWKS fetch or RSA signature verification.
  */
-export async function verifyAccessJwtWithJwks(
+function parseAndValidateAccessJwtClaims(
   token: string,
-  jwks: JwkKey[],
   config: AccessVerifyConfig,
-  nowSec: number = Math.floor(Date.now() / 1000),
-  importedKeyCache?: Map<string, CryptoKey>
-): Promise<AccessVerifyResult> {
+  nowSec: number
+): ParsedAccessJwt {
   const parts = token.trim().split(".");
   if (parts.length !== 3) {
     return { ok: false, error: "無效的 Cloudflare Access JWT 格式" };
@@ -169,13 +180,32 @@ export async function verifyAccessJwtWithJwks(
     }
   }
 
-  // 5. Verify RS256 cryptographic signature using matching JWK(s)
-  const candidateKeys = header.kid
-    ? [
-        ...jwks.filter((k) => k.kid === header.kid),
-        ...jwks.filter((k) => k.kid !== header.kid),
-      ]
-    : jwks;
+  return { ok: true, headerSeg, payloadSeg, sigSeg, header, payload };
+}
+
+/**
+ * Verifies a Cloudflare Access RS256 JWT against a provided set of JWKs.
+ * Exported separately so unit tests can verify cryptographic signatures offline.
+ */
+export async function verifyAccessJwtWithJwks(
+  token: string,
+  jwks: JwkKey[],
+  config: AccessVerifyConfig,
+  nowSec: number = Math.floor(Date.now() / 1000),
+  importedKeyCache?: Map<string, CryptoKey>
+): Promise<AccessVerifyResult> {
+  const parsed = parseAndValidateAccessJwtClaims(token, config, nowSec);
+  if (!parsed.ok) {
+    return { ok: false, error: parsed.error };
+  }
+  const { headerSeg, payloadSeg, sigSeg, header, payload } = parsed;
+
+  // 5. Verify RS256 cryptographic signature using strictly matching JWK(s) when `kid` is specified
+  const hasKidInJwks = jwks.some((k) => Boolean(k.kid));
+  const candidateKeys =
+    header.kid && hasKidInJwks
+      ? jwks.filter((k) => k.kid === header.kid || !k.kid)
+      : jwks;
 
   if (candidateKeys.length === 0) {
     return { ok: false, error: "找不到對應的 Cloudflare Access 公鑰" };
@@ -207,7 +237,7 @@ export async function verifyAccessJwtWithJwks(
         };
       }
     } catch {
-      // Try next key in JWKS
+      // Try next matching key
     }
   }
 
@@ -247,8 +277,10 @@ async function fetchTeamJwks(
     return { ok: false, error: "Cloudflare Access 公鑰回應格式無效" };
   }
 
+  const nowMs = Date.now();
   const entry: CachedTeamJwks = {
-    expiresAt: Date.now() + JWKS_CACHE_TTL_MS,
+    fetchedAt: nowMs,
+    expiresAt: nowMs + JWKS_CACHE_TTL_MS,
     keys,
     imported: new Map(),
   };
@@ -258,7 +290,7 @@ async function fetchTeamJwks(
 
 /**
  * Fetches Cloudflare Access public JWKS from `<teamDomain>/cdn-cgi/access/certs`
- * (cached per teamDomain with automatic refresh on key rotation) and verifies the request's JWT.
+ * (cached per teamDomain with cooldown-protected refresh on key rotation) and verifies the request's JWT.
  */
 export async function verifyCloudflareAccessRequest(
   request: Request,
@@ -280,19 +312,24 @@ export async function verifyCloudflareAccessRequest(
     return { ok: false, error: "CF_ACCESS_TEAM_DOMAIN 設定無效" };
   }
 
-  // Peek JWT header `kid` to detect key rotation immediately without waiting for TTL expiry
-  const headerSeg = token.split(".")[0] ?? "";
-  const tokenKid = headerSeg
-    ? decodeBase64UrlJson<{ kid?: string }>(headerSeg)?.kid
-    : undefined;
+  // Validate cheap JWT claims BEFORE touching JWKS cache or making network subrequests
+  const nowSec = Math.floor(Date.now() / 1000);
+  const preCheck = parseAndValidateAccessJwtClaims(token, config, nowSec);
+  if (!preCheck.ok) {
+    return { ok: false, error: preCheck.error };
+  }
 
+  const tokenKid = preCheck.header.kid;
+  const nowMs = Date.now();
   let cached = teamJwksCache.get(teamDomain);
-  const cacheHit =
-    cached &&
-    Date.now() < cached.expiresAt &&
-    (!tokenKid || cached.keys.some((k) => k.kid === tokenKid));
 
-  if (!cacheHit) {
+  const hasValidCache = Boolean(cached && nowMs < cached.expiresAt);
+  const kidMatched =
+    hasValidCache && (!tokenKid || cached!.keys.some((k) => k.kid === tokenKid));
+  const withinRefetchCooldown =
+    hasValidCache && nowMs - cached!.fetchedAt < JWKS_REFETCH_COOLDOWN_MS;
+
+  if (!hasValidCache || (!kidMatched && !withinRefetchCooldown)) {
     const fetched = await fetchTeamJwks(teamDomain);
     if (!fetched.ok) {
       return { ok: false, error: fetched.error };
@@ -300,5 +337,5 @@ export async function verifyCloudflareAccessRequest(
     cached = fetched.entry;
   }
 
-  return verifyAccessJwtWithJwks(token, cached!.keys, config, undefined, cached!.imported);
+  return verifyAccessJwtWithJwks(token, cached!.keys, config, nowSec, cached!.imported);
 }

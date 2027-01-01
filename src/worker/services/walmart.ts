@@ -412,29 +412,6 @@ export function parseWalmartClearanceHtml(html: string): ParsedWalmartResult {
   };
 }
 
-let tableEnsured = false;
-
-async function ensureWalmartCacheTable(db: D1Database): Promise<void> {
-  if (tableEnsured) return;
-  try {
-    await db
-      .prepare(
-        `CREATE TABLE IF NOT EXISTS walmart_clearance_cache (
-           cache_key TEXT PRIMARY KEY,
-           payload_json TEXT NOT NULL,
-           fetched_at TEXT NOT NULL,
-           expires_at TEXT NOT NULL,
-           cooldown_until TEXT,
-           last_error TEXT
-         )`
-      )
-      .run();
-    tableEnsured = true;
-  } catch {
-    // Ignore if already exists or read-only
-  }
-}
-
 function parseCachedItems(payloadJson: string | null | undefined): WalmartClearanceItem[] {
   if (!payloadJson) return [];
   try {
@@ -458,7 +435,6 @@ export async function fetchWalmartClearance(
   db: D1Database,
   options?: { force?: boolean; retentionDays?: number }
 ): Promise<WalmartClearanceResponse> {
-  await ensureWalmartCacheTable(db);
   const force = Boolean(options?.force);
   const nowMs = Date.now();
 

@@ -63,11 +63,13 @@ async function deriveAesKey(masterSecret: string): Promise<CryptoKey> {
 }
 
 export async function encryptSecret(plaintext: string, masterSecret: string): Promise<string> {
-  if (!masterSecret) {
-    // Fallback base64 encoding only when no app secret exists in local dev
-    return `plain:${bytesToBase64(encoder.encode(plaintext))}`;
+  const keySecret = masterSecret.trim();
+  if (!keySecret) {
+    throw new Error(
+      "系統未設定加密金鑰（TOKEN_ENCRYPTION_KEY / THREADS_APP_SECRET / ADMIN_PASSWORD），已拒絕以明文儲存憑證。"
+    );
   }
-  const key = await deriveAesKey(masterSecret);
+  const key = await deriveAesKey(keySecret);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cipherBuffer = await crypto.subtle.encrypt(
     { name: "AES-GCM", iv },

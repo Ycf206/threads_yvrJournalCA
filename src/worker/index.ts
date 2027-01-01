@@ -45,6 +45,7 @@ import {
   getAllSettings,
   getCachedSettings,
   getEffectiveThreadsToken,
+  normalizeLogRetentionDays,
   parseFeedRetentionPastDays,
   parseSettingsRows,
   primeSettingsCache,
@@ -67,7 +68,6 @@ import {
   runScheduledCrawl,
 } from "./services/crawler";
 import {
-  ensureProductHistoryTable,
   findLatestAmazonHistoryByAsin,
   getAmazonPublishCountsByAsin,
   getWalmartPublishCountsByItemId,
@@ -271,21 +271,96 @@ app.get("/api/auth/status", async (c) => {
   return c.json({ protected: true, authenticated });
 });
 
+const LOGIN_MAX_FAILURES = 5;
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_TRACKER_MAX_ENTRIES = 500;
+const loginFailuresByIp = new Map<string, { count: number; windowResetAtMs: number }>();
+
+function getClientIpForRateLimit(c: { req: { header: (name: string) => string | undefined } }): string {
+  const cfIp = c.req.header("cf-connecting-ip")?.trim();
+  if (cfIp) return cfIp;
+  const xff = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  return xff || "unknown";
+}
+
+function pruneExpiredLoginWindows(nowMs: number): void {
+  if (loginFailuresByIp.size < LOGIN_TRACKER_MAX_ENTRIES) return;
+  for (const [ip, entry] of loginFailuresByIp.entries()) {
+    if (entry.windowResetAtMs <= nowMs) {
+      loginFailuresByIp.delete(ip);
+    }
+  }
+  while (loginFailuresByIp.size >= LOGIN_TRACKER_MAX_ENTRIES) {
+    const oldestKey = loginFailuresByIp.keys().next().value;
+    if (!oldestKey) break;
+    loginFailuresByIp.delete(oldestKey);
+  }
+}
+
 app.post("/api/auth/login", async (c) => {
   const adminPassword = c.env.ADMIN_PASSWORD?.trim();
   if (!adminPassword) {
     return c.json({ ok: true, authenticated: true });
   }
+
+  const nowMs = Date.now();
+  const clientIp = getClientIpForRateLimit(c);
+  const existing = loginFailuresByIp.get(clientIp);
+  if (existing && existing.windowResetAtMs > nowMs && existing.count >= LOGIN_MAX_FAILURES) {
+    const retryAfterSec = Math.max(1, Math.ceil((existing.windowResetAtMs - nowMs) / 1000));
+    const retryMinutes = Math.max(1, Math.ceil(retryAfterSec / 60));
+    c.header("Retry-After", String(retryAfterSec));
+    return c.json(
+      { error: `登入失敗次數過多，請於約 ${retryMinutes} 分鐘後再試` },
+      429
+    );
+  }
+
   const body = (await c.req.json().catch(() => ({}))) as { password?: string };
   const provided = String(body.password ?? "");
   const matched = await timingSafeEqualString(provided, adminPassword);
 
   if (!matched) {
-    await writeLog(c.env.DB, "warn", "auth", "後台管理密碼登入失敗");
+    pruneExpiredLoginWindows(nowMs);
+    const active =
+      existing && existing.windowResetAtMs > nowMs
+        ? { count: existing.count + 1, windowResetAtMs: existing.windowResetAtMs }
+        : { count: 1, windowResetAtMs: nowMs + LOGIN_WINDOW_MS };
+    loginFailuresByIp.set(clientIp, active);
+
+    // Throttle D1 log writes (write on 1st failure & lockout threshold) so brute-force cannot exhaust D1 write quota
+    if (active.count === 1 || active.count === LOGIN_MAX_FAILURES) {
+      await writeLog(
+        c.env.DB,
+        "warn",
+        "auth",
+        active.count >= LOGIN_MAX_FAILURES
+          ? `後台管理密碼連續登入失敗 ${active.count} 次，已暫時鎖定該 IP 15 分鐘`
+          : "後台管理密碼登入失敗",
+        { attempts: active.count }
+      );
+    } else {
+      console.warn(
+        JSON.stringify({
+          level: "warn",
+          category: "auth",
+          message: "後台管理密碼登入失敗（已略過重複 D1 寫入）",
+          attempts: active.count,
+        })
+      );
+    }
+
+    if (active.count >= LOGIN_MAX_FAILURES) {
+      const retryAfterSec = Math.max(1, Math.ceil((active.windowResetAtMs - nowMs) / 1000));
+      c.header("Retry-After", String(retryAfterSec));
+      return c.json({ error: "管理密碼錯誤次數過多，請於 15 分鐘後再試" }, 429);
+    }
     return c.json({ error: "管理密碼錯誤" }, 401);
   }
 
-  const expiresAtMs = Date.now() + SESSION_TTL_MS;
+  loginFailuresByIp.delete(clientIp);
+
+  const expiresAtMs = nowMs + SESSION_TTL_MS;
   const sessionToken = await signSessionToken(expiresAtMs, adminPassword);
   const isHttps = c.req.url.startsWith("https://");
 
@@ -775,9 +850,8 @@ app.put("/api/settings", async (c) => {
     }
     updates.push(["feed_filter_keywords", JSON.stringify(cleaned)]);
   }
-  if (typeof body.logRetentionDays === "number") {
-    const raw = Math.floor(body.logRetentionDays);
-    const days = raw <= 1 ? 1 : 3;
+  if (typeof body.logRetentionDays === "number" && Number.isFinite(body.logRetentionDays)) {
+    const days = normalizeLogRetentionDays(body.logRetentionDays);
     updatedLogRetentionDays = days;
     updates.push(["log_retention_days", String(days)]);
   }
@@ -3172,7 +3246,6 @@ app.get("/api/publish-history", async (c) => {
 
 app.delete("/api/publish-history/:id", async (c) => {
   const id = c.req.param("id");
-  await ensureProductHistoryTable(c.env.DB);
   const existing = await c.env.DB.prepare(
     `SELECT id, product_title FROM product_publish_history WHERE id = ?`
   )
@@ -4382,11 +4455,8 @@ app.get("/api/logs", async (c) => {
   const limit = Math.min(200, Math.max(1, Number(c.req.query("limit") ?? 60) || 60));
   const offset = Math.max(0, Number(c.req.query("offset") ?? 0) || 0);
 
-  const retentionRow = await c.env.DB.prepare(
-    `SELECT value FROM system_settings WHERE key = 'log_retention_days'`
-  ).first<{ value: string }>();
-  const rawRetention = Number(retentionRow?.value ?? "3") || 3;
-  const retentionDays = rawRetention <= 1 ? 1 : 3;
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const retentionDays = settings.log_retention_days;
   const retentionCutoffIso = getLogRetentionCutoffIso(retentionDays);
 
   const where: string[] = ["created_at >= ?"];
@@ -4606,7 +4676,7 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     );
   }
 
-  // 3. Auto-refresh Threads Long-Lived Access Token
+  // 3. Auto-refresh Threads Long-Lived Access Token (daily analytics sync runs 15 min later on `15 9 * * *`)
   if (settings.auto_refresh_threads_token) {
     try {
       const refreshResult = await refreshThreadsAccessToken(env.DB, env, false);
@@ -4626,20 +4696,77 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
       );
     }
   }
+}
 
-  // 4. Sync Threads account insights, past posts, and per-post metrics daily
-  const tokenInfo = await getEffectiveThreadsToken(env.DB, env, settings);
-  if (tokenInfo.token) {
-    try {
-      await syncThreadsAnalytics(env.DB, env, { skipCooldown: true });
-    } catch (err) {
-      await writeLog(
-        env.DB,
-        "warn",
-        "threads",
-        `每日排程同步數據失敗：${err instanceof Error ? err.message : String(err)}`
-      );
-    }
+async function handleDailyThreadsAnalyticsSync(env: WorkerEnv): Promise<void> {
+  // Always resolve fresh token directly from D1 (never reuse pre-refresh settings)
+  const tokenInfo = await getEffectiveThreadsToken(env.DB, env);
+  if (!tokenInfo.token) return;
+  try {
+    await syncThreadsAnalytics(env.DB, env, { skipCooldown: true });
+  } catch (err) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "threads",
+      `每日排程同步數據失敗：${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+}
+
+async function handleAmazonDealsSync(env: WorkerEnv): Promise<void> {
+  const settings = await getAllSettings(env.DB, env);
+
+  // 1. Poll Amazon Curated Deals (SoFarSoCheap) every 10 minutes (1 WP JSON request;
+  // newly spotted promo codes are live-checked immediately, unchanged items refresh every 30 min).
+  try {
+    const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, {
+      force: false,
+      historyRetentionDays: settings.product_history_retention_days,
+    });
+    console.log(
+      JSON.stringify({
+        message: "amazon curated deals 10-min sync finished",
+        ok: curatedRes.ok,
+        itemCount: curatedRes.items.length,
+        liveCheckedCount: curatedRes.liveCheckedCount ?? 0,
+        cached: curatedRes.cached,
+      })
+    );
+  } catch (err) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "amazon",
+      `Amazon 精選情報排程同步例外：${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  // 2. Poll CamelCamelCamel CA recent price drops every 10 minutes (single RSS request, today-only retention)
+  try {
+    const camelRes = await fetchAmazonCamelDeals(env, env.DB, {
+      force: false,
+      historyRetentionDays: settings.product_history_retention_days,
+    });
+    console.log(
+      JSON.stringify({
+        message: "amazon camel recent deals 10-min sync finished",
+        ok: camelRes.ok,
+        itemCount: camelRes.items.length,
+        enrichedCount: camelRes.enrichedCount ?? 0,
+        prunedCount: camelRes.prunedCount ?? 0,
+        cached: camelRes.cached,
+      })
+    );
+  } catch (camelErr) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "amazon",
+      `CamelCamelCamel 即時降價排程同步例外：${
+        camelErr instanceof Error ? camelErr.message : String(camelErr)
+      }`
+    );
   }
 }
 
@@ -4701,75 +4828,30 @@ export default {
       return;
     }
 
+    if (cron === "15 9 * * *") {
+      ctx.waitUntil(handleDailyThreadsAnalyticsSync(env));
+      return;
+    }
+
     if (cron === "5,35 * * * *") {
       ctx.waitUntil(handleAmazonSearchPrewarm(env));
       return;
     }
 
+    if (cron === "2,12,22,32,42,52 * * * *") {
+      ctx.waitUntil(handleAmazonDealsSync(env));
+      return;
+    }
+
     ctx.waitUntil(
-      (async () => {
-        await runScheduledCrawl(env.DB, env).catch((err) =>
-          writeLog(
-            env.DB,
-            "error",
-            "crawler",
-            `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
-          )
-        );
-
-        // Poll Amazon Curated Deals (SoFarSoCheap) every 10 minutes (1 WP JSON request;
-        // newly spotted promo codes are live-checked immediately, unchanged items refresh every 30 min).
-        try {
-          const settings = await getAllSettings(env.DB, env);
-          const curatedRes = await fetchAmazonCuratedDeals(env, env.DB, {
-            force: false,
-            historyRetentionDays: settings.product_history_retention_days,
-          });
-          console.log(
-            JSON.stringify({
-              message: "amazon curated deals 10-min sync finished",
-              ok: curatedRes.ok,
-              itemCount: curatedRes.items.length,
-              liveCheckedCount: curatedRes.liveCheckedCount ?? 0,
-              cached: curatedRes.cached,
-            })
-          );
-
-          // Poll CamelCamelCamel CA recent price drops every 10 minutes (single RSS request, today-only retention)
-          try {
-            const camelRes = await fetchAmazonCamelDeals(env, env.DB, {
-              force: false,
-              historyRetentionDays: settings.product_history_retention_days,
-            });
-            console.log(
-              JSON.stringify({
-                message: "amazon camel recent deals 10-min sync finished",
-                ok: camelRes.ok,
-                itemCount: camelRes.items.length,
-                enrichedCount: camelRes.enrichedCount ?? 0,
-                prunedCount: camelRes.prunedCount ?? 0,
-                cached: camelRes.cached,
-              })
-            );
-          } catch (camelErr) {
-            await writeLog(
-              env.DB,
-              "warn",
-              "amazon",
-              `CamelCamelCamel 即時降價排程同步例外：${
-                camelErr instanceof Error ? camelErr.message : String(camelErr)
-              }`
-            );
-          }
-        } catch (err) {
-          await writeLog(
-            env.DB,
-            "warn",
-            "amazon",
-            `Amazon 精選情報排程同步例外：${err instanceof Error ? err.message : String(err)}`
-          );
-        }
-      })()
+      runScheduledCrawl(env.DB, env).catch((err) =>
+        writeLog(
+          env.DB,
+          "error",
+          "crawler",
+          `排程爬蟲執行例外：${err instanceof Error ? err.message : String(err)}`
+        )
+      )
     );
   },
 } satisfies ExportedHandler<WorkerEnv>;

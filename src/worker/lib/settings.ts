@@ -58,6 +58,14 @@ function parseThinkingLevel(raw: string | undefined, fallback: ThinkingLevel): T
   return VALID_THINKING_LEVELS.includes(lower) ? lower : fallback;
 }
 
+export function normalizeLogRetentionDays(rawVal: unknown): 1 | 3 {
+  if (rawVal === undefined || rawVal === null) return 3;
+  if (typeof rawVal === "string" && rawVal.trim() === "") return 3;
+  const n = typeof rawVal === "number" ? rawVal : Number(rawVal);
+  if (!Number.isFinite(n) || n < 1) return 3;
+  return Math.floor(n) <= 1 ? 1 : 3;
+}
+
 export function parseFeedRetentionPastDays(rawVal: string | undefined): number {
   if (rawVal === undefined || rawVal.trim() === "") return 0;
   const n = Math.floor(Number(rawVal));
@@ -116,9 +124,7 @@ export function parseSettingsRows(
 
   const feedRetentionPastDays = parseFeedRetentionPastDays(raw.get("feed_retention_past_days"));
   const feedRetentionDays = feedRetentionPastDays + 1;
-
-  const rawLogDays = Number(raw.get("log_retention_days") ?? "3") || 3;
-  const logRetentionDays = rawLogDays <= 1 ? 1 : 3;
+  const logRetentionDays = normalizeLogRetentionDays(raw.get("log_retention_days"));
 
   return {
     crawler_enabled: (raw.get("crawler_enabled") ?? "true") === "true",
@@ -291,8 +297,23 @@ export async function upsertSettingsBatch(
   clearSettingsCache(db);
 }
 
+/**
+ * Returns candidate encryption secrets in priority order:
+ * 1. Dedicated `TOKEN_ENCRYPTION_KEY` (recommended, decoupled from admin login password)
+ * 2. `THREADS_APP_SECRET`
+ * 3. `ADMIN_PASSWORD` (legacy fallback)
+ * Encryption always uses the highest-priority key; decryption tries each in order so
+ * rotating passwords or introducing TOKEN_ENCRYPTION_KEY never breaks existing D1 tokens.
+ */
+export function getMasterEncryptionSecrets(env: WorkerEnv): string[] {
+  const candidates = [env.TOKEN_ENCRYPTION_KEY, env.THREADS_APP_SECRET, env.ADMIN_PASSWORD]
+    .map((v) => v?.trim() || "")
+    .filter(Boolean);
+  return Array.from(new Set(candidates));
+}
+
 export function getMasterEncryptionSecret(env: WorkerEnv): string {
-  return env.THREADS_APP_SECRET || env.ADMIN_PASSWORD || "";
+  return getMasterEncryptionSecrets(env)[0] ?? "";
 }
 
 export async function getEffectiveThreadsToken(
@@ -307,7 +328,7 @@ export async function getEffectiveThreadsToken(
   username: string | null;
 }> {
   const settings = preloadedSettings ?? (await getAllSettings(db, env));
-  const masterKey = getMasterEncryptionSecret(env);
+  const candidateKeys = getMasterEncryptionSecrets(env);
   const envToken = env.THREADS_ACCESS_TOKEN?.trim() || "";
   const envTokenHash = envToken ? await sha256Hex(envToken) : null;
 
@@ -316,7 +337,15 @@ export async function getEffectiveThreadsToken(
   );
 
   if (!envTokenRotated && settings.threads_token_encrypted) {
-    const decrypted = await decryptSecret(settings.threads_token_encrypted, masterKey);
+    let decrypted: string | null = null;
+    if (candidateKeys.length > 0) {
+      for (const key of candidateKeys) {
+        decrypted = await decryptSecret(settings.threads_token_encrypted, key);
+        if (decrypted) break;
+      }
+    } else if (settings.threads_token_encrypted.startsWith("plain:")) {
+      decrypted = await decryptSecret(settings.threads_token_encrypted, "");
+    }
     if (decrypted) {
       const expiresMs = settings.threads_token_expires_at
         ? Date.parse(settings.threads_token_expires_at)

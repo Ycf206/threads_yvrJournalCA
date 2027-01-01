@@ -18,8 +18,8 @@ import {
   detectChannelIdFromText,
   publishThreadChainToThreads,
 } from "./threads";
+import { extractAmazonAsinFromInput } from "./amazonCreators";
 import { extractWalmartItemIdFromUrl } from "./walmart";
-import { ensureProductHistoryTable } from "./productHistory";
 
 export interface DirectPublishPayload {
   content?: string;
@@ -359,11 +359,28 @@ export async function executeDirectPublish(
     const publishedFlyerIds = [...matchedFlyerIds];
 
     const amazonAsinHints = new Set<string>();
-    if (trimmedSourceUrl) {
-      const asinMatch = trimmedSourceUrl.match(/\/(?:dp|gp\/product|product)\/([A-Z0-9]{10})/i);
-      if (asinMatch?.[1]) {
-        amazonAsinHints.add(asinMatch[1].toUpperCase());
+    const amazonUrlByAsin = new Map<string, string>();
+    const recordAmazonHint = (raw: string | null | undefined) => {
+      const candidate = raw?.trim();
+      if (!candidate) return;
+      const asin = extractAmazonAsinFromInput(candidate);
+      if (asin) {
+        amazonAsinHints.add(asin);
+        if (/^https?:\/\//i.test(candidate) && !amazonUrlByAsin.has(asin)) {
+          amazonUrlByAsin.set(asin, candidate);
+        }
       }
+    };
+    recordAmazonHint(trimmedSourceUrl);
+    if (body.amazon_publish && typeof body.amazon_publish === "object") {
+      recordAmazonHint(body.amazon_publish.asin);
+      recordAmazonHint(body.amazon_publish.product_url);
+    }
+    const bodyAmazonUrlMatches = rawBody.matchAll(
+      /https?:\/\/(?:[a-z0-9-]+\.)*amazon\.[a-z.]+\/[^\s<>()"'」】]+/gi
+    );
+    for (const match of bodyAmazonUrlMatches) {
+      recordAmazonHint(match[0]);
     }
 
     const batch: D1PreparedStatement[] = [
@@ -429,13 +446,16 @@ export async function executeDirectPublish(
 
     await db.batch(batch);
 
-    // Record published Amazon item(s) into unified product_publish_history (supports single item or multi-item roundup)
+    // Record published Amazon item(s) into unified product_publish_history
+    // Supports explicit amazon_publish (single/roundup) AND auto-captures Amazon links posted from general composer
     const amazonPublishMeta =
       body.amazon_publish && typeof body.amazon_publish === "object" ? body.amazon_publish : null;
-    if (amazonPublishMeta) {
+    const walmartPublishMeta =
+      body.walmart_publish && typeof body.walmart_publish === "object" ? body.walmart_publish : null;
+
+    if (amazonPublishMeta || (!walmartPublishMeta && amazonAsinHints.size > 0)) {
       try {
-        await ensureProductHistoryTable(db);
-        const rawSource = amazonPublishMeta.source_type;
+        const rawSource = amazonPublishMeta?.source_type;
         const sourceType: AmazonPublishSourceType =
           rawSource === "search" ||
           rawSource === "curated" ||
@@ -444,7 +464,7 @@ export async function executeDirectPublish(
             ? rawSource
             : "manual";
 
-        const extraItems = Array.isArray(amazonPublishMeta.extra_items)
+        const extraItems = Array.isArray(amazonPublishMeta?.extra_items)
           ? amazonPublishMeta.extra_items.filter(
               (item) => item && (item.asin?.trim() || item.product_title?.trim())
             )
@@ -456,55 +476,77 @@ export async function executeDirectPublish(
           url: string | null;
         }> = [];
 
+        const fallbackBodyTitle =
+          rawBody
+            .split("\n")
+            .map((line) => line.trim())
+            .find(Boolean)
+            ?.slice(0, 200) || "Amazon 商品";
+
         if (extraItems.length > 0) {
           for (const item of extraItems.slice(0, 10)) {
-            const asin = item.asin?.trim().toUpperCase() || null;
+            const asin =
+              (item.asin ? extractAmazonAsinFromInput(item.asin) : null) ||
+              (item.product_url ? extractAmazonAsinFromInput(item.product_url) : null) ||
+              item.asin?.trim().toUpperCase() ||
+              null;
             const title =
               item.product_title?.trim().slice(0, 300) || (asin ? `Amazon ${asin}` : "Amazon 商品");
             const url =
               item.product_url?.trim() || (asin ? `https://www.amazon.ca/dp/${asin}` : null);
             historyRowsToInsert.push({ asin, title, url });
           }
-        } else {
+        } else if (amazonPublishMeta) {
           const firstAsin =
-            amazonPublishMeta.asin?.trim()?.toUpperCase() || [...amazonAsinHints][0] || null;
+            (amazonPublishMeta.asin ? extractAmazonAsinFromInput(amazonPublishMeta.asin) : null) ||
+            (amazonPublishMeta.product_url
+              ? extractAmazonAsinFromInput(amazonPublishMeta.product_url)
+              : null) ||
+            amazonPublishMeta.asin?.trim().toUpperCase() ||
+            [...amazonAsinHints][0] ||
+            null;
           const productTitle =
-            amazonPublishMeta.product_title?.trim().slice(0, 300) ||
-            rawBody
-              .split("\n")
-              .map((line) => line.trim())
-              .find(Boolean)
-              ?.slice(0, 200) ||
-            "Amazon 商品";
+            amazonPublishMeta.product_title?.trim().slice(0, 300) || fallbackBodyTitle;
           const productUrl =
             amazonPublishMeta.product_url?.trim() ||
             trimmedSourceUrl ||
-            (firstAsin ? `https://www.amazon.ca/dp/${firstAsin}` : null);
+            (firstAsin ? amazonUrlByAsin.get(firstAsin) || `https://www.amazon.ca/dp/${firstAsin}` : null);
           historyRowsToInsert.push({ asin: firstAsin, title: productTitle, url: productUrl });
+        } else {
+          // Auto-captured from PostEditorModal / general publish containing Amazon ASIN link(s)
+          for (const asin of [...amazonAsinHints].slice(0, 10)) {
+            historyRowsToInsert.push({
+              asin,
+              title: fallbackBodyTitle,
+              url: amazonUrlByAsin.get(asin) || trimmedSourceUrl || `https://www.amazon.ca/dp/${asin}`,
+            });
+          }
         }
 
-        const histStmt = db.prepare(
-          `INSERT INTO product_publish_history (
-            id, platform, source_type, product_code, product_title, product_url,
-            threads_post_id, threads_permalink, post_id, published_at, created_at
-          ) VALUES (?, 'amazon', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        );
-        await db.batch(
-          historyRowsToInsert.map((entry) =>
-            histStmt.bind(
-              `amzh_${crypto.randomUUID()}`,
-              sourceType,
-              entry.asin,
-              entry.title,
-              entry.url,
-              published.threadsPostId,
-              published.permalink,
-              postId,
-              now,
-              now
+        if (historyRowsToInsert.length > 0) {
+          const histStmt = db.prepare(
+            `INSERT INTO product_publish_history (
+              id, platform, source_type, product_code, product_title, product_url,
+              threads_post_id, threads_permalink, post_id, published_at, created_at
+            ) VALUES (?, 'amazon', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          );
+          await db.batch(
+            historyRowsToInsert.map((entry) =>
+              histStmt.bind(
+                `amzh_${crypto.randomUUID()}`,
+                sourceType,
+                entry.asin,
+                entry.title,
+                entry.url,
+                published.threadsPostId,
+                published.permalink,
+                postId,
+                now,
+                now
+              )
             )
-          )
-        );
+          );
+        }
       } catch (histErr) {
         console.error(
           JSON.stringify({
@@ -515,11 +557,8 @@ export async function executeDirectPublish(
       }
     }
 
-    const walmartPublishMeta =
-      body.walmart_publish && typeof body.walmart_publish === "object" ? body.walmart_publish : null;
     if (walmartPublishMeta) {
       try {
-        await ensureProductHistoryTable(db);
         const rawSource = walmartPublishMeta.source_type;
         const sourceType: WalmartPublishSourceType =
           rawSource === "roundup" ? "roundup" : "clearance";

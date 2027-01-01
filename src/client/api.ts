@@ -45,24 +45,77 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const method = (init?.method ?? "GET").toUpperCase();
+const DEFAULT_API_TIMEOUT_MS = 25_000;
+const LONG_API_TIMEOUT_MS = 95_000;
+const LONG_TIMEOUT_PATH_RE =
+  /\/(?:generate|crawl|sync|publish|import|test)(?:\/|\?|$)|\/api\/amazon\/(?:curated|camel|creators)\//i;
+
+type RequestOptions = RequestInit & {
+  timeoutMs?: number;
+};
+
+function resolveRequestTimeoutMs(path: string, explicitMs?: number): number {
+  if (typeof explicitMs === "number" && Number.isFinite(explicitMs) && explicitMs > 0) {
+    return explicitMs;
+  }
+  return LONG_TIMEOUT_PATH_RE.test(path) ? LONG_API_TIMEOUT_MS : DEFAULT_API_TIMEOUT_MS;
+}
+
+async function request<T>(path: string, init?: RequestOptions): Promise<T> {
+  const { timeoutMs, signal: externalSignal, ...fetchInit } = init ?? {};
+  const method = (fetchInit.method ?? "GET").toUpperCase();
   const isGet = method === "GET";
   const finalPath = isGet
     ? `${path}${path.includes("?") ? "&" : "?"}_ts=${Date.now()}`
     : path;
 
-  const res = await fetch(finalPath, {
-    credentials: "same-origin",
-    cache: "no-store",
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-cache",
-      Pragma: "no-cache",
-      ...(init?.headers ?? {}),
-    },
-  });
+  const effectiveTimeoutMs = resolveRequestTimeoutMs(path, timeoutMs);
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timerId = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, effectiveTimeoutMs);
+
+  let res: Response;
+  try {
+    res = await fetch(finalPath, {
+      credentials: "same-origin",
+      cache: "no-store",
+      ...fetchInit,
+      signal: controller.signal,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-cache",
+        Pragma: "no-cache",
+        ...(fetchInit.headers ?? {}),
+      },
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new ApiError(
+        `伺服器回應逾時（超過 ${Math.round(effectiveTimeoutMs / 1000)} 秒），請稍後重試`,
+        408,
+        "REQUEST_TIMEOUT"
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timerId);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
 
   const data = (await res.json().catch(() => ({}))) as {
     error?: string;
@@ -720,12 +773,29 @@ export const api = {
   uploadImage: async (file: Blob, filename = "upload.jpg") => {
     const form = new FormData();
     form.append("file", file, filename);
-    const res = await fetch("/api/media/upload", {
-      method: "POST",
-      credentials: "same-origin",
-      cache: "no-store",
-      body: form,
-    });
+    const controller = new AbortController();
+    let timedOut = false;
+    const timerId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 60_000);
+    let res: Response;
+    try {
+      res = await fetch("/api/media/upload", {
+        method: "POST",
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: controller.signal,
+        body: form,
+      });
+    } catch (err) {
+      if (timedOut) {
+        throw new ApiError("圖片上傳逾時（超過 60 秒），請稍後重試", 408, "REQUEST_TIMEOUT");
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timerId);
+    }
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       key?: string;

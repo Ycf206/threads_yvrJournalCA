@@ -690,20 +690,6 @@ function filterTodayCuratedItems(
   });
 }
 
-async function ensureCuratedCacheTable(db: D1Database): Promise<void> {
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS amazon_curated_deals_cache (
-        cache_key TEXT PRIMARY KEY,
-        payload_json TEXT NOT NULL,
-        fetched_at TEXT NOT NULL,
-        expires_at TEXT NOT NULL,
-        last_error TEXT
-      )`
-    )
-    .run();
-}
-
 function retagLiveCheck(
   liveCheck: AmazonCuratedLiveCheck | null | undefined,
   partnerTag?: string | null
@@ -757,11 +743,25 @@ async function enrichWithPublishHistory(
       retentionDays: historyRetentionDays,
     });
     return items.map((item) => {
-      const key = item.asin.trim().toUpperCase();
+      const primaryKey = item.asin.trim().toUpperCase();
+      const variantKey = item.liveCheck?.creatorsItem?.asin?.trim().toUpperCase() || null;
+      const primaryCount = counts[primaryKey] ?? 0;
+      const variantCount =
+        variantKey && variantKey !== primaryKey ? (counts[variantKey] ?? 0) : 0;
+      const publishCount = Math.max(primaryCount, variantCount);
+      const primaryAt = lastPublishedAt[primaryKey] ?? null;
+      const variantAt =
+        variantKey && variantKey !== primaryKey ? (lastPublishedAt[variantKey] ?? null) : null;
+      const resolvedLastAt =
+        primaryAt && variantAt
+          ? primaryAt >= variantAt
+            ? primaryAt
+            : variantAt
+          : primaryAt || variantAt;
       return {
         ...item,
-        publishCount: counts[key] ?? 0,
-        lastPublishedAt: lastPublishedAt[key] ?? null,
+        publishCount,
+        lastPublishedAt: resolvedLastAt,
       };
     });
   } catch {
@@ -887,12 +887,6 @@ export async function fetchAmazonCuratedDeals(
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
   const todayDate = getVancouverDateString(now);
-
-  try {
-    await ensureCuratedCacheTable(db);
-  } catch {
-    // Continue even if DDL fails
-  }
 
   let cachedRow: CuratedCacheRow | null = null;
   try {

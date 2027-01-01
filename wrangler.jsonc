@@ -22,12 +22,16 @@
   },
   "triggers": {
     "crons": [
-      // Every 10 minutes: crawl due sources within Workers Free Tier subrequest/CPU budgets
+      // Every 10 minutes (:00,:10,...): crawl due news/events/social sources within Free Tier subrequest/CPU budgets
       "*/10 * * * *",
+      // Every 10 minutes (staggered +2 min at :02,:12,...): sync Amazon Curated Deals + CamelCamelCamel recent drops
+      "2,12,22,32,42,52 * * * *",
       // Every 30 minutes (offset at :05/:35): pre-warm 5 favorite Amazon categories into D1 search cache at 1 TPS
       "5,35 * * * *",
-      // Daily at 09:00 UTC (01:00/02:00 Vancouver): auto-refresh Threads token, prune expired logs, sync insights
-      "0 9 * * *"
+      // Daily at 09:00 UTC (01:00/02:00 Vancouver): D1/R2 cleanup, daily Flipp flyers sync, Threads token auto-refresh
+      "0 9 * * *",
+      // Daily at 09:15 UTC (15 min after token refresh): dedicated Threads account insights & post metrics sync
+      "15 9 * * *"
     ]
   },
   "d1_databases": [
