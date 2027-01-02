@@ -74,7 +74,7 @@ export type CustomParserType =
   | "active_vancouver_events"
   | "do604_events"
   | "whats_on_netflix"
-  | "epic_free_games";
+  | "gamerpower_pc_free_games";
 
 export const EVENT_SOURCE_IDS = [
   "src_destination_vancouver",

@@ -2536,7 +2536,7 @@ export function parseHtmlListings(
   return candidates;
 }
 
-const EPIC_VANCOUVER_DT_FMT = new Intl.DateTimeFormat("en-CA", {
+const GAME_VANCOUVER_DT_FMT = new Intl.DateTimeFormat("en-CA", {
   timeZone: "America/Vancouver",
   month: "2-digit",
   day: "2-digit",
@@ -2545,20 +2545,129 @@ const EPIC_VANCOUVER_DT_FMT = new Intl.DateTimeFormat("en-CA", {
   hourCycle: "h23",
 });
 
+const GAMERPOWER_EASTERN_PARTS_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
 function formatVancouverShortDateTime(iso: string): string | null {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
-  const parts = EPIC_VANCOUVER_DT_FMT.formatToParts(new Date(ms));
+  const parts = GAME_VANCOUVER_DT_FMT.formatToParts(new Date(ms));
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   if (!map.month || !map.day || !map.hour || !map.minute) return null;
   return `${map.month}/${map.day} ${map.hour}:${map.minute}`;
+}
+
+/**
+ * Parses GamerPower's SQL-style timestamps ("YYYY-MM-DD HH:mm:ss", US Eastern Time)
+ * or standard ISO strings into a UTC ISO timestamp.
+ */
+function parseGamerPowerDateToUtcIso(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /^n\/a$/i.test(trimmed)) return null;
+
+  const sqlMatch = trimmed.match(
+    /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/
+  );
+  if (!sqlMatch) {
+    const fallbackMs = Date.parse(trimmed);
+    return Number.isFinite(fallbackMs) ? new Date(fallbackMs).toISOString() : null;
+  }
+
+  const year = Number(sqlMatch[1]);
+  const month = Number(sqlMatch[2]);
+  const day = Number(sqlMatch[3]);
+  const hour = Number(sqlMatch[4]);
+  const minute = Number(sqlMatch[5]);
+  const second = Number(sqlMatch[6] ?? "0");
+  const targetLocalUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  let guessMs = targetLocalUtcMs + 5 * 60 * 60 * 1000;
+
+  for (let i = 0; i < 2; i++) {
+    const parts = GAMERPOWER_EASTERN_PARTS_FMT.formatToParts(new Date(guessMs));
+    const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+    const hr = Number(map.hour) === 24 ? 0 : Number(map.hour);
+    const actualLocalAsUtcMs = Date.UTC(
+      Number(map.year),
+      Number(map.month) - 1,
+      Number(map.day),
+      hr,
+      Number(map.minute),
+      Number(map.second)
+    );
+    const diffMs = actualLocalAsUtcMs - targetLocalUtcMs;
+    if (diffMs === 0) break;
+    guessMs -= diffMs;
+  }
+
+  return Number.isFinite(guessMs) ? new Date(guessMs).toISOString() : null;
 }
 
 function cleanText(input: string): string {
   return input.replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
-export function parseEpicFreeGamesJson(
+function resolveGamerPowerStoreLabel(platformsRaw: string, rawTitle: string): string {
+  const tokens = platformsRaw
+    .split(",")
+    .map((t) => cleanText(t))
+    .filter(Boolean);
+
+  for (const token of tokens) {
+    const lower = token.toLowerCase();
+    if (lower === "pc" || lower === "drm-free") continue;
+    if (lower.includes("epic")) return "Epic Games";
+    if (lower === "steam") return "Steam";
+    if (lower === "gog") return "GOG";
+    if (lower.includes("itch")) return "Itch.io";
+    if (lower.includes("ubisoft")) return "Ubisoft";
+    if (lower.includes("battle.net")) return "Battle.net";
+    if (lower.includes("prime") || lower.includes("amazon")) return "Prime Gaming";
+    if (lower === "ea" || lower === "origin" || lower.includes("ea app")) return "EA";
+    return token;
+  }
+
+  const parenMatch = rawTitle.match(
+    /\(([^()]{2,30})\)\s*(?:giveaway|free|key|promo)?\s*$/i
+  );
+  if (parenMatch?.[1]) {
+    const hint = cleanText(parenMatch[1]);
+    const lowerHint = hint.toLowerCase();
+    if (lowerHint.includes("epic")) return "Epic Games";
+    if (lowerHint.includes("steam")) return "Steam";
+    if (lowerHint === "gog") return "GOG";
+    if (lowerHint.includes("itch")) return "Itch.io";
+    if (lowerHint.includes("indiegala")) return "IndieGala";
+    if (lowerHint.includes("stove")) return "STOVE";
+    if (lowerHint.includes("ubisoft")) return "Ubisoft";
+    if (lowerHint.includes("prime") || lowerHint.includes("amazon")) return "Prime Gaming";
+    if (lowerHint !== "pc" && lowerHint !== "drm-free") return hint;
+  }
+
+  return tokens.some((t) => t.toLowerCase() === "drm-free") ? "DRM-Free" : "PC";
+}
+
+function cleanGamerPowerGameTitle(rawTitle: string): string {
+  let title = cleanText(rawTitle);
+  title = title.replace(/\s+giveaway\s*$/i, "").trim();
+  title = title
+    .replace(
+      /\s*\((?:epic(?:\s+games(?:\s+store)?)?|steam|gog|itch\.?io|itchio|indiegala|stove|ubisoft(?:\s+connect)?|prime(?:\s+gaming)?|amazon(?:\s+games)?|drm-free|pc|battle\.net|ea|origin)\)\s*$/i,
+      ""
+    )
+    .trim();
+  return title || cleanText(rawTitle);
+}
+
+export function parseGamerPowerPcFreeGamesJson(
   rawJson: string,
   maxItems = 20,
   now: Date = new Date()
@@ -2570,148 +2679,121 @@ export function parseEpicFreeGamesJson(
     return [];
   }
 
-  const root = payload as {
-    data?: {
-      Catalog?: {
-        searchStore?: {
-          elements?: Array<Record<string, unknown>>;
-        };
-      };
-    };
-  };
-  const elements = root?.data?.Catalog?.searchStore?.elements;
-  if (!Array.isArray(elements) || elements.length === 0) return [];
+  // GamerPower returns `{ status: 0, status_message: "..." }` when no giveaways are active
+  if (!Array.isArray(payload) || payload.length === 0) return [];
 
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
   const candidates: CrawledItemCandidate[] = [];
   const seen = new Set<string>();
 
-  for (const el of elements) {
+  for (const rawItem of payload) {
     if (candidates.length >= maxItems) break;
-    if (!el || typeof el !== "object") continue;
+    if (!rawItem || typeof rawItem !== "object") continue;
 
-    const title = cleanText(String(el.title ?? ""));
-    if (!title || /^mystery game/i.test(title)) continue;
+    const item = rawItem as Record<string, unknown>;
+    const status = cleanText(String(item.status ?? "")).toLowerCase();
+    if (status && status !== "active") continue;
 
-    const promotions = el.promotions as
-      | {
-          promotionalOffers?: Array<{
-            promotionalOffers?: Array<{
-              startDate?: string;
-              endDate?: string;
-              discountSetting?: { discountType?: string; discountPercentage?: number };
-            }>;
-          }>;
-        }
-      | null
-      | undefined;
+    const offerType = cleanText(String(item.type ?? "")).toLowerCase();
+    if (offerType && offerType !== "game") continue;
 
-    const groups = Array.isArray(promotions?.promotionalOffers)
-      ? promotions.promotionalOffers
-      : [];
-    let activeFreeOffer: { startDate: string; endDate: string } | null = null;
-    for (const group of groups) {
-      const offers = Array.isArray(group?.promotionalOffers) ? group.promotionalOffers : [];
-      for (const offer of offers) {
-        const discountPct = offer?.discountSetting?.discountPercentage;
-        if (discountPct !== 0) continue;
-        const startMs = offer.startDate ? Date.parse(offer.startDate) : NaN;
-        const endMs = offer.endDate ? Date.parse(offer.endDate) : NaN;
-        if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) continue;
-        if (startMs <= nowMs && nowMs < endMs) {
-          activeFreeOffer = { startDate: offer.startDate!, endDate: offer.endDate! };
-          break;
-        }
-      }
-      if (activeFreeOffer) break;
+    const rawTitle = cleanText(String(item.title ?? ""));
+    if (!rawTitle) continue;
+
+    const endIso = parseGamerPowerDateToUtcIso(item.end_date);
+    if (endIso) {
+      const endMs = Date.parse(endIso);
+      if (Number.isFinite(endMs) && endMs < nowMs) continue;
     }
 
-    if (!activeFreeOffer) continue;
-
-    const id = String(el.id ?? "").trim() || title.toLowerCase();
-    const externalId = `epic_free:${id}:${activeFreeOffer.startDate.slice(0, 10)}`;
+    const idNum = item.id;
+    const id =
+      typeof idNum === "number" || typeof idNum === "string"
+        ? String(idNum).trim()
+        : rawTitle.toLowerCase();
+    const externalId = `gamerpower:${id}`;
     if (seen.has(externalId)) continue;
     seen.add(externalId);
 
-    const catalogNs = el.catalogNs as { mappings?: Array<{ pageSlug?: string }> } | undefined;
-    const offerMappings = el.offerMappings as Array<{ pageSlug?: string }> | undefined;
-    const rawSlug =
-      (typeof el.productSlug === "string" && el.productSlug.trim()) ||
-      catalogNs?.mappings?.find((m) => m?.pageSlug)?.pageSlug?.trim() ||
-      offerMappings?.find((m) => m?.pageSlug)?.pageSlug?.trim() ||
-      (typeof el.urlSlug === "string" && !/^[0-9a-f]{24,}$/i.test(el.urlSlug.trim())
-        ? el.urlSlug.trim()
-        : "");
-    const cleanSlug = rawSlug.replace(/\/home$/i, "").replace(/^\/+/, "");
-    const url = cleanSlug
-      ? `https://store.epicgames.com/en-US/p/${cleanSlug}`
-      : "https://store.epicgames.com/en-US/free-games";
+    const urlCandidates = [item.open_giveaway_url, item.open_giveaway, item.gamerpower_url];
+    const url =
+      urlCandidates
+        .map((v) => (typeof v === "string" ? v.trim() : ""))
+        .find((v) => /^https?:\/\//i.test(v)) ?? null;
+    if (!url) continue;
 
-    const keyImages = Array.isArray(el.keyImages)
-      ? (el.keyImages as Array<{ type?: string; url?: string }>)
-      : [];
-    const preferredTypes = ["OfferImageWide", "DieselStoreFrontWide", "Thumbnail", "OfferImageTall"];
-    let imageUrl: string | null = null;
-    for (const t of preferredTypes) {
-      const found = keyImages.find((img) => img?.type === t && typeof img.url === "string");
-      if (found?.url) {
-        imageUrl = found.url;
-        break;
-      }
-    }
-    if (!imageUrl) {
-      imageUrl = keyImages.find((img) => typeof img?.url === "string" && /^https?:\/\//i.test(img.url))?.url ?? null;
-    }
+    const gamerpowerUrl =
+      typeof item.gamerpower_url === "string" && /^https?:\/\//i.test(item.gamerpower_url.trim())
+        ? item.gamerpower_url.trim()
+        : null;
 
-    const priceObj = el.price as
-      | {
-          totalPrice?: {
-            originalPrice?: number;
-            fmtPrice?: { originalPrice?: string; discountPrice?: string };
-          };
-        }
-      | undefined;
-    const rawOrigPrice = priceObj?.totalPrice?.fmtPrice?.originalPrice?.trim() || "";
-    const hasNonZeroOrig =
-      (typeof priceObj?.totalPrice?.originalPrice === "number" &&
-        priceObj.totalPrice.originalPrice > 0) ||
-      (Boolean(rawOrigPrice) && !/^(?:CA\$|US\$|\$)?0(?:\.00)?$/i.test(rawOrigPrice));
-    const priceText = hasNonZeroOrig && rawOrigPrice ? `原價 ${rawOrigPrice} → 限時免費` : "限時免費 ($0)";
+    const imageCandidates = [item.image, item.thumbnail];
+    const imageUrl =
+      imageCandidates
+        .map((v) => (typeof v === "string" ? v.trim() : ""))
+        .find((v) => /^https?:\/\//i.test(v)) ?? null;
 
-    const endLabel = formatVancouverShortDateTime(activeFreeOffer.endDate);
-    const description = cleanText(String(el.description ?? "")).slice(0, 260);
+    const platformsRaw = cleanText(String(item.platforms ?? "PC"));
+    const storeLabel = resolveGamerPowerStoreLabel(platformsRaw, rawTitle);
+    const gameTitle = cleanGamerPowerGameTitle(rawTitle);
+
+    const worthRaw = cleanText(String(item.worth ?? ""));
+    const hasNonZeroWorth =
+      Boolean(worthRaw) &&
+      !/^n\/a$/i.test(worthRaw) &&
+      !/^(?:US\$|CA\$|\$)?0(?:\.00)?$/i.test(worthRaw);
+    const formattedWorth = hasNonZeroWorth
+      ? worthRaw.startsWith("$")
+        ? `US${worthRaw}`
+        : worthRaw
+      : null;
+    const priceText = formattedWorth ? `原價 ${formattedWorth} → 限時免費` : "限時免費 ($0)";
+
+    const endLabel = endIso ? formatVancouverShortDateTime(endIso) : null;
+    const description = cleanText(String(item.description ?? "")).slice(0, 320);
     const summaryParts = [
-      `Epic Games Store 限時免費遊戲`,
+      storeLabel !== "PC" ? `${storeLabel} PC 限時免費遊戲` : `PC 限時免費遊戲`,
       priceText,
       endLabel ? `領取截止：${endLabel}（溫哥華時間）` : null,
       description || null,
     ].filter(Boolean);
 
-    // Use promo startDate as publishedAt (clamped to now if slightly ahead) instead of bogus 2060 effectiveDate
-    const startMs = Date.parse(activeFreeOffer.startDate);
+    const parsedPubIso = parseGamerPowerDateToUtcIso(item.published_date);
+    const pubMs = parsedPubIso ? Date.parse(parsedPubIso) : NaN;
     const publishedAt =
-      Number.isFinite(startMs) && startMs <= nowMs ? activeFreeOffer.startDate : nowIso;
+      parsedPubIso && Number.isFinite(pubMs) && pubMs <= nowMs + 10 * 60 * 1000
+        ? parsedPubIso
+        : nowIso;
+
+    const titlePrefix = storeLabel !== "PC" ? `【PC 限免 · ${storeLabel}】` : `【PC 限免】`;
+    const author =
+      storeLabel === "Epic Games"
+        ? "Epic Games Store"
+        : storeLabel !== "PC"
+          ? storeLabel
+          : "GamerPower";
 
     candidates.push({
       externalId,
-      title: `【Epic 限免】${title}`,
+      title: `${titlePrefix}${gameTitle}`,
       summary: summaryParts.join(" · "),
       url,
       affiliateUrl: null,
       imageUrl,
-      author: typeof (el.seller as { name?: string } | undefined)?.name === "string"
-        ? (el.seller as { name: string }).name
-        : "Epic Games Store",
+      author,
       priceText,
       publishedAt,
       metadata: {
-        parser: "epic_free_games",
-        epicId: id,
-        gameTitle: title,
-        originalPrice: hasNonZeroOrig ? rawOrigPrice : null,
-        promoStartDate: activeFreeOffer.startDate,
-        promoEndDate: activeFreeOffer.endDate,
+        parser: "gamerpower_pc_free_games",
+        gamerpowerId: id,
+        gameTitle,
+        store: storeLabel,
+        platforms: platformsRaw,
+        worth: formattedWorth,
+        endDate: endIso,
+        gamerpowerUrl,
+        users: typeof item.users === "number" ? item.users : null,
       },
     });
   }
@@ -2752,7 +2834,7 @@ async function fetchUrlCandidates(
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
     parser === "vancity_events" ||
-    parser === "epic_free_games";
+    parser === "gamerpower_pc_free_games";
   const isLargeResponseParser =
     parser === "destination_vancouver" ||
     parser === "six04now_events" ||
@@ -2839,8 +2921,8 @@ async function fetchUrlCandidates(
   if (parser === "whats_on_netflix") {
     return parseWhatsOnNetflixHtml(bodyText, url, maxItems);
   }
-  if (parser === "epic_free_games") {
-    return parseEpicFreeGamesJson(bodyText, maxItems);
+  if (parser === "gamerpower_pc_free_games") {
+    return parseGamerPowerPcFreeGamesJson(bodyText, maxItems);
   }
 
   const looksLikeFeed =
