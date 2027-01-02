@@ -203,6 +203,8 @@ jobs:
           AMAZON_CREDENTIAL_ID: ${{ secrets.AMAZON_CREDENTIAL_ID }}
           AMAZON_CREDENTIAL_SECRET: ${{ secrets.AMAZON_CREDENTIAL_SECRET }}
           AMAZON_PARTNER_TAG: ${{ secrets.AMAZON_PARTNER_TAG }}
+          SERP_API_KEY: ${{ secrets.SERP_API_KEY }}
+          HASDATA_API_KEY: ${{ secrets.HASDATA_API_KEY }}
         run: |
           node << 'EOF'
           const fs = require("fs");
@@ -218,7 +220,9 @@ jobs:
             "R2_PUBLIC_BASE_URL",
             "AMAZON_CREDENTIAL_ID",
             "AMAZON_CREDENTIAL_SECRET",
-            "AMAZON_PARTNER_TAG"
+            "AMAZON_PARTNER_TAG",
+            "SERP_API_KEY",
+            "HASDATA_API_KEY"
           ];
           const payload = {};
           for (const k of keys) {

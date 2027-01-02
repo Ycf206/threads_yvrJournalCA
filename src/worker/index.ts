@@ -112,11 +112,9 @@ import {
 } from "./services/gemini";
 import {
   getCachedExploreBundle,
-  getEffectiveFlightApiKey,
   getFlightQuotaStatus,
   pruneExpiredFlightCache,
   runDailyFlightExploreWarmup,
-  saveFlightApiKey,
   searchFlights,
 } from "./services/flights";
 import { fetchWalmartClearance, fetchWalmartRollback } from "./services/walmart";
@@ -473,11 +471,7 @@ async function buildSystemStatusFromData(
   sources: QuotaSourceRow[],
   publishedPostsCount: number
 ): Promise<SystemStatus> {
-  const [tokenInfo, serpKeyInfo, hasDataKeyInfo] = await Promise.all([
-    getEffectiveThreadsToken(db, env, settings),
-    getEffectiveFlightApiKey(db, env, "serpapi", settings),
-    getEffectiveFlightApiKey(db, env, "hasdata", settings),
-  ]);
+  const tokenInfo = await getEffectiveThreadsToken(db, env, settings);
   const quota = computeQuotaFromData(settings, sources);
 
   let daysRemaining: number | null = null;
@@ -535,10 +529,8 @@ async function buildSystemStatusFromData(
           env.AMAZON_PARTNER_TAG?.trim()
       ),
       amazonPartnerTag: env.AMAZON_PARTNER_TAG?.trim() || null,
-      serpapiConfigured: Boolean(serpKeyInfo.key),
-      serpapiSource: serpKeyInfo.source,
-      hasdataConfigured: Boolean(hasDataKeyInfo.key),
-      hasdataSource: hasDataKeyInfo.source,
+      serpapiConfigured: Boolean(env.SERP_API_KEY?.trim()),
+      hasdataConfigured: Boolean(env.HASDATA_API_KEY?.trim()),
     },
     threadsToken: {
       source: tokenInfo.source,
@@ -3795,28 +3787,6 @@ app.post("/api/flights/search", async (c) => {
   }
   const result = await searchFlights(c.env.DB, c.env, body);
   return c.json(result, result.ok ? 200 : 400);
-});
-
-app.put("/api/flights/credentials", async (c) => {
-  const body = (await c.req.json().catch(() => null)) as {
-    provider?: string;
-    apiKey?: string;
-  } | null;
-  const provider = body?.provider === "hasdata" ? "hasdata" : "serpapi";
-  const apiKey = typeof body?.apiKey === "string" ? body.apiKey : "";
-  const saved = await saveFlightApiKey(c.env.DB, c.env, provider, apiKey);
-  if (!saved.ok) {
-    return c.json({ ok: false, error: saved.error || "API Key 儲存失敗" }, 400);
-  }
-  const quota = await getFlightQuotaStatus(c.env.DB, c.env, {
-    forceAccountRefresh: provider === "serpapi" && !saved.cleared,
-  });
-  return c.json({
-    ok: true,
-    provider,
-    cleared: Boolean(saved.cleared),
-    quota,
-  });
 });
 
 function formatFlightDurationZh(minutes: number | null | undefined): string | null {

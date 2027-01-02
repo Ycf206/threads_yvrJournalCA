@@ -635,8 +635,8 @@ export const FlightsTab = memo(function FlightsTab({
             <button
               type="button"
               onClick={onOpenSettings}
-              title="開啟航班與 API 金鑰設定"
-              aria-label="開啟航班與 API 金鑰設定"
+              title="開啟航班設定"
+              aria-label="開啟航班設定"
               className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 active:scale-95"
             >
               <Settings className="h-4 w-4" />
@@ -719,21 +719,13 @@ export const FlightsTab = memo(function FlightsTab({
                 <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <div className="space-y-0.5">
                   <div className="font-semibold">
-                    請先設定免費 SerpApi API Key 即可啟用 Google Flights 即時查價
+                    尚未偵測到 SERP_API_KEY Worker Secret
                   </div>
                   <div className="text-amber-800/90">
-                    前往 serpapi.com 免費註冊（免信用卡，每月 250 次免費查詢），再點擊右側前往「設定 → 航班」貼上金鑰即可自動加密保存並驗證。
+                    請確認 GitHub Secrets 已設定 <code className="font-mono font-semibold">SERP_API_KEY</code>（與選填 <code className="font-mono font-semibold">HASDATA_API_KEY</code>）並已完成 GitHub Actions 部署同步。
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
-              >
-                <Settings className="h-3.5 w-3.5" />
-                <span>前往設定金鑰</span>
-              </button>
             </div>
           )
         )}

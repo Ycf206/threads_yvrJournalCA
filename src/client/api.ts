@@ -17,7 +17,6 @@ import type {
   FeedItem,
   FlightCachedExploreBundle,
   FlightPostDraftItem,
-  FlightProvider,
   FlightQuotaStatus,
   FlightSearchRequest,
   FlightSearchResponse,
@@ -1140,17 +1139,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
       timeoutMs: 40_000,
-    }),
-  saveFlightCredentials: (payload: { provider: FlightProvider; apiKey: string }) =>
-    request<{
-      ok: boolean;
-      provider: FlightProvider;
-      cleared?: boolean;
-      quota?: FlightQuotaStatus;
-      error?: string;
-    }>("/api/flights/credentials", {
-      method: "PUT",
-      body: JSON.stringify(payload),
     }),
   generateFlightPost: (payload: {
     item: FlightPostDraftItem;

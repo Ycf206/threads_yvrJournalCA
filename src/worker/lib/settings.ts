@@ -40,8 +40,6 @@ export interface SettingsMap {
   flight_default_origin: FlightOriginAirport;
   flight_daily_warmup_mode: FlightWarmupMode;
   flight_cache_ttl_minutes: number;
-  flight_serpapi_key_encrypted: string | null;
-  flight_hasdata_key_encrypted: string | null;
   product_history_retention_days: number;
   auto_refresh_threads_token: boolean;
   max_sources_per_cron: number;
@@ -191,8 +189,6 @@ export function parseSettingsRows(
       if (!Number.isFinite(n)) return 120;
       return Math.max(30, Math.min(720, n));
     })(),
-    flight_serpapi_key_encrypted: raw.get("flight_serpapi_key_encrypted")?.trim() || null,
-    flight_hasdata_key_encrypted: raw.get("flight_hasdata_key_encrypted")?.trim() || null,
     product_history_retention_days: (() => {
       const rawVal =
         raw.get("product_history_retention_days") ??

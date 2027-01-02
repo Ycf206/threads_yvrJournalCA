@@ -22,15 +22,8 @@ import {
   type FlightTripType,
   type FlightWarmupMode,
 } from "../../shared/types";
-import { decryptSecret, encryptSecret } from "../lib/crypto";
 import { writeLog } from "../lib/logger";
-import {
-  getAllSettings,
-  getMasterEncryptionSecret,
-  getMasterEncryptionSecrets,
-  upsertSetting,
-  type SettingsMap,
-} from "../lib/settings";
+import { getAllSettings, type SettingsMap } from "../lib/settings";
 import { getVancouverDateString } from "../lib/time";
 import type { WorkerEnv } from "../types";
 
@@ -116,117 +109,21 @@ export function buildGoogleFlightsFallbackUrl(params: {
 }
 
 // ========================
-// Encrypted API Key Helpers
+// Worker Secret Key Helpers (GitHub Secrets -> Cloudflare Worker Secrets)
 // ========================
 
-async function decryptStoredFlightKey(
-  encrypted: string | null,
-  env: WorkerEnv
-): Promise<string | null> {
-  if (!encrypted) return null;
-  const candidateKeys = getMasterEncryptionSecrets(env);
-  if (candidateKeys.length > 0) {
-    for (const key of candidateKeys) {
-      const val = await decryptSecret(encrypted, key);
-      if (val && val.trim()) return val.trim();
-    }
-  } else if (encrypted.startsWith("plain:")) {
-    const val = await decryptSecret(encrypted, "");
-    if (val && val.trim()) return val.trim();
-  }
-  return null;
-}
-
-export async function getEffectiveFlightApiKey(
-  db: D1Database,
+export function getEffectiveFlightApiKey(
   env: WorkerEnv,
-  provider: FlightProvider,
-  preloadedSettings?: SettingsMap
-): Promise<{ key: string | null; source: "d1_encrypted" | "env" | "missing" }> {
-  const settings = preloadedSettings ?? (await getAllSettings(db, env));
-  const encrypted =
-    provider === "serpapi"
-      ? settings.flight_serpapi_key_encrypted
-      : settings.flight_hasdata_key_encrypted;
+  provider: FlightProvider
+): { key: string | null; source: "env" | "missing" } {
   const envVal =
     provider === "serpapi"
-      ? env.SERPAPI_API_KEY?.trim() || ""
+      ? env.SERP_API_KEY?.trim() || ""
       : env.HASDATA_API_KEY?.trim() || "";
-
-  const decrypted = await decryptStoredFlightKey(encrypted, env);
-  if (decrypted) {
-    return { key: decrypted, source: "d1_encrypted" };
-  }
   if (envVal) {
     return { key: envVal, source: "env" };
   }
   return { key: null, source: "missing" };
-}
-
-export async function saveFlightApiKey(
-  db: D1Database,
-  env: WorkerEnv,
-  provider: FlightProvider,
-  rawApiKey: string
-): Promise<{
-  ok: boolean;
-  cleared?: boolean;
-  account?: SerpApiAccountSnapshot | null;
-  error?: string;
-}> {
-  const settingKey =
-    provider === "serpapi" ? "flight_serpapi_key_encrypted" : "flight_hasdata_key_encrypted";
-  const trimmed = rawApiKey.trim();
-
-  if (!trimmed) {
-    await upsertSetting(db, settingKey, "");
-    if (provider === "serpapi") {
-      await db
-        .prepare(`DELETE FROM flight_search_cache WHERE cache_key = ?`)
-        .bind(ACCOUNT_CACHE_KEY)
-        .run()
-        .catch(() => undefined);
-    }
-    return { ok: true, cleared: true, account: null };
-  }
-
-  let verifiedAccount: SerpApiAccountSnapshot | null = null;
-  if (provider === "serpapi") {
-    const verify = await fetchSerpApiAccountLive(trimmed);
-    if (!verify.ok || !verify.snapshot) {
-      return {
-        ok: false,
-        error: verify.error || "SerpApi API Key 驗證失敗，請確認金鑰是否正確",
-      };
-    }
-    verifiedAccount = verify.snapshot;
-  }
-
-  const masterKey = getMasterEncryptionSecret(env);
-  if (!masterKey) {
-    return {
-      ok: false,
-      error:
-        "系統尚未設定加密主金鑰（TOKEN_ENCRYPTION_KEY / THREADS_APP_SECRET / ADMIN_PASSWORD），無法安全加密儲存 API Key",
-    };
-  }
-
-  const encrypted = await encryptSecret(trimmed, masterKey);
-  await upsertSetting(db, settingKey, encrypted);
-
-  if (provider === "serpapi" && verifiedAccount) {
-    await saveCacheRow(db, {
-      cacheKey: ACCOUNT_CACHE_KEY,
-      mode: "account",
-      provider: "serpapi",
-      params: {},
-      payload: verifiedAccount,
-      resultCount: 1,
-      ttlMs: ACCOUNT_CACHE_TTL_MS,
-    });
-  }
-
-  return { ok: true, account: verifiedAccount };
 }
 
 // ========================
@@ -321,13 +218,13 @@ export function computeDaysLeftInBillingCycle(
 
 export function computeFlightQuotaMetrics(params: {
   serpapiConfigured: boolean;
-  serpapiSource: "d1_encrypted" | "env" | "missing";
+  serpapiSource: "env" | "missing";
   serpapiAccount: SerpApiAccountSnapshot | null;
   serpapiAccountError: string | null;
   localSerpApiMonthUsed: number;
   localSerpApiTodayUsed: number;
   hasdataConfigured: boolean;
-  hasdataSource: "d1_encrypted" | "env" | "missing";
+  hasdataSource: "env" | "missing";
   localHasDataMonthCredits: number;
   localHasDataTodaySearches: number;
   warmupMode: FlightWarmupMode;
@@ -417,10 +314,8 @@ export async function getFlightQuotaStatus(
   options?: { forceAccountRefresh?: boolean; preloadedSettings?: SettingsMap }
 ): Promise<FlightQuotaStatus> {
   const settings = options?.preloadedSettings ?? (await getAllSettings(db, env));
-  const [serpKeyInfo, hasDataKeyInfo] = await Promise.all([
-    getEffectiveFlightApiKey(db, env, "serpapi", settings),
-    getEffectiveFlightApiKey(db, env, "hasdata", settings),
-  ]);
+  const serpKeyInfo = getEffectiveFlightApiKey(env, "serpapi");
+  const hasDataKeyInfo = getEffectiveFlightApiKey(env, "hasdata");
 
   const now = new Date();
   const todayStr = getVancouverDateString(now);
@@ -1230,11 +1125,9 @@ export async function searchFlights(
     }
   }
 
-  // Resolve API keys
-  const [serpKeyInfo, hasDataKeyInfo] = await Promise.all([
-    getEffectiveFlightApiKey(db, env, "serpapi", settings),
-    getEffectiveFlightApiKey(db, env, "hasdata", settings),
-  ]);
+  // Resolve API keys from Cloudflare Worker Secrets
+  const serpKeyInfo = getEffectiveFlightApiKey(env, "serpapi");
+  const hasDataKeyInfo = getEffectiveFlightApiKey(env, "hasdata");
 
   const canUseHasData = Boolean(
     hasDataKeyInfo.key && (mode === "one_way" || mode === "round_trip")
@@ -1242,7 +1135,7 @@ export async function searchFlights(
 
   if (!serpKeyInfo.key && !canUseHasData) {
     return failWithQuota(
-      "尚未設定 SerpApi API Key。請前往「設定 → 航班」貼上免費 SerpApi 金鑰（免信用卡、每月 250 次免費查詢）。"
+      "尚未偵測到 SERP_API_KEY Worker Secret。請確認 GitHub Secrets 已設定 SERP_API_KEY 並完成部署同步。"
     );
   }
 
@@ -1621,7 +1514,7 @@ export async function runDailyFlightExploreWarmup(
     return { skipped: true, reason: "warmup_disabled", warmed: [], failed: [] };
   }
 
-  const serpKey = await getEffectiveFlightApiKey(db, env, "serpapi", settings);
+  const serpKey = getEffectiveFlightApiKey(env, "serpapi");
   if (!serpKey.key) {
     return { skipped: true, reason: "missing_serpapi_key", warmed: [], failed: [] };
   }

@@ -994,7 +994,7 @@ export interface FlightCalendarEntry {
 export interface FlightQuotaStatus {
   serpapi: {
     configured: boolean;
-    source: "d1_encrypted" | "env" | "missing";
+    source: "env" | "missing";
     planName: string | null;
     accountStatus: string | null;
     monthlyLimit: number;
@@ -1012,7 +1012,7 @@ export interface FlightQuotaStatus {
   };
   hasdata: {
     configured: boolean;
-    source: "d1_encrypted" | "env" | "missing";
+    source: "env" | "missing";
     monthlyCreditsLimit: number;
     creditsPerSearch: number;
     usedCreditsThisMonth: number;
@@ -1146,9 +1146,7 @@ export interface SystemStatus {
     amazonPartnerTagConfigured: boolean;
     amazonPartnerTag: string | null;
     serpapiConfigured: boolean;
-    serpapiSource: "d1_encrypted" | "env" | "missing";
     hasdataConfigured: boolean;
-    hasdataSource: "d1_encrypted" | "env" | "missing";
   };
   threadsToken: {
     source: "d1_refreshed" | "env_seed" | "missing";
