@@ -107,7 +107,7 @@ import {
   testGeminiConnection,
   type GeminiReferenceImage,
 } from "./services/gemini";
-import { fetchWalmartClearance } from "./services/walmart";
+import { fetchWalmartClearance, fetchWalmartRollback } from "./services/walmart";
 import {
   deleteManagedR2Image,
   extractManagedR2KeyFromUrl,
@@ -125,6 +125,8 @@ import {
 import {
   executeDirectPublish,
   findCrossSourceEventSiblingsInDb,
+  getDirectPublishStatus,
+  pruneExpiredPublishIdempotency,
   type DirectPublishPayload,
 } from "./services/publisher";
 import { computeHourlyAnalytics } from "./lib/time";
@@ -3475,13 +3477,23 @@ app.post("/api/amazon/generate-roundup", async (c) => {
 });
 
 // ========================
-// Walmart.ca Clearance (/api/walmart/*) — 60-min on-demand D1 cached, zero background cron triggers
+// Walmart.ca Clearance & Rollback (/api/walmart/*) — 60-min on-demand D1 cached, zero background cron triggers
 // ========================
 
 app.get("/api/walmart/clearance", async (c) => {
   const force = c.req.query("force") === "1";
   const settings = await getAllSettings(c.env.DB, c.env);
   const result = await fetchWalmartClearance(c.env.DB, {
+    force,
+    retentionDays: settings.product_history_retention_days,
+  });
+  return c.json(result);
+});
+
+app.get("/api/walmart/rollback", async (c) => {
+  const force = c.req.query("force") === "1";
+  const settings = await getAllSettings(c.env.DB, c.env);
+  const result = await fetchWalmartRollback(c.env.DB, {
     force,
     retentionDays: settings.product_history_retention_days,
   });
@@ -3519,7 +3531,9 @@ app.post("/api/walmart/generate", async (c) => {
     allChannels.find((ch) => ch.slug === "shopping" || ch.name.includes("購物")) ??
     null;
 
+  const isRollback = item?.feedKind === "rollback";
   const infoLines: string[] = [];
+  infoLines.push(`優惠類型：${isRollback ? "Walmart Rollback 降價" : "Walmart Clearance 清倉"}`);
   if (item?.brand) infoLines.push(`品牌：${item.brand}`);
   if (item?.wasPriceDisplay) infoLines.push(`原價：${item.wasPriceDisplay} CAD`);
   else if (item?.priceDisplay && !(typeof item?.discountPercent === "number" && item.discountPercent > 0)) {
@@ -3571,7 +3585,7 @@ app.post("/api/walmart/generate", async (c) => {
       style_profile_id: generated.styleProfileId ?? null,
       style_profile_name: generated.styleProfileName ?? null,
       walmart_publish: {
-        source_type: "clearance",
+        source_type: isRollback ? "rollback" : "clearance",
         product_title: title,
         product_url: productUrl,
         item_id: item?.usItemId?.trim() || null,
@@ -3602,7 +3616,7 @@ app.post("/api/walmart/generate-roundup", async (c) => {
   const rawItems = Array.isArray(body?.items) ? body!.items : [];
   const items = rawItems.filter((it) => it && it.title?.trim()).slice(0, 5);
   if (items.length < 2) {
-    return c.json({ error: "請至少勾選 2 件 Walmart 清倉商品來生成合輯（最多 5 件）" }, 400);
+    return c.json({ error: "請至少勾選 2 件 Walmart 商品來生成合輯（最多 5 件）" }, 400);
   }
 
   const [settings, channelsRes] = await Promise.all([
@@ -3615,19 +3629,29 @@ app.post("/api/walmart/generate-roundup", async (c) => {
     allChannels.find((ch) => ch.slug === "shopping" || ch.name.includes("購物")) ??
     null;
 
+  const hasClearance = items.some((it) => it.feedKind !== "rollback");
+  const hasRollback = items.some((it) => it.feedKind === "rollback");
+  const collectionLabel =
+    hasClearance && hasRollback
+      ? "清倉 & Rollback 特價"
+      : hasRollback
+        ? "Rollback 降價"
+        : "清倉特價";
+
   const productLines = items.map((it, idx) => {
+    const kindTag = it.feedKind === "rollback" ? "[Rollback] " : "[清倉] ";
     const origPart = it.wasPriceDisplay ? `原價 ${it.wasPriceDisplay}` : "";
     const discPart =
       typeof it.discountPercent === "number" && it.discountPercent > 0
         ? `${Math.round(it.discountPercent)}% OFF`
         : "";
     const meta = [origPart, discPart].filter(Boolean).join(" / ");
-    return `${idx + 1}. ${it.title?.trim()} ${meta ? `（${meta}）` : ""}`.trim();
+    return `${idx + 1}. ${kindTag}${it.title?.trim()} ${meta ? `（${meta}）` : ""}`.trim();
   });
 
   const roundupInstruction = [
-    `這是一篇「Walmart Canada 精選 ${items.length} 件清倉特價合輯」主帖文。`,
-    `請用簡潔自然的繁體中文書面語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選清倉商品的中文簡稱、原價與折扣幅度（切勿顯示折後現價）。`,
+    `這是一篇「Walmart Canada 精選 ${items.length} 件${collectionLabel}合輯」主帖文。`,
+    `請用簡潔自然的繁體中文書面語，逐點用數字清單（1. 2. 3. ...）列出這 ${items.length} 件精選商品的中文簡稱、原價與折扣幅度（切勿顯示折後現價）。`,
     `所有商品連結會自動放在串文回覆中，主帖文結尾可自然提醒讀者「各商品連結已附於下方留言👇」，主帖文內不要放任何網址。`,
     body?.customInstruction?.trim() || "",
   ]
@@ -3636,7 +3660,7 @@ app.post("/api/walmart/generate-roundup", async (c) => {
 
   try {
     const generated = await generateWalmartPostWithGemini(c.env.DB, c.env, {
-      productTitle: `Walmart Canada 精選 ${items.length} 件清倉特價合輯`,
+      productTitle: `Walmart Canada 精選 ${items.length} 件${collectionLabel}合輯`,
       productInfo: productLines.join("\n"),
       channel,
       customInstruction: roundupInstruction,
@@ -3672,7 +3696,7 @@ app.post("/api/walmart/generate-roundup", async (c) => {
 
     const draft: PostComposeDraft = {
       feed_item_id: null,
-      feed_title: `Walmart Canada 精選 ${items.length} 件清倉合輯`,
+      feed_title: `Walmart Canada 精選 ${items.length} 件${collectionLabel}合輯`,
       channel_id: channel?.id ?? null,
       content: generated.content,
       media_type: imageUrls.length > 0 ? "IMAGE" : "TEXT",
@@ -4117,6 +4141,16 @@ app.post("/api/flyers/:id/generate", async (c) => {
   }
 });
 
+// Check status of an in-flight or recently completed direct publish (used by mobile web on app-switch resume)
+app.get("/api/posts/publish-status", async (c) => {
+  const key = c.req.query("key")?.trim() || "";
+  if (!key) {
+    return c.json({ ok: true, status: "not_found", idempotencyKey: "" });
+  }
+  const status = await getDirectPublishStatus(c.env.DB, key);
+  return c.json(status);
+});
+
 // Direct publish to Threads (no approval step; supports TEXT, single IMAGE, and 2-20 IMAGE CAROUSEL)
 app.post("/api/posts/publish", async (c) => {
   const body = (await c.req.json().catch(() => null)) as DirectPublishPayload | null;
@@ -4124,9 +4158,25 @@ app.post("/api/posts/publish", async (c) => {
     return c.json({ error: "請求內容必須為有效的 JSON 格式" }, 400);
   }
 
-  const res = await executeDirectPublish(c.env.DB, c.env, body);
+  // Ensure the publish + D1/idempotency commit finishes even if mobile Safari suspends/drops the socket mid-flight
+  const publishPromise = executeDirectPublish(c.env.DB, c.env, body);
+  try {
+    c.executionCtx.waitUntil(publishPromise.then(() => undefined, () => undefined));
+  } catch {
+    // Ignore when running outside Cloudflare Workers ExecutionContext (e.g. unit tests)
+  }
+
+  const res = await publishPromise;
   if (!res.ok) {
-    return c.json({ ok: false, error: res.error }, res.status);
+    return c.json(
+      {
+        ok: false,
+        error: res.error,
+        ...(res.code ? { code: res.code } : {}),
+        ...(res.idempotencyKey ? { idempotencyKey: res.idempotencyKey } : {}),
+      },
+      res.status
+    );
   }
 
   return c.json(
@@ -4139,8 +4189,10 @@ app.post("/api/posts/publish", async (c) => {
       replyIds: res.replyIds,
       replyErrors: res.replyErrors,
       linkReplyPublished: res.linkReplyPublished,
+      deduplicated: Boolean(res.deduplicated),
+      idempotencyKey: res.idempotencyKey,
     },
-    201
+    res.deduplicated ? 200 : 201
   );
 });
 
@@ -4633,11 +4685,16 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     }
   }
 
-  // 1.65 Prune expired Amazon search cache rows
+  // 1.65 Prune expired Amazon search cache rows & old publish idempotency locks (>7 days)
   try {
     await pruneExpiredAmazonSearchCache(env.DB);
   } catch {
     // Non-critical cache cleanup
+  }
+  try {
+    await pruneExpiredPublishIdempotency(env.DB, 7);
+  } catch {
+    // Non-critical idempotency cleanup
   }
 
   // 2. Prune expired system logs & snapshots > 90 days

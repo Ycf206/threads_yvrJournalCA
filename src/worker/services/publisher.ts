@@ -6,6 +6,7 @@ import {
   type Post,
   type WalmartPublishSourceType,
 } from "../../shared/types";
+import { sha256Hex } from "../lib/crypto";
 import { writeLog } from "../lib/logger";
 import { getVancouverDateString } from "../lib/time";
 import type { WorkerEnv } from "../types";
@@ -21,7 +22,11 @@ import {
 import { extractAmazonAsinFromInput } from "./amazonCreators";
 import { extractWalmartItemIdFromUrl } from "./walmart";
 
+const PUBLISH_IN_PROGRESS_TTL_MS = 120 * 1000;
+const PUBLISH_CONTENT_DEDUPE_WINDOW_MS = 10 * 60 * 1000;
+
 export interface DirectPublishPayload {
+  idempotency_key?: string | null;
   content?: string;
   channel_id?: string | null;
   feed_item_id?: string | null;
@@ -73,12 +78,137 @@ export interface DirectPublishResult {
   replyErrors: string[];
   linkReplyPublished: boolean;
   cleanedTempCount: number;
+  deduplicated?: boolean;
+  idempotencyKey?: string;
 }
 
 export interface DirectPublishErrorResult {
   ok: false;
-  status: 400 | 500;
+  status: 400 | 409 | 500;
+  code?: "PUBLISH_IN_PROGRESS";
+  idempotencyKey?: string;
   error: string;
+}
+
+export interface PublishIdempotencyStatusResponse {
+  ok: true;
+  status: "not_found" | "in_progress" | "published" | "failed";
+  idempotencyKey: string;
+  result?: DirectPublishResult;
+  error?: string | null;
+  updatedAt?: string | null;
+}
+
+interface PublishIdempotencyRow {
+  idempotency_key: string;
+  content_hash: string;
+  status: "in_progress" | "published" | "failed";
+  post_id: string | null;
+  threads_post_id: string | null;
+  response_json: string | null;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export function sanitizeIdempotencyKey(raw: string | null | undefined): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  if (!/^[A-Za-z0-9_.:-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function parseSavedPublishResult(rawJson: string | null | undefined): DirectPublishResult | null {
+  if (!rawJson) return null;
+  try {
+    const parsed = JSON.parse(rawJson) as DirectPublishResult;
+    if (parsed && parsed.ok === true && typeof parsed.threadsPostId === "string") {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return null;
+}
+
+export async function getDirectPublishStatus(
+  db: D1Database,
+  rawKey: string
+): Promise<PublishIdempotencyStatusResponse> {
+  const key = sanitizeIdempotencyKey(rawKey);
+  if (!key) {
+    return { ok: true, status: "not_found", idempotencyKey: rawKey.trim() };
+  }
+
+  try {
+    const row = await db
+      .prepare(
+        `SELECT idempotency_key, content_hash, status, post_id, threads_post_id,
+                response_json, error_message, created_at, updated_at
+           FROM publish_idempotency
+          WHERE idempotency_key = ?`
+      )
+      .bind(key)
+      .first<PublishIdempotencyRow>();
+
+    if (!row) {
+      return { ok: true, status: "not_found", idempotencyKey: key };
+    }
+
+    if (row.status === "published") {
+      const savedResult = parseSavedPublishResult(row.response_json);
+      if (savedResult) {
+        return {
+          ok: true,
+          status: "published",
+          idempotencyKey: key,
+          result: { ...savedResult, deduplicated: true, idempotencyKey: key },
+          updatedAt: row.updated_at,
+        };
+      }
+    }
+
+    if (row.status === "in_progress") {
+      const updatedMs = Date.parse(row.updated_at);
+      if (Number.isFinite(updatedMs) && Date.now() - updatedMs > PUBLISH_IN_PROGRESS_TTL_MS) {
+        return {
+          ok: true,
+          status: "failed",
+          idempotencyKey: key,
+          error: "前次發佈請求已逾時未回應，請先於 Threads 確認是否已發出後再重試。",
+          updatedAt: row.updated_at,
+        };
+      }
+      return {
+        ok: true,
+        status: "in_progress",
+        idempotencyKey: key,
+        updatedAt: row.updated_at,
+      };
+    }
+
+    return {
+      ok: true,
+      status: "failed",
+      idempotencyKey: key,
+      error: row.error_message || "發佈失敗",
+      updatedAt: row.updated_at,
+    };
+  } catch {
+    return { ok: true, status: "not_found", idempotencyKey: key };
+  }
+}
+
+export async function pruneExpiredPublishIdempotency(
+  db: D1Database,
+  retentionDays = 7
+): Promise<number> {
+  const cutoffIso = new Date(Date.now() - Math.max(1, retentionDays) * 24 * 60 * 60 * 1000).toISOString();
+  const res = await db
+    .prepare(`DELETE FROM publish_idempotency WHERE updated_at < ?`)
+    .bind(cutoffIso)
+    .run();
+  return Number(res.meta?.changes ?? 0);
 }
 
 export async function findCrossSourceEventSiblingsInDb(
@@ -231,6 +361,181 @@ export async function executeDirectPublish(
           .map((u) => extractManagedR2KeyFromUrl(u, env.R2_PUBLIC_BASE_URL))
           .filter((k): k is string => Boolean(k))
       : [];
+
+  // Atomic idempotency + short-window content-hash deduplication
+  // Prevents duplicate Threads posts when mobile browsers suspend/drop/retry an in-flight POST on app switch.
+  const contentHash = await sha256Hex(
+    JSON.stringify({
+      finalText,
+      mediaType,
+      cleanImageUrls,
+      linkAttachment,
+      topicTag,
+      replyPayloads,
+      feedItemId: body.feed_item_id?.trim() || null,
+      flippFlyerId: body.flipp_flyer_id?.trim() || null,
+    })
+  );
+  const idempotencyKey =
+    sanitizeIdempotencyKey(body.idempotency_key) || `auto_${contentHash.slice(0, 32)}`;
+  const lockNowMs = Date.now();
+  const lockNowIso = new Date(lockNowMs).toISOString();
+  const staleInProgressCutoffIso = new Date(lockNowMs - PUBLISH_IN_PROGRESS_TTL_MS).toISOString();
+  const contentDedupeCutoffIso = new Date(
+    lockNowMs - PUBLISH_CONTENT_DEDUPE_WINDOW_MS
+  ).toISOString();
+  let lockAcquired = false;
+
+  try {
+    const insertLock = await db
+      .prepare(
+        `INSERT INTO publish_idempotency (
+           idempotency_key, content_hash, status, created_at, updated_at
+         ) VALUES (?, ?, 'in_progress', ?, ?)
+         ON CONFLICT(idempotency_key) DO NOTHING`
+      )
+      .bind(idempotencyKey, contentHash, lockNowIso, lockNowIso)
+      .run();
+
+    if (Number(insertLock.meta?.changes ?? 0) === 1) {
+      lockAcquired = true;
+    } else {
+      const existing = await db
+        .prepare(
+          `SELECT idempotency_key, content_hash, status, post_id, threads_post_id,
+                  response_json, error_message, created_at, updated_at
+             FROM publish_idempotency
+            WHERE idempotency_key = ?`
+        )
+        .bind(idempotencyKey)
+        .first<PublishIdempotencyRow>();
+
+      if (existing?.status === "published") {
+        const savedResult = parseSavedPublishResult(existing.response_json);
+        if (savedResult) {
+          return { ...savedResult, deduplicated: true, idempotencyKey };
+        }
+      }
+
+      if (existing?.status === "in_progress") {
+        const existingUpdatedMs = Date.parse(existing.updated_at);
+        if (!Number.isFinite(existingUpdatedMs) || existingUpdatedMs > lockNowMs - PUBLISH_IN_PROGRESS_TTL_MS) {
+          return {
+            ok: false,
+            status: 409,
+            code: "PUBLISH_IN_PROGRESS",
+            idempotencyKey,
+            error: "此帖文正在發佈中，系統將自動確認結果，請勿重複發佈。",
+          };
+        }
+      }
+
+      // Reclaim a failed or stale in-progress lock atomically
+      const reclaim = await db
+        .prepare(
+          `UPDATE publish_idempotency
+              SET status = 'in_progress',
+                  content_hash = ?,
+                  error_message = NULL,
+                  updated_at = ?
+            WHERE idempotency_key = ?
+              AND (status = 'failed' OR (status = 'in_progress' AND updated_at <= ?))`
+        )
+        .bind(contentHash, lockNowIso, idempotencyKey, staleInProgressCutoffIso)
+        .run();
+
+      if (Number(reclaim.meta?.changes ?? 0) === 1) {
+        lockAcquired = true;
+      } else {
+        const latest = await db
+          .prepare(`SELECT status, response_json FROM publish_idempotency WHERE idempotency_key = ?`)
+          .bind(idempotencyKey)
+          .first<{ status: string; response_json: string | null }>();
+        if (latest?.status === "published") {
+          const savedResult = parseSavedPublishResult(latest.response_json);
+          if (savedResult) {
+            return { ...savedResult, deduplicated: true, idempotencyKey };
+          }
+        }
+        return {
+          ok: false,
+          status: 409,
+          code: "PUBLISH_IN_PROGRESS",
+          idempotencyKey,
+          error: "此帖文正在發佈中，系統將自動確認結果，請勿重複發佈。",
+        };
+      }
+    }
+
+    // Secondary guard: detect identical content already in-progress (2 min) or published (10 min)
+    // under a different key (e.g. if mobile browser reloaded the page after switching apps).
+    const recentSameContent = await db
+      .prepare(
+        `SELECT idempotency_key, status, post_id, threads_post_id, response_json, updated_at
+           FROM publish_idempotency
+          WHERE content_hash = ?
+            AND idempotency_key != ?
+            AND (
+              (status = 'published' AND updated_at >= ?)
+              OR (status = 'in_progress' AND updated_at >= ?)
+            )
+          ORDER BY CASE WHEN status = 'published' THEN 0 ELSE 1 END ASC, updated_at DESC
+          LIMIT 1`
+      )
+      .bind(contentHash, idempotencyKey, contentDedupeCutoffIso, staleInProgressCutoffIso)
+      .first<PublishIdempotencyRow>();
+
+    if (recentSameContent) {
+      if (recentSameContent.status === "published") {
+        const savedResult = parseSavedPublishResult(recentSameContent.response_json);
+        if (savedResult) {
+          await db
+            .prepare(
+              `UPDATE publish_idempotency
+                  SET status = 'published',
+                      post_id = ?,
+                      threads_post_id = ?,
+                      response_json = ?,
+                      updated_at = ?
+                WHERE idempotency_key = ?`
+            )
+            .bind(
+              recentSameContent.post_id,
+              recentSameContent.threads_post_id,
+              recentSameContent.response_json,
+              new Date().toISOString(),
+              idempotencyKey
+            )
+            .run()
+            .catch(() => {});
+          return { ...savedResult, deduplicated: true, idempotencyKey };
+        }
+      } else if (recentSameContent.status === "in_progress") {
+        await db
+          .prepare(`DELETE FROM publish_idempotency WHERE idempotency_key = ? AND status = 'in_progress'`)
+          .bind(idempotencyKey)
+          .run()
+          .catch(() => {});
+        return {
+          ok: false,
+          status: 409,
+          code: "PUBLISH_IN_PROGRESS",
+          idempotencyKey: recentSameContent.idempotency_key,
+          error: "相同內容的帖文正在發佈中，系統將自動確認發佈結果。",
+        };
+      }
+    }
+  } catch (lockErr) {
+    const msg = lockErr instanceof Error ? lockErr.message : String(lockErr);
+    if (!/no such table/i.test(msg)) {
+      console.warn(
+        JSON.stringify({
+          message: "publish_idempotency lock check error",
+          error: msg,
+        })
+      );
+    }
+  }
 
   try {
     const chainResult = await publishThreadChainToThreads(db, env, {
@@ -561,7 +866,11 @@ export async function executeDirectPublish(
       try {
         const rawSource = walmartPublishMeta.source_type;
         const sourceType: WalmartPublishSourceType =
-          rawSource === "roundup" ? "roundup" : "clearance";
+          rawSource === "roundup"
+            ? "roundup"
+            : rawSource === "rollback"
+              ? "rollback"
+              : "clearance";
 
         const extraItems = Array.isArray(walmartPublishMeta.extra_items)
           ? walmartPublishMeta.extra_items.filter(
@@ -580,7 +889,7 @@ export async function executeDirectPublish(
             const itemId = item.item_id?.trim().toUpperCase() || null;
             const title =
               item.product_title?.trim().slice(0, 300) ||
-              (itemId ? `Walmart ${itemId}` : "Walmart 清倉商品");
+              (itemId ? `Walmart ${itemId}` : "Walmart 商品");
             const url =
               item.product_url?.trim() ||
               (itemId ? `https://www.walmart.ca/ip/${encodeURIComponent(itemId)}` : null);
@@ -598,7 +907,7 @@ export async function executeDirectPublish(
               .map((line) => line.trim())
               .find(Boolean)
               ?.slice(0, 200) ||
-            "Walmart 清倉商品";
+            (sourceType === "rollback" ? "Walmart Rollback 商品" : "Walmart 清倉商品");
           const productUrl =
             walmartPublishMeta.product_url?.trim() ||
             trimmedSourceUrl ||
@@ -683,7 +992,7 @@ export async function executeDirectPublish(
       .bind(published.threadsPostId)
       .first<Post>();
 
-    return {
+    const finalResult: DirectPublishResult = {
       ok: true,
       post: saved ?? null,
       postId,
@@ -696,10 +1005,49 @@ export async function executeDirectPublish(
       replyErrors: chainResult.replyErrors,
       linkReplyPublished: chainResult.linkReplyPublished,
       cleanedTempCount,
+      idempotencyKey,
     };
+
+    if (lockAcquired) {
+      await db
+        .prepare(
+          `UPDATE publish_idempotency
+              SET status = 'published',
+                  post_id = ?,
+                  threads_post_id = ?,
+                  response_json = ?,
+                  error_message = NULL,
+                  updated_at = ?
+            WHERE idempotency_key = ?`
+        )
+        .bind(
+          postId,
+          published.threadsPostId,
+          JSON.stringify(finalResult),
+          new Date().toISOString(),
+          idempotencyKey
+        )
+        .run()
+        .catch(() => {});
+    }
+
+    return finalResult;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    if (lockAcquired) {
+      await db
+        .prepare(
+          `UPDATE publish_idempotency
+              SET status = 'failed',
+                  error_message = ?,
+                  updated_at = ?
+            WHERE idempotency_key = ? AND status = 'in_progress'`
+        )
+        .bind(errMsg.slice(0, 500), new Date().toISOString(), idempotencyKey)
+        .run()
+        .catch(() => {});
+    }
     await writeLog(db, "error", "threads", `Threads 發佈失敗：${errMsg}`);
-    return { ok: false, status: 400, error: errMsg };
+    return { ok: false, status: 400, idempotencyKey, error: errMsg };
   }
 }

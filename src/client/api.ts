@@ -128,6 +128,401 @@ async function request<T>(path: string, init?: RequestOptions): Promise<T> {
   return data as T;
 }
 
+export interface DirectPublishClientPayload {
+  idempotency_key?: string;
+  content: string;
+  channel_id: string | null;
+  feed_item_id: string | null;
+  flipp_flyer_id?: string | null;
+  amazon_publish?: {
+    source_type: AmazonPublishSourceType;
+    product_title: string;
+    product_url?: string | null;
+    asin?: string | null;
+    extra_items?: Array<{
+      asin?: string | null;
+      product_title?: string | null;
+      product_url?: string | null;
+    }>;
+  } | null;
+  walmart_publish?: {
+    source_type: WalmartPublishSourceType;
+    product_title: string;
+    product_url?: string | null;
+    item_id?: string | null;
+    extra_items?: Array<{
+      item_id?: string | null;
+      product_title?: string | null;
+      product_url?: string | null;
+    }>;
+  } | null;
+  media_type: "TEXT" | "IMAGE";
+  image_url: string | null;
+  image_urls?: string[] | null;
+  link_attachment?: string | null;
+  topic_tag: string;
+  source_url: string | null;
+  include_source_url: boolean;
+  link_in_first_reply?: boolean;
+  source_url_prefix?: string | null;
+  thread_replies?: string[];
+}
+
+export interface DirectPublishResponse {
+  ok: boolean;
+  post: Post;
+  publishedFeedItemIds?: string[];
+  publishedFlyerIds?: string[];
+  publishedRepliesCount?: number;
+  replyIds?: string[];
+  replyErrors?: string[];
+  linkReplyPublished?: boolean;
+  deduplicated?: boolean;
+  idempotencyKey?: string;
+}
+
+export interface DirectPublishStatusPayload {
+  ok: boolean;
+  status: "not_found" | "in_progress" | "published" | "failed";
+  idempotencyKey: string;
+  result?: DirectPublishResponse;
+  error?: string | null;
+  updatedAt?: string | null;
+}
+
+const PUBLISH_KEY_STORAGE_KEY = "yvr_pending_publish_keys_v1";
+const PUBLISH_KEY_TTL_MS = 15 * 60 * 1000;
+const inFlightPublishesByKey = new Map<string, Promise<DirectPublishResponse>>();
+
+function fnv1aHashHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+function buildPublishPayloadFingerprint(payload: DirectPublishClientPayload): string {
+  const canonical = JSON.stringify({
+    content: payload.content.trim(),
+    channel_id: payload.channel_id ?? null,
+    feed_item_id: payload.feed_item_id ?? null,
+    flipp_flyer_id: payload.flipp_flyer_id ?? null,
+    media_type: payload.media_type,
+    image_url: payload.image_url ?? null,
+    image_urls: payload.image_urls ?? null,
+    link_attachment: payload.link_attachment ?? null,
+    topic_tag: payload.topic_tag,
+    source_url: payload.source_url ?? null,
+    include_source_url: Boolean(payload.include_source_url),
+    link_in_first_reply: Boolean(payload.link_in_first_reply),
+    source_url_prefix: payload.source_url_prefix ?? null,
+    thread_replies: payload.thread_replies ?? null,
+  });
+  return `${canonical.length}_${fnv1aHashHex(canonical)}`;
+}
+
+function readStoredPublishKeys(): Record<string, { key: string; ts: number }> {
+  try {
+    const raw = window.sessionStorage.getItem(PUBLISH_KEY_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, { key: string; ts: number }>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const now = Date.now();
+    const fresh: Record<string, { key: string; ts: number }> = {};
+    for (const [fp, entry] of Object.entries(parsed)) {
+      if (entry && typeof entry.key === "string" && typeof entry.ts === "number" && now - entry.ts < PUBLISH_KEY_TTL_MS) {
+        fresh[fp] = entry;
+      }
+    }
+    return fresh;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredPublishKeys(map: Record<string, { key: string; ts: number }>): void {
+  try {
+    window.sessionStorage.setItem(PUBLISH_KEY_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function getOrCreatePublishIdempotencyKey(payload: DirectPublishClientPayload): {
+  key: string;
+  fingerprint: string;
+} {
+  const fingerprint = buildPublishPayloadFingerprint(payload);
+  if (payload.idempotency_key?.trim()) {
+    return { key: payload.idempotency_key.trim(), fingerprint };
+  }
+  const map = readStoredPublishKeys();
+  const existing = map[fingerprint];
+  if (existing?.key) {
+    return { key: existing.key, fingerprint };
+  }
+  const randomPart =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const key = `pub_${randomPart}`;
+  map[fingerprint] = { key, ts: Date.now() };
+  writeStoredPublishKeys(map);
+  return { key, fingerprint };
+}
+
+function clearStoredPublishKey(fingerprint: string): void {
+  const map = readStoredPublishKeys();
+  if (fingerprint in map) {
+    delete map[fingerprint];
+    writeStoredPublishKeys(map);
+  }
+}
+
+function isLikelyNetworkOrSuspendError(err: unknown): boolean {
+  if (err instanceof ApiError) {
+    return err.code === "REQUEST_TIMEOUT" || err.status === 408 || err.status >= 502;
+  }
+  if (err instanceof DOMException && err.name === "AbortError") {
+    return true;
+  }
+  if (err instanceof TypeError) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /load failed|failed to fetch|network|abort|timeout|connection/i.test(msg);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function pollDirectPublishStatus(
+  idempotencyKey: string,
+  options?: { maxWaitMs?: number; intervalMs?: number; stopOnNotFoundAfter?: number }
+): Promise<DirectPublishStatusPayload | null> {
+  const maxWaitMs = options?.maxWaitMs ?? 45_000;
+  const intervalMs = options?.intervalMs ?? 1_800;
+  const stopOnNotFoundAfter = options?.stopOnNotFoundAfter ?? 2;
+  const deadline = Date.now() + maxWaitMs;
+  let notFoundChecks = 0;
+
+  while (Date.now() < deadline) {
+    try {
+      const status = await request<DirectPublishStatusPayload>(
+        `/api/posts/publish-status?key=${encodeURIComponent(idempotencyKey)}`,
+        { timeoutMs: 10_000 }
+      );
+      if (status.status === "published" || status.status === "failed") {
+        return status;
+      }
+      if (status.status === "not_found") {
+        notFoundChecks++;
+        if (notFoundChecks >= stopOnNotFoundAfter) {
+          return status;
+        }
+      } else {
+        // in_progress -> reset counter and continue polling
+        notFoundChecks = 0;
+      }
+    } catch {
+      // Transient network hiccup while waking up from mobile background -> retry until deadline
+    }
+    if (Date.now() >= deadline) break;
+    await sleepMs(intervalMs);
+  }
+  return null;
+}
+
+/**
+ * Mobile-resilient idempotent direct publish:
+ * 1. Attaches a stable `idempotency_key` (persisted in sessionStorage for identical payload) and
+ *    deduplicates rapid double-taps via an in-flight Promise map.
+ * 2. Listens for `visibilitychange` / `pageshow` / `focus` when the user switches away to Threads
+ *    and returns to the mobile browser: immediately reconciles server status via `/api/posts/publish-status`,
+ *    aborting any hung mobile TCP/QUIC socket and resolving immediately if Threads already published.
+ * 3. On HTTP 409 (PUBLISH_IN_PROGRESS) or mobile socket drop (`Load failed` / timeout), polls
+ *    server status instead of blindly failing or re-posting, preventing duplicate Threads posts.
+ */
+function publishDirectPostWithRecovery(
+  payload: DirectPublishClientPayload
+): Promise<DirectPublishResponse> {
+  const { key: idempotencyKey, fingerprint } = getOrCreatePublishIdempotencyKey(payload);
+  const existingInFlight = inFlightPublishesByKey.get(idempotencyKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const runPromise = new Promise<DirectPublishResponse>((resolve, reject) => {
+    const postAbortController = new AbortController();
+    let settled = false;
+    let wasHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+    let statusProbeRunning = false;
+
+    const cleanup = () => {
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pageshow", onResumeEvent);
+        window.removeEventListener("focus", onResumeEvent);
+      }
+      window.clearTimeout(fallbackProbeTimer);
+    };
+
+    const finishSuccess = (result: DirectPublishResponse) => {
+      if (settled) return;
+      settled = true;
+      clearStoredPublishKey(fingerprint);
+      cleanup();
+      try {
+        postAbortController.abort();
+      } catch {
+        // ignore
+      }
+      resolve(result);
+    };
+
+    const finishError = (err: unknown, shouldClearKey: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (shouldClearKey) {
+        clearStoredPublishKey(fingerprint);
+      }
+      cleanup();
+      try {
+        postAbortController.abort();
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
+    const probeOnceAndReconcile = async (waitIfInProgress: boolean) => {
+      if (settled || statusProbeRunning) return;
+      statusProbeRunning = true;
+      try {
+        const res = await pollDirectPublishStatus(idempotencyKey, {
+          maxWaitMs: waitIfInProgress ? 45_000 : 8_000,
+          intervalMs: 1_800,
+          stopOnNotFoundAfter: 1,
+        });
+        if (settled || !res) return;
+        if (res.status === "published" && res.result) {
+          finishSuccess(res.result);
+        } else if (res.status === "failed") {
+          finishError(new ApiError(res.error || "發佈至 Threads 失敗", 400), true);
+        }
+      } finally {
+        statusProbeRunning = false;
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (settled) return;
+      if (document.visibilityState === "hidden") {
+        wasHidden = true;
+        return;
+      }
+      if (document.visibilityState === "visible" && wasHidden) {
+        wasHidden = false;
+        void probeOnceAndReconcile(true);
+      }
+    };
+
+    const onResumeEvent = () => {
+      if (settled || !wasHidden) return;
+      wasHidden = false;
+      void probeOnceAndReconcile(true);
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("pageshow", onResumeEvent);
+      window.addEventListener("focus", onResumeEvent);
+    }
+
+    // Safety probe if POST stays pending > 16s (e.g., silent half-open mobile socket without visibility event)
+    const fallbackProbeTimer = window.setTimeout(() => {
+      if (!settled) {
+        void probeOnceAndReconcile(false);
+      }
+    }, 16_000);
+
+    request<DirectPublishResponse>("/api/posts/publish", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, idempotency_key: idempotencyKey }),
+      signal: postAbortController.signal,
+      timeoutMs: LONG_API_TIMEOUT_MS,
+    })
+      .then((res) => {
+        finishSuccess(res);
+      })
+      .catch(async (err) => {
+        if (settled) return;
+
+        // Server says an identical publish is already in flight -> poll until it finishes cleanly
+        if (err instanceof ApiError && (err.status === 409 || err.code === "PUBLISH_IN_PROGRESS")) {
+          const trackedKey =
+            (err.data as { idempotencyKey?: string } | undefined)?.idempotencyKey || idempotencyKey;
+          const status = await pollDirectPublishStatus(trackedKey, {
+            maxWaitMs: 65_000,
+            intervalMs: 1_800,
+            stopOnNotFoundAfter: 2,
+          });
+          if (settled) return;
+          if (status?.status === "published" && status.result) {
+            finishSuccess(status.result);
+            return;
+          }
+          if (status?.status === "failed") {
+            finishError(new ApiError(status.error || "發佈至 Threads 失敗", 400), true);
+            return;
+          }
+          finishError(err, false);
+          return;
+        }
+
+        // Mobile app-switch socket drop / timeout -> verify with server BEFORE declaring failure!
+        if (isLikelyNetworkOrSuspendError(err)) {
+          const status = await pollDirectPublishStatus(idempotencyKey, {
+            maxWaitMs: 30_000,
+            intervalMs: 1_800,
+            stopOnNotFoundAfter: 2,
+          });
+          if (settled) return;
+          if (status?.status === "published" && status.result) {
+            finishSuccess(status.result);
+            return;
+          }
+          if (status?.status === "failed") {
+            finishError(new ApiError(status.error || "發佈至 Threads 失敗", 400), true);
+            return;
+          }
+          // Keep stored key on indeterminate network error so retrying reuses the exact same idempotency_key
+          finishError(err, false);
+          return;
+        }
+
+        // Genuine 400 validation or Threads rejection -> clear key so user can edit & retry cleanly
+        finishError(err, true);
+      });
+  }).finally(() => {
+    inFlightPublishesByKey.delete(idempotencyKey);
+  });
+
+  inFlightPublishesByKey.set(idempotencyKey, runPromise);
+  return runPromise;
+}
+
 export interface FeedResponse {
   items: FeedItem[];
   total: number;
@@ -452,57 +847,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  publishDirectPost: (payload: {
-    content: string;
-    channel_id: string | null;
-    feed_item_id: string | null;
-    flipp_flyer_id?: string | null;
-    amazon_publish?: {
-      source_type: AmazonPublishSourceType;
-      product_title: string;
-      product_url?: string | null;
-      asin?: string | null;
-      extra_items?: Array<{
-        asin?: string | null;
-        product_title?: string | null;
-        product_url?: string | null;
-      }>;
-    } | null;
-    walmart_publish?: {
-      source_type: WalmartPublishSourceType;
-      product_title: string;
-      product_url?: string | null;
-      item_id?: string | null;
-      extra_items?: Array<{
-        item_id?: string | null;
-        product_title?: string | null;
-        product_url?: string | null;
-      }>;
-    } | null;
-    media_type: "TEXT" | "IMAGE";
-    image_url: string | null;
-    image_urls?: string[] | null;
-    link_attachment?: string | null;
-    topic_tag: string;
-    source_url: string | null;
-    include_source_url: boolean;
-    link_in_first_reply?: boolean;
-    source_url_prefix?: string | null;
-    thread_replies?: string[];
-  }) =>
-    request<{
-      ok: boolean;
-      post: Post;
-      publishedFeedItemIds?: string[];
-      publishedFlyerIds?: string[];
-      publishedRepliesCount?: number;
-      replyIds?: string[];
-      replyErrors?: string[];
-      linkReplyPublished?: boolean;
-    }>("/api/posts/publish", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  publishDirectPost: (payload: DirectPublishClientPayload) => publishDirectPostWithRecovery(payload),
+  getDirectPublishStatus: (key: string) =>
+    request<DirectPublishStatusPayload>(
+      `/api/posts/publish-status?key=${encodeURIComponent(key)}`,
+      { timeoutMs: 12_000 }
+    ),
 
   updatePost: (
     id: string,
@@ -722,10 +1072,14 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Walmart.ca Clearance
+  // Walmart.ca Clearance & Rollback
   getWalmartClearance: (options?: { force?: boolean }) =>
     request<WalmartClearanceResponse>(
       options?.force ? "/api/walmart/clearance?force=1" : "/api/walmart/clearance"
+    ),
+  getWalmartRollback: (options?: { force?: boolean }) =>
+    request<WalmartClearanceResponse>(
+      options?.force ? "/api/walmart/rollback?force=1" : "/api/walmart/rollback"
     ),
   getWalmartPublishCounts: () =>
     request<{

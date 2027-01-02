@@ -304,7 +304,8 @@ export function WalmartEditorModal({
       const generatedBody = res.content ?? res.draft?.content ?? "";
       history.recordVersion(content, generatedBody);
       setContent(generatedBody);
-      notify("success", `已透過 ${res.model} 生成 Walmart 清倉帖文`);
+      const kindLabel = item.feedKind === "rollback" ? "Rollback" : "清倉";
+      notify("success", `已透過 ${res.model} 生成 Walmart ${kindLabel}帖文`);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Gemini 生成失敗");
     } finally {
@@ -322,6 +323,9 @@ export function WalmartEditorModal({
     content,
     notify,
   ]);
+
+  const isRollbackItem = item.feedKind === "rollback";
+  const walmartKindLabel = isRollbackItem ? "Rollback" : "清倉";
 
   const handlePublish = useCallback(async () => {
     if (publishing || media.uploadingImage) return;
@@ -352,7 +356,7 @@ export function WalmartEditorModal({
         include_source_url: appendLinkToBody,
         link_in_first_reply: effectiveLinkInFirstReply,
         walmart_publish: {
-          source_type: "clearance",
+          source_type: isRollbackItem ? "rollback" : "clearance",
           product_title: productTitle.trim() || item.title,
           product_url: cleanProductUrl || item.productUrl,
           item_id: item.usItemId,
@@ -369,13 +373,13 @@ export function WalmartEditorModal({
       if (replyErrors.length > 0) {
         notify("error", `主帖已發佈，但首則留言連結發佈失敗：${replyErrors[0]}`);
       } else if (res.linkReplyPublished) {
-        notify("success", "已發佈 Walmart 清倉帖文至 Threads，並於首則留言附上連結！");
+        notify("success", `已發佈 Walmart ${walmartKindLabel}帖文至 Threads，並於首則留言附上連結！`);
       } else {
         notify(
           "success",
           finalUrls.length >= 2
             ? `已發佈 Walmart 多圖輪播帖文（${finalUrls.length} 張）至 Threads！`
-            : "已發佈 Walmart 清倉帖文至 Threads！"
+            : `已發佈 Walmart ${walmartKindLabel}帖文至 Threads！`
         );
       }
       onPublished();
@@ -397,6 +401,8 @@ export function WalmartEditorModal({
     cleanProductUrl,
     appendLinkToBody,
     effectiveLinkInFirstReply,
+    isRollbackItem,
+    walmartKindLabel,
     productTitle,
     item.title,
     item.productUrl,
@@ -465,11 +471,15 @@ export function WalmartEditorModal({
         {/* Modal Header */}
         <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+            <div
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                isRollbackItem ? "bg-amber-50 text-amber-600" : "bg-sky-50 text-sky-600"
+              }`}
+            >
               <Store className="h-4 w-4" />
             </div>
             <h2 className="truncate text-sm sm:text-base font-bold text-slate-900">
-              Walmart 清倉帖文生成
+              Walmart {walmartKindLabel}帖文生成
             </h2>
           </div>
 

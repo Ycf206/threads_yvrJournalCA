@@ -923,6 +923,7 @@ export function App() {
                 <div className={activeTab === "walmart" ? undefined : "hidden"}>
                   <Suspense fallback={<TabSkeleton />}>
                     <WalmartTab
+                      isActive={activeTab === "walmart"}
                       defaultMinDiscount={status.walmartDefaultMinDiscount}
                       refreshSignal={refreshSignal}
                       onOpenWalmartEditor={handleOpenWalmartEditor}
@@ -1153,7 +1154,7 @@ export function App() {
           }
         >
           <WalmartEditorModal
-            key={activeWalmartItemForEditor.usItemId}
+            key={`${activeWalmartItemForEditor.feedKind ?? "clearance"}-${activeWalmartItemForEditor.usItemId}`}
             item={activeWalmartItemForEditor}
             channels={channels}
             username={status.threadsToken.username ?? "yvr_journal.ca"}

@@ -1,10 +1,30 @@
-import type { WalmartClearanceItem, WalmartClearanceResponse } from "../../shared/types";
+import type {
+  WalmartClearanceItem,
+  WalmartClearanceResponse,
+  WalmartFeedKind,
+} from "../../shared/types";
 import { writeLog } from "../lib/logger";
 import { getWalmartPublishCountsByItemId } from "./productHistory";
 
 export const WALMART_CLEARANCE_URL = "https://www.walmart.ca/en/shop/clearance/6000204800999";
+export const WALMART_ROLLBACK_URL = "https://www.walmart.ca/en/shop/rollback/6000204800995";
 const WALMART_BASE_URL = "https://www.walmart.ca";
-const WALMART_CACHE_KEY = "clearance_6000204800999";
+
+const WALMART_COLLECTIONS: Record<
+  WalmartFeedKind,
+  { cacheKey: string; url: string; labelZh: string }
+> = {
+  clearance: {
+    cacheKey: "clearance_6000204800999",
+    url: WALMART_CLEARANCE_URL,
+    labelZh: "清倉",
+  },
+  rollback: {
+    cacheKey: "rollback_6000204800995",
+    url: WALMART_ROLLBACK_URL,
+    labelZh: "Rollback",
+  },
+};
 
 // 60-min on-demand D1 cache TTL + 2-hour verification cooldown (no background prewarm to avoid triggering PerimeterX)
 const WALMART_CACHE_TTL_MS = 60 * 60 * 1000;
@@ -412,7 +432,10 @@ export function parseWalmartClearanceHtml(html: string): ParsedWalmartResult {
   };
 }
 
-function parseCachedItems(payloadJson: string | null | undefined): WalmartClearanceItem[] {
+function parseCachedItems(
+  payloadJson: string | null | undefined,
+  feedKind: WalmartFeedKind
+): WalmartClearanceItem[] {
   if (!payloadJson) return [];
   try {
     const parsed = JSON.parse(payloadJson);
@@ -421,6 +444,7 @@ function parseCachedItems(payloadJson: string | null | undefined): WalmartCleara
       ...it,
       productUrl: normalizeWalmartProductUrl(it.productUrl, it.usItemId),
       imageUrl: normalizeWalmartImageUrl(it.imageUrl),
+      feedKind,
     }));
   } catch {
     return [];
@@ -428,13 +452,15 @@ function parseCachedItems(payloadJson: string | null | undefined): WalmartCleara
 }
 
 /**
- * Fetches Walmart.ca Clearance page with D1 60-minute caching & graceful verification cooldown.
- * Zero extra cron triggers; uses at most 1 subrequest + 1 D1 write per hour on active use.
+ * Fetches a Walmart.ca collection page (`clearance` or `rollback`) with D1 60-minute caching
+ * & graceful 2-hour verification cooldown. Zero extra cron triggers.
  */
-export async function fetchWalmartClearance(
+export async function fetchWalmartCollection(
   db: D1Database,
+  feedKind: WalmartFeedKind,
   options?: { force?: boolean; retentionDays?: number }
 ): Promise<WalmartClearanceResponse> {
+  const collection = WALMART_COLLECTIONS[feedKind];
   const force = Boolean(options?.force);
   const nowMs = Date.now();
 
@@ -445,7 +471,7 @@ export async function fetchWalmartClearance(
            FROM walmart_clearance_cache
           WHERE cache_key = ?`
       )
-      .bind(WALMART_CACHE_KEY)
+      .bind(collection.cacheKey)
       .first<WalmartCacheRow>()
       .catch(() => null),
     getWalmartPublishCountsByItemId(db, { retentionDays: options?.retentionDays }),
@@ -453,7 +479,7 @@ export async function fetchWalmartClearance(
   const publishedCounts = historyStats.counts;
   const lastPublishedAt = historyStats.lastPublishedAt;
 
-  const cachedItems = parseCachedItems(cacheRow?.payload_json);
+  const cachedItems = parseCachedItems(cacheRow?.payload_json, feedKind);
   const fetchedAtMs = cacheRow?.fetched_at ? Date.parse(cacheRow.fetched_at) : NaN;
   const expiresAtMs = cacheRow?.expires_at ? Date.parse(cacheRow.expires_at) : NaN;
   const cooldownUntilMs = cacheRow?.cooldown_until ? Date.parse(cacheRow.cooldown_until) : NaN;
@@ -468,6 +494,7 @@ export async function fetchWalmartClearance(
   ) {
     return {
       ok: true,
+      feedKind,
       items: cachedItems,
       publishedCounts,
       lastPublishedAt,
@@ -478,7 +505,7 @@ export async function fetchWalmartClearance(
       blockedByVerification: false,
       cooldownUntil: null,
       error: null,
-      sourceUrl: WALMART_CLEARANCE_URL,
+      sourceUrl: collection.url,
     };
   }
 
@@ -491,6 +518,7 @@ export async function fetchWalmartClearance(
   ) {
     return {
       ok: true,
+      feedKind,
       items: cachedItems,
       publishedCounts,
       lastPublishedAt,
@@ -501,7 +529,7 @@ export async function fetchWalmartClearance(
       blockedByVerification: false,
       cooldownUntil: null,
       error: null,
-      sourceUrl: WALMART_CLEARANCE_URL,
+      sourceUrl: collection.url,
     };
   }
 
@@ -509,6 +537,7 @@ export async function fetchWalmartClearance(
   if (!force && inVerificationCooldown) {
     return {
       ok: cachedItems.length > 0,
+      feedKind,
       items: cachedItems,
       publishedCounts,
       lastPublishedAt,
@@ -520,12 +549,12 @@ export async function fetchWalmartClearance(
       cooldownUntil: cacheRow?.cooldown_until ?? null,
       error:
         cacheRow?.last_error ||
-        "Walmart 暫時觸發安全驗證，已進入冷卻保護並顯示上次快取資料。",
-      sourceUrl: WALMART_CLEARANCE_URL,
+        `Walmart ${collection.labelZh}暫時觸發安全驗證，已進入冷卻保護並顯示上次快取資料。`,
+      sourceUrl: collection.url,
     };
   }
 
-  // 4. Perform single honest GET request to Walmart.ca Clearance page
+  // 4. Perform single honest GET request to Walmart.ca collection page
   let html = "";
   let httpStatus = 0;
   let fetchError: string | null = null;
@@ -535,7 +564,7 @@ export async function fetchWalmartClearance(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15_000);
     try {
-      const res = await fetch(WALMART_CLEARANCE_URL, {
+      const res = await fetch(collection.url, {
         method: "GET",
         headers: {
           "User-Agent": WALMART_USER_AGENT,
@@ -549,8 +578,7 @@ export async function fetchWalmartClearance(
       const redirectedToBlocked = /\/blocked(?:[/?#]|$)/i.test(res.url || "");
       if (redirectedToBlocked) {
         blockedByVerification = true;
-        fetchError =
-          "Walmart 暫時要求人機驗證（Verify Your Identity），已進入 2 小時冷卻保護並保留快取資料。";
+        fetchError = `Walmart ${collection.labelZh}暫時要求人機驗證（Verify Your Identity），已進入 2 小時冷卻保護並保留快取資料。`;
         try {
           await res.body?.cancel();
         } catch {
@@ -558,7 +586,7 @@ export async function fetchWalmartClearance(
         }
       } else if (res.status === 403 || res.status === 412 || res.status === 429) {
         blockedByVerification = true;
-        fetchError = `Walmart 暫時回傳 HTTP ${res.status}（安全驗證／限流），已進入 2 小時冷卻保護，請稍後再試或直接於瀏覽器開啟。`;
+        fetchError = `Walmart ${collection.labelZh}暫時回傳 HTTP ${res.status}（安全驗證／限流），已進入 2 小時冷卻保護，請稍後再試或直接於瀏覽器開啟。`;
       } else if (!res.ok) {
         fetchError = `Walmart 伺服器回傳 HTTP ${res.status}`;
       } else {
@@ -568,7 +596,7 @@ export async function fetchWalmartClearance(
       clearTimeout(timer);
     }
   } catch (err) {
-    fetchError = `連線 Walmart 失敗：${err instanceof Error ? err.message : String(err)}`;
+    fetchError = `連線 Walmart ${collection.labelZh}失敗：${err instanceof Error ? err.message : String(err)}`;
   }
 
   if (!fetchError && html) {
@@ -577,10 +605,14 @@ export async function fetchWalmartClearance(
       blockedByVerification = true;
       fetchError =
         parsed.reason ||
-        "Walmart 暫時要求人機驗證（Verify Your Identity），請稍後再試。";
+        `Walmart ${collection.labelZh}暫時要求人機驗證（Verify Your Identity），請稍後再試。`;
     } else if (parsed.items.length === 0) {
-      fetchError = parsed.reason || "未能於 Walmart 清倉頁面解析到商品資料";
+      fetchError = parsed.reason || `未能於 Walmart ${collection.labelZh}頁面解析到商品資料`;
     } else {
+      const taggedItems: WalmartClearanceItem[] = parsed.items.map((it) => ({
+        ...it,
+        feedKind,
+      }));
       const fetchedAtIso = new Date().toISOString();
       const expiresAtIso = new Date(Date.now() + WALMART_CACHE_TTL_MS).toISOString();
 
@@ -597,15 +629,16 @@ export async function fetchWalmartClearance(
                cooldown_until = NULL,
                last_error = NULL`
           )
-          .bind(WALMART_CACHE_KEY, JSON.stringify(parsed.items), fetchedAtIso, expiresAtIso)
+          .bind(collection.cacheKey, JSON.stringify(taggedItems), fetchedAtIso, expiresAtIso)
           .run();
       } catch (dbErr) {
-        console.warn("Failed to persist walmart_clearance_cache:", dbErr);
+        console.warn(`Failed to persist walmart_clearance_cache (${collection.cacheKey}):`, dbErr);
       }
 
       return {
         ok: true,
-        items: parsed.items,
+        feedKind,
+        items: taggedItems,
         publishedCounts,
         lastPublishedAt,
         cached: false,
@@ -615,7 +648,7 @@ export async function fetchWalmartClearance(
         blockedByVerification: false,
         cooldownUntil: null,
         error: null,
-        sourceUrl: WALMART_CLEARANCE_URL,
+        sourceUrl: collection.url,
       };
     }
   }
@@ -633,7 +666,7 @@ export async function fetchWalmartClearance(
               SET cooldown_until = ?, last_error = ?
             WHERE cache_key = ?`
         )
-        .bind(nextCooldownIso, fetchError, WALMART_CACHE_KEY)
+        .bind(nextCooldownIso, fetchError, collection.cacheKey)
         .run();
     } else if (nextCooldownIso) {
       const nowIso = new Date().toISOString();
@@ -643,7 +676,7 @@ export async function fetchWalmartClearance(
              (cache_key, payload_json, fetched_at, expires_at, cooldown_until, last_error)
            VALUES (?, '[]', ?, ?, ?, ?)`
         )
-        .bind(WALMART_CACHE_KEY, nowIso, nowIso, nextCooldownIso, fetchError)
+        .bind(collection.cacheKey, nowIso, nowIso, nextCooldownIso, fetchError)
         .run();
     }
   } catch {
@@ -654,8 +687,9 @@ export async function fetchWalmartClearance(
     db,
     "warn",
     "walmart",
-    fetchError || "讀取 Walmart 清倉商品失敗",
+    fetchError || `讀取 Walmart ${collection.labelZh}商品失敗`,
     {
+      feedKind,
       httpStatus,
       blockedByVerification,
       servedStaleCache: cachedItems.length > 0,
@@ -665,6 +699,7 @@ export async function fetchWalmartClearance(
 
   return {
     ok: cachedItems.length > 0,
+    feedKind,
     items: cachedItems,
     publishedCounts,
     lastPublishedAt,
@@ -675,6 +710,20 @@ export async function fetchWalmartClearance(
     blockedByVerification,
     cooldownUntil: nextCooldownIso,
     error: fetchError,
-    sourceUrl: WALMART_CLEARANCE_URL,
+    sourceUrl: collection.url,
   };
+}
+
+export async function fetchWalmartClearance(
+  db: D1Database,
+  options?: { force?: boolean; retentionDays?: number }
+): Promise<WalmartClearanceResponse> {
+  return fetchWalmartCollection(db, "clearance", options);
+}
+
+export async function fetchWalmartRollback(
+  db: D1Database,
+  options?: { force?: boolean; retentionDays?: number }
+): Promise<WalmartClearanceResponse> {
+  return fetchWalmartCollection(db, "rollback", options);
 }

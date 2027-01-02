@@ -13,6 +13,7 @@ const VALID_SOURCES: readonly ProductPublishSourceType[] = [
   "search",
   "manual",
   "clearance",
+  "rollback",
   "roundup",
 ];
 

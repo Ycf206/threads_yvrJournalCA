@@ -62,6 +62,11 @@ const SOURCE_META: Record<
     badgeClass: "bg-sky-100 text-sky-800 border-sky-200/80",
     platform: "walmart",
   },
+  rollback: {
+    label: "Rollback",
+    badgeClass: "bg-amber-100 text-amber-800 border-amber-200/80",
+    platform: "walmart",
+  },
   roundup: {
     label: "特價合輯",
     badgeClass: "bg-violet-100 text-violet-800 border-violet-200/80",
@@ -85,6 +90,7 @@ const ALL_SOURCE_OPTIONS: ReadonlyArray<{
   { value: "search", label: "產品搜尋", platform: "amazon" },
   { value: "manual", label: "手動新增", platform: "amazon" },
   { value: "clearance", label: "清倉單品", platform: "walmart" },
+  { value: "rollback", label: "Rollback", platform: "walmart" },
   { value: "roundup", label: "特價合輯", platform: "walmart" },
 ];
 

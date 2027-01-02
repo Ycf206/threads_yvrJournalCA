@@ -719,7 +719,8 @@ export const PRODUCT_HISTORY_RETENTION_MAX_DAYS = 3650;
 export type ProductPublishPlatform = "amazon" | "walmart";
 
 export type AmazonPublishSourceType = "search" | "curated" | "camel" | "manual";
-export type WalmartPublishSourceType = "clearance" | "roundup";
+export type WalmartFeedKind = "clearance" | "rollback";
+export type WalmartPublishSourceType = "clearance" | "rollback" | "roundup";
 export type ProductPublishSourceType = AmazonPublishSourceType | WalmartPublishSourceType;
 
 export interface ProductPublishHistoryItem {
@@ -825,10 +826,12 @@ export interface WalmartClearanceItem {
   averageRating: number | null;
   reviewCount: number | null;
   flag: string | null;
+  feedKind?: WalmartFeedKind;
 }
 
 export interface WalmartClearanceResponse {
   ok: boolean;
+  feedKind?: WalmartFeedKind;
   items: WalmartClearanceItem[];
   publishedCounts: Record<string, number>;
   lastPublishedAt?: Record<string, string>;
