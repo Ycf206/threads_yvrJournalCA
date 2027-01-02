@@ -1470,6 +1470,116 @@ export async function generateWalmartPostWithGemini(
 }
 
 // ========================
+// Flight Deal Post Generator
+// ========================
+
+export async function generateFlightPostWithGemini(
+  db: D1Database,
+  env: WorkerEnv,
+  params: {
+    routeTitle: string;
+    flightInfo: string;
+    bookingUrl?: string;
+    channel: Channel | null;
+    customInstruction?: string;
+    styleProfileId?: string | null;
+    preloadedSettings?: SettingsMap;
+  }
+): Promise<GeneratedPostResult> {
+  const runtime = await resolveGeminiRuntime(db, env, params.preloadedSettings);
+  const { settings, model, thinkingLevel } = runtime;
+
+  const prefixReserve = params.channel ? params.channel.name.length + 2 : 0;
+  const { hardMax: maxBodyLength } = computeSafeBodyTargets(
+    settings.gemini_default_max_length || 450,
+    prefixReserve,
+    0
+  );
+
+  const profile = resolvePostStyleProfile(
+    settings.post_style_profiles,
+    "flight",
+    params.styleProfileId
+  );
+
+  const systemLines: string[] = [
+    "你是溫哥華／加拿大生活旅遊 Threads 帳號 @yvr_journal.ca 的專業作者，負責撰寫溫哥華出發優惠機票情報帖文。",
+    "",
+  ];
+
+  appendGlobalStyleBlock(systemLines, settings.global_post_style);
+  appendPostStyleProfileBlock(systemLines, {
+    profile,
+    fallbackStyle: [
+      "【寫作風格】：語氣實用親切且有重點，簡潔清楚列出航線（出發地與目的地）、單程或來回、即時含稅參考票價（CAD）、航空公司與直飛／轉機資訊、出發／回程日期區間，並視情況附上比平時均價划算的亮點或提醒（如機票價格即時浮動、基本票價可能不含託運行李）。",
+      "【建議格式】：",
+      "開頭一句點出航線與亮點票價，接著以精簡條列（✈️／📅／💰）呈現核心航班資訊，最後補一句溫馨提醒。",
+    ].join("\n"),
+  });
+
+  systemLines.push(
+    buildChannelPrefixRule(params.channel),
+    buildLengthBudgetRule(
+      maxBodyLength,
+      "系統會另外處理分台前綴與連結，確保總長 ≤ 500 字元"
+    ),
+    "【連結與標籤】：請勿在正文中自行附上任何網址連結（系統會另行處理連結），亦勿堆砌 #hashtag。",
+    "【事實準確性】：所有票價（CAD）、日期、機場代碼、航空公司與轉機次數必須嚴格依據提供資料，切勿捏造未提供的行李額度或促銷截止日。",
+    PLAIN_TEXT_OUTPUT_FOOTER
+  );
+
+  const userParts: string[] = [
+    `航班標題：${params.routeTitle}`,
+    `即時航班詳細資訊：\n${params.flightInfo}`,
+  ];
+  if (params.customInstruction?.trim()) {
+    userParts.push(`額外指示：\n${params.customInstruction.trim()}`);
+  }
+  userParts.push("請直接輸出最終 Threads 帖文正文：");
+
+  const { text: rawText } = await invokeGeminiOrThrow(db, runtime, {
+    systemInstruction: systemLines.join("\n"),
+    userParts: [{ text: userParts.join("\n\n") }],
+    temperature: 0.65,
+    maxOutputTokens: 2048,
+    timeoutMs: 25_000,
+    logCategory: "gemini",
+    errorLabel: "航班機票帖文 Gemini 生成失敗",
+  });
+
+  const initialContent = stripLeadingChannelPrefix(extractGeminiPostText(rawText)).trim();
+
+  const { content } = await ensureContentFitsLimit({
+    apiKey: runtime.apiKey,
+    model,
+    content: initialContent,
+    hardMax: maxBodyLength,
+  });
+
+  await writeLog(
+    db,
+    "success",
+    "gemini",
+    `已使用 ${model} 生成航班機票帖文（套用風格：${profile?.name ?? "預設"}）`,
+    {
+      channel: params.channel?.name ?? null,
+      styleProfileId: profile?.id ?? null,
+      styleProfileName: profile?.name ?? null,
+      charLength: content.length,
+    }
+  );
+
+  return {
+    content,
+    topicTag: DEFAULT_TOPIC_TAG,
+    model,
+    thinkingLevel,
+    styleProfileId: profile?.id ?? null,
+    styleProfileName: profile?.name ?? null,
+  };
+}
+
+// ========================
 // Connection Health Check
 // ========================
 

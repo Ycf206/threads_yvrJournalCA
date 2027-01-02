@@ -1,6 +1,7 @@
 export type PostStyleTargetType =
   | "amazon"
   | "walmart"
+  | "flight"
   | "flyer"
   | "event"
   | "feed_food"
@@ -11,6 +12,7 @@ export type PostStyleTargetType =
 export const VALID_POST_STYLE_TARGETS: readonly PostStyleTargetType[] = [
   "amazon",
   "walmart",
+  "flight",
   "flyer",
   "event",
   "feed_food",
@@ -27,6 +29,7 @@ export const POST_STYLE_TARGET_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "amazon", label: "Amazon 產品", shortLabel: "Amazon", group: "commerce" },
   { value: "walmart", label: "Walmart 產品", shortLabel: "Walmart", group: "commerce" },
+  { value: "flight", label: "優惠機票", shortLabel: "航班", group: "commerce" },
   { value: "flyer", label: "Flyers 傳單", shortLabel: "Flyers", group: "commerce" },
   { value: "event", label: "活動", shortLabel: "活動", group: "content" },
   { value: "feed_food", label: "資訊（餐廳/商店）", shortLabel: "餐廳/商店", group: "content" },

@@ -15,6 +15,12 @@ import type {
   Channel,
   DataSource,
   FeedItem,
+  FlightCachedExploreBundle,
+  FlightPostDraftItem,
+  FlightProvider,
+  FlightQuotaStatus,
+  FlightSearchRequest,
+  FlightSearchResponse,
   FlippFlyer,
   FlippFlyerItem,
   LinkPreviewData,
@@ -1114,6 +1120,62 @@ export const api = {
   }) =>
     request<{ ok: boolean; draft: PostComposeDraft; model: string }>(
       "/api/walmart/generate-roundup",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  // Real-Time Flights (SerpApi Google Flights + Optional HasData Backup)
+  getFlightQuota: (options?: { force?: boolean }) =>
+    request<{ ok: boolean; quota: FlightQuotaStatus }>(
+      options?.force ? "/api/flights/quota?force=1" : "/api/flights/quota"
+    ),
+  getFlightCachedExplore: (origin?: string) =>
+    request<FlightCachedExploreBundle>(
+      origin ? `/api/flights/cached?origin=${encodeURIComponent(origin)}` : "/api/flights/cached"
+    ),
+  searchFlights: (payload: FlightSearchRequest) =>
+    request<FlightSearchResponse>("/api/flights/search", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 40_000,
+    }),
+  saveFlightCredentials: (payload: { provider: FlightProvider; apiKey: string }) =>
+    request<{
+      ok: boolean;
+      provider: FlightProvider;
+      cleared?: boolean;
+      quota?: FlightQuotaStatus;
+      error?: string;
+    }>("/api/flights/credentials", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  generateFlightPost: (payload: {
+    item: FlightPostDraftItem;
+    channelId?: string | null;
+    customInstruction?: string;
+    styleProfileId?: string | null;
+  }) =>
+    request<{
+      ok: boolean;
+      content: string;
+      draft: PostComposeDraft;
+      model: string;
+      styleProfileName?: string | null;
+    }>("/api/flights/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  generateFlightRoundup: (payload: {
+    items: FlightPostDraftItem[];
+    channelId?: string | null;
+    customInstruction?: string;
+    styleProfileId?: string | null;
+  }) =>
+    request<{ ok: boolean; draft: PostComposeDraft; model: string }>(
+      "/api/flights/generate-roundup",
       {
         method: "POST",
         body: JSON.stringify(payload),

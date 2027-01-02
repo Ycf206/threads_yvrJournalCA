@@ -19,6 +19,8 @@ import {
   type Channel,
   type DataSource,
   type FeedItem,
+  type FlightPostDraftItem,
+  type FlightSearchRequest,
   type FlippFlyerItem,
   type FrequencyMinutes,
   type GlobalPostStyleConfig,
@@ -101,12 +103,22 @@ import {
 import {
   buildFinalThreadsContent,
   generateAmazonPostWithGemini,
+  generateFlightPostWithGemini,
   generateFlyerPostWithGemini,
   generateThreadsPostWithGemini,
   generateWalmartPostWithGemini,
   testGeminiConnection,
   type GeminiReferenceImage,
 } from "./services/gemini";
+import {
+  getCachedExploreBundle,
+  getEffectiveFlightApiKey,
+  getFlightQuotaStatus,
+  pruneExpiredFlightCache,
+  runDailyFlightExploreWarmup,
+  saveFlightApiKey,
+  searchFlights,
+} from "./services/flights";
 import { fetchWalmartClearance, fetchWalmartRollback } from "./services/walmart";
 import {
   deleteManagedR2Image,
@@ -461,7 +473,11 @@ async function buildSystemStatusFromData(
   sources: QuotaSourceRow[],
   publishedPostsCount: number
 ): Promise<SystemStatus> {
-  const tokenInfo = await getEffectiveThreadsToken(db, env, settings);
+  const [tokenInfo, serpKeyInfo, hasDataKeyInfo] = await Promise.all([
+    getEffectiveThreadsToken(db, env, settings),
+    getEffectiveFlightApiKey(db, env, "serpapi", settings),
+    getEffectiveFlightApiKey(db, env, "hasdata", settings),
+  ]);
   const quota = computeQuotaFromData(settings, sources);
 
   let daysRemaining: number | null = null;
@@ -494,6 +510,9 @@ async function buildSystemStatusFromData(
       lastSuccessAt: settings.amazon_creators_last_success_at,
     }),
     walmartDefaultMinDiscount: settings.walmart_default_min_discount,
+    flightDefaultOrigin: settings.flight_default_origin,
+    flightDailyWarmupMode: settings.flight_daily_warmup_mode,
+    flightCacheTtlMinutes: settings.flight_cache_ttl_minutes,
     productHistoryRetentionDays: settings.product_history_retention_days,
     autoRefreshThreadsToken: settings.auto_refresh_threads_token,
     maxSourcesPerCron: settings.max_sources_per_cron,
@@ -516,6 +535,10 @@ async function buildSystemStatusFromData(
           env.AMAZON_PARTNER_TAG?.trim()
       ),
       amazonPartnerTag: env.AMAZON_PARTNER_TAG?.trim() || null,
+      serpapiConfigured: Boolean(serpKeyInfo.key),
+      serpapiSource: serpKeyInfo.source,
+      hasdataConfigured: Boolean(hasDataKeyInfo.key),
+      hasdataSource: hasDataKeyInfo.source,
     },
     threadsToken: {
       source: tokenInfo.source,
@@ -820,6 +843,9 @@ app.put("/api/settings", async (c) => {
     amazonSearchDefaultMinDiscount: number;
     amazonCreatorsEnabled: boolean;
     walmartDefaultMinDiscount: number;
+    flightDefaultOrigin: string;
+    flightDailyWarmupMode: string;
+    flightCacheTtlMinutes: number;
     productHistoryRetentionDays: number;
     autoRefreshThreadsToken: boolean;
     maxSourcesPerCron: number;
@@ -928,6 +954,23 @@ app.put("/api/settings", async (c) => {
       Math.min(WALMART_MIN_DISCOUNT_MAX, Math.round(body.walmartDefaultMinDiscount))
     );
     updates.push(["walmart_default_min_discount", String(normalized)]);
+  }
+  if (typeof body.flightDefaultOrigin === "string") {
+    const normOrigin = body.flightDefaultOrigin.trim().toUpperCase() === "YXX" ? "YXX" : "YVR";
+    updates.push(["flight_default_origin", normOrigin]);
+  }
+  if (
+    typeof body.flightDailyWarmupMode === "string" &&
+    ["off", "round_trip", "both"].includes(body.flightDailyWarmupMode.trim())
+  ) {
+    updates.push(["flight_daily_warmup_mode", body.flightDailyWarmupMode.trim()]);
+  }
+  if (
+    typeof body.flightCacheTtlMinutes === "number" &&
+    Number.isFinite(body.flightCacheTtlMinutes)
+  ) {
+    const normalized = Math.max(30, Math.min(720, Math.round(body.flightCacheTtlMinutes)));
+    updates.push(["flight_cache_ttl_minutes", String(normalized)]);
   }
   if (
     typeof body.productHistoryRetentionDays === "number" &&
@@ -3730,6 +3773,256 @@ app.post("/api/walmart/generate-roundup", async (c) => {
 });
 
 // ========================
+// Real-Time Flights (/api/flights/*) — SerpApi Google Flights + Optional HasData Backup
+// ========================
+
+app.get("/api/flights/quota", async (c) => {
+  const force = c.req.query("force") === "1" || c.req.query("force") === "true";
+  const quota = await getFlightQuotaStatus(c.env.DB, c.env, { forceAccountRefresh: force });
+  return c.json({ ok: true, quota });
+});
+
+app.get("/api/flights/cached", async (c) => {
+  const origin = c.req.query("origin")?.trim() || undefined;
+  const bundle = await getCachedExploreBundle(c.env.DB, c.env, origin);
+  return c.json(bundle);
+});
+
+app.post("/api/flights/search", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as FlightSearchRequest | null;
+  if (!body || typeof body !== "object") {
+    return c.json({ error: "請提供有效的航班查詢參數" }, 400);
+  }
+  const result = await searchFlights(c.env.DB, c.env, body);
+  return c.json(result, result.ok ? 200 : 400);
+});
+
+app.put("/api/flights/credentials", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    provider?: string;
+    apiKey?: string;
+  } | null;
+  const provider = body?.provider === "hasdata" ? "hasdata" : "serpapi";
+  const apiKey = typeof body?.apiKey === "string" ? body.apiKey : "";
+  const saved = await saveFlightApiKey(c.env.DB, c.env, provider, apiKey);
+  if (!saved.ok) {
+    return c.json({ ok: false, error: saved.error || "API Key 儲存失敗" }, 400);
+  }
+  const quota = await getFlightQuotaStatus(c.env.DB, c.env, {
+    forceAccountRefresh: provider === "serpapi" && !saved.cleared,
+  });
+  return c.json({
+    ok: true,
+    provider,
+    cleared: Boolean(saved.cleared),
+    quota,
+  });
+});
+
+function formatFlightDurationZh(minutes: number | null | undefined): string | null {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) return null;
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  if (h <= 0) return `${m} 分鐘`;
+  if (m <= 0) return `${h} 小時`;
+  return `${h} 小時 ${m} 分`;
+}
+
+function formatFlightItemInfoBlock(item: FlightPostDraftItem): string {
+  const tripLabel = item.tripType === "one_way" ? "單程" : "來回";
+  const stopsLabel =
+    item.stops === null || item.stops === undefined
+      ? null
+      : item.stops === 0
+        ? "直飛（0 次轉機）"
+        : `轉機 ${item.stops} 次`;
+  const durLabel = formatFlightDurationZh(item.durationMinutes);
+  const dateLabel =
+    item.outboundDate && item.returnDate && item.tripType === "round_trip"
+      ? `${item.outboundDate} 去程 ～ ${item.returnDate} 回程`
+      : item.outboundDate || "近期彈性日期";
+
+  const lines: string[] = [
+    `航線：${item.originCode} → ${item.destinationLabel}${item.country ? `（${item.country}）` : ""}`,
+    `行程類型：${tripLabel}`,
+    `即時參考票價：${item.currency} $${item.price.toLocaleString("en-CA")}（Google Flights 即時查詢）`,
+    `日期：${dateLabel}`,
+  ];
+  if (item.airline) lines.push(`航空公司：${item.airline}`);
+  if (stopsLabel) lines.push(`轉機次數：${stopsLabel}`);
+  if (durLabel) lines.push(`飛行時間：約 ${durLabel}`);
+  if (item.travelClass) lines.push(`艙等：${item.travelClass}`);
+  if (item.priceInsights?.typicalPriceRange) {
+    const [low, high] = item.priceInsights.typicalPriceRange;
+    const levelZh =
+      item.priceInsights.priceLevel === "low"
+        ? "低於平常價格（划算）"
+        : item.priceInsights.priceLevel === "high"
+          ? "高於平常價格"
+          : "接近平常價格";
+    lines.push(
+      `Google Flights 歷史均價參考：${levelZh}（平常區間 ${item.currency} $${low.toLocaleString("en-CA")} – $${high.toLocaleString("en-CA")}）`
+    );
+  }
+  if (item.extraDetails?.trim()) {
+    lines.push(`補充細節：${item.extraDetails.trim()}`);
+  }
+  return lines.join("\n");
+}
+
+app.post("/api/flights/generate", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    item?: FlightPostDraftItem;
+    channelId?: string | null;
+    customInstruction?: string;
+    styleProfileId?: string | null;
+  } | null;
+
+  const item = body?.item;
+  if (!item || !item.originCode || !item.destinationLabel || !item.price) {
+    return c.json({ error: "缺少必要的航班資訊，無法生成帖文" }, 400);
+  }
+
+  let channel: Channel | null = null;
+  if (body?.channelId) {
+    channel = await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
+      .bind(body.channelId)
+      .first<Channel>();
+  }
+  if (!channel) {
+    channel = await c.env.DB.prepare(
+      `SELECT * FROM channels
+       WHERE lower(slug) IN ('travel', 'flight') OR name LIKE '%旅遊%' OR name LIKE '%機票%'
+       ORDER BY sort_order ASC LIMIT 1`
+    ).first<Channel>();
+  }
+
+  const tripLabel = item.tripType === "one_way" ? "單程" : "來回";
+  const routeTitle = `${item.originCode} → ${item.destinationLabel} ${tripLabel} ${item.currency} $${item.price}`;
+  const flightInfo = formatFlightItemInfoBlock(item);
+
+  try {
+    const generated = await generateFlightPostWithGemini(c.env.DB, c.env, {
+      routeTitle,
+      flightInfo,
+      bookingUrl: item.googleFlightsUrl,
+      channel,
+      customInstruction: body?.customInstruction?.trim() || undefined,
+      styleProfileId: body?.styleProfileId ?? null,
+    });
+
+    const draft: PostComposeDraft = {
+      feed_item_id: null,
+      feed_title: routeTitle,
+      channel_id: channel?.id ?? null,
+      content: generated.content,
+      media_type: "TEXT",
+      image_url: null,
+      topic_tag: channel?.default_topic_tag || DEFAULT_TOPIC_TAG,
+      source_url: item.googleFlightsUrl || null,
+      include_source_url: Boolean(item.googleFlightsUrl),
+    };
+
+    return c.json({
+      ok: true,
+      content: generated.content,
+      draft,
+      model: generated.model,
+      styleProfileName: generated.styleProfileName ?? null,
+    });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+app.post("/api/flights/generate-roundup", async (c) => {
+  const body = (await c.req.json().catch(() => null)) as {
+    items?: FlightPostDraftItem[];
+    channelId?: string | null;
+    customInstruction?: string;
+    styleProfileId?: string | null;
+  } | null;
+
+  const items = Array.isArray(body?.items) ? body.items.slice(0, 8) : [];
+  if (items.length < 2) {
+    return c.json({ error: "請至少勾選 2 筆優惠航班以生成合輯帖文" }, 400);
+  }
+
+  let channel: Channel | null = null;
+  if (body?.channelId) {
+    channel = await c.env.DB.prepare(`SELECT * FROM channels WHERE id = ?`)
+      .bind(body.channelId)
+      .first<Channel>();
+  }
+  if (!channel) {
+    channel = await c.env.DB.prepare(
+      `SELECT * FROM channels
+       WHERE lower(slug) IN ('travel', 'flight') OR name LIKE '%旅遊%' OR name LIKE '%機票%'
+       ORDER BY sort_order ASC LIMIT 1`
+    ).first<Channel>();
+  }
+
+  const originCode = items[0]?.originCode || "YVR";
+  const roundupBlocks = items.map((it, idx) => `【航線 ${idx + 1}】\n${formatFlightItemInfoBlock(it)}`);
+  const instructionParts = [
+    `這是「${originCode} 出發精選 ${items.length} 條優惠機票合輯」，請用精簡清楚的條列整理每一條航線（目的地、單程/來回、票價 CAD、日期與航空／直飛資訊），並在開頭寫一句吸引溫哥華讀者的引言。`,
+    "請勿在正文中附上網址連結（系統會自動將各航線查詢連結整理至首則留言）。",
+  ];
+  if (body?.customInstruction?.trim()) {
+    instructionParts.push(body.customInstruction.trim());
+  }
+
+  try {
+    const generated = await generateFlightPostWithGemini(c.env.DB, c.env, {
+      routeTitle: `${originCode} 出發精選 ${items.length} 條優惠機票合輯`,
+      flightInfo: roundupBlocks.join("\n\n"),
+      channel,
+      customInstruction: instructionParts.join("\n"),
+      styleProfileId: body?.styleProfileId ?? null,
+    });
+
+    // Pack Google Flights links cleanly into thread replies (<= 480 chars each)
+    const replyBlocks: string[] = [];
+    let currentReply = "✈️ 各航線 Google Flights 即時查詢連結：";
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it.googleFlightsUrl) continue;
+      const line = `\n${i + 1}. ${it.originCode}→${it.destinationLabel} ($${it.price} ${it.currency}): ${it.googleFlightsUrl}`;
+      if (currentReply.length + line.length > 480) {
+        replyBlocks.push(currentReply);
+        currentReply = line.trimStart();
+      } else {
+        currentReply += line;
+      }
+    }
+    if (currentReply && currentReply !== "✈️ 各航線 Google Flights 即時查詢連結：") {
+      replyBlocks.push(currentReply);
+    }
+
+    const draft: PostComposeDraft = {
+      feed_item_id: null,
+      feed_title: `${originCode} 出發精選 ${items.length} 條優惠機票合輯`,
+      channel_id: channel?.id ?? null,
+      content: generated.content,
+      media_type: "TEXT",
+      image_url: null,
+      thread_replies: replyBlocks.length > 0 ? replyBlocks : null,
+      topic_tag: channel?.default_topic_tag || DEFAULT_TOPIC_TAG,
+      source_url: items[0]?.googleFlightsUrl || null,
+      include_source_url: false,
+    };
+
+    return c.json({
+      ok: true,
+      draft,
+      model: generated.model,
+    });
+  } catch (err) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+});
+
+// ========================
 // Tab 4: Flipp Vancouver Flyers (/api/flyers) — Daily 1x sync for stores updated today
 // ========================
 
@@ -4685,16 +4978,33 @@ async function handleDailyMaintenance(env: WorkerEnv): Promise<void> {
     }
   }
 
-  // 1.65 Prune expired Amazon search cache rows & old publish idempotency locks (>7 days)
+  // 1.65 Prune expired Amazon search cache rows, flight cache/usage, & old publish idempotency locks (>7 days)
   try {
     await pruneExpiredAmazonSearchCache(env.DB);
   } catch {
     // Non-critical cache cleanup
   }
   try {
+    await pruneExpiredFlightCache(env.DB);
+  } catch {
+    // Non-critical flight cache cleanup
+  }
+  try {
     await pruneExpiredPublishIdempotency(env.DB, 7);
   } catch {
     // Non-critical idempotency cleanup
+  }
+
+  // 1.68 Optional daily 1x–2x YVR Google Travel Explore warmup (respects flight_daily_warmup_mode & quota reserve)
+  try {
+    await runDailyFlightExploreWarmup(env.DB, env);
+  } catch (err) {
+    await writeLog(
+      env.DB,
+      "warn",
+      "crawler",
+      `每日航班全域預熱失敗：${err instanceof Error ? err.message : String(err)}`
+    );
   }
 
   // 2. Prune expired system logs & snapshots > 90 days

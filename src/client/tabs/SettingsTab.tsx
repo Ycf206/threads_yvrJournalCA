@@ -26,6 +26,7 @@ import {
   Loader2,
   Newspaper,
   Palette,
+  Plane,
   Plus,
   RefreshCw,
   Rss,
@@ -44,6 +45,7 @@ import {
   AMAZON_CREATORS_SEARCH_CATEGORIES,
   AMAZON_SEARCH_MIN_DISCOUNT_MAX,
   FEED_RETENTION_PAST_DAYS_MAX,
+  FLIGHT_ORIGIN_PRESETS,
   GEMINI_MODELS,
   PRODUCT_HISTORY_RETENTION_MAX_DAYS,
   THINKING_LEVEL_LABELS,
@@ -52,6 +54,8 @@ import {
   type AmazonCreatorsRuntimeState,
   type Channel,
   type DataSource,
+  type FlightOriginAirport,
+  type FlightWarmupMode,
   type GlobalPostStyleConfig,
   type PostStyleProfile,
   type SystemStatus,
@@ -70,7 +74,7 @@ const SourcesTab = lazy(() =>
   import("./SourcesTab").then((m) => ({ default: m.SourcesTab }))
 );
 
-export type SettingsSubTab = "system" | "styles" | "feed" | "amazon" | "walmart";
+export type SettingsSubTab = "system" | "styles" | "feed" | "amazon" | "walmart" | "flights";
 
 const LOG_RETENTION_OPTIONS = [1, 3];
 
@@ -94,6 +98,7 @@ const SUB_TABS: Array<{
   { id: "feed", label: "資訊", icon: <Newspaper className="h-3.5 w-3.5" /> },
   { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-3.5 w-3.5" /> },
   { id: "walmart", label: "Walmart", icon: <Store className="h-3.5 w-3.5" /> },
+  { id: "flights", label: "航班", icon: <Plane className="h-3.5 w-3.5" /> },
 ];
 
 interface SettingsTabProps {
@@ -254,6 +259,19 @@ export const SettingsTab = memo(function SettingsTab({
         <WalmartSettingsPanel
           status={status}
           onRefresh={onRefresh}
+          markAutoSave={markAutoSave}
+          notify={notify}
+        />
+      )}
+
+      {/* Sub-tab 7: 航班 */}
+      {activeSubTab === "flights" && (
+        <FlightSettingsPanel
+          status={status}
+          onRefresh={async () => {
+            await onRefresh();
+            onDataMutated();
+          }}
           markAutoSave={markAutoSave}
           notify={notify}
         />
@@ -1590,6 +1608,287 @@ function WalmartSettingsPanel({
             />
             <span className="font-medium text-slate-600">%</span>
           </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Sub-tab 7: 航班設定 (SerpApi / HasData + 預熱與快取)                           */
+/* -------------------------------------------------------------------------- */
+
+function FlightSettingsPanel({
+  status,
+  onRefresh,
+  markAutoSave,
+  notify,
+}: {
+  status: SystemStatus;
+  onRefresh: () => Promise<void>;
+  markAutoSave: (state: "idle" | "saving" | "saved") => void;
+  notify: (type: "success" | "error" | "info", text: string) => void;
+}) {
+  const [serpKeyInput, setSerpKeyInput] = useState("");
+  const [hasDataKeyInput, setHasDataKeyInput] = useState("");
+  const [savingSerp, setSavingSerp] = useState(false);
+  const [savingHasData, setSavingHasData] = useState(false);
+
+  const [defaultOrigin, setDefaultOrigin] = useState<FlightOriginAirport>(
+    status.flightDefaultOrigin
+  );
+  const [warmupMode, setWarmupMode] = useState<FlightWarmupMode>(status.flightDailyWarmupMode);
+  const [cacheTtlMinutes, setCacheTtlMinutes] = useState<number>(status.flightCacheTtlMinutes);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+
+  useEffect(() => {
+    setDefaultOrigin(status.flightDefaultOrigin);
+    setWarmupMode(status.flightDailyWarmupMode);
+    setCacheTtlMinutes(status.flightCacheTtlMinutes);
+  }, [
+    status.flightDefaultOrigin,
+    status.flightDailyWarmupMode,
+    status.flightCacheTtlMinutes,
+  ]);
+
+  async function handleSaveCredential(provider: "serpapi" | "hasdata", keyVal: string) {
+    const isSerp = provider === "serpapi";
+    if (isSerp) setSavingSerp(true);
+    else setSavingHasData(true);
+
+    try {
+      const res = await api.saveFlightCredentials({ provider, apiKey: keyVal });
+      if (!res.ok) {
+        notify("error", res.error || "API Key 驗證或儲存失敗");
+        return;
+      }
+      if (isSerp) setSerpKeyInput("");
+      else setHasDataKeyInput("");
+      await onRefresh();
+      if (res.cleared) {
+        notify("info", `已清除 ${isSerp ? "SerpApi" : "HasData"} 加密金鑰`);
+      } else if (isSerp && res.quota) {
+        notify(
+          "success",
+          `SerpApi 驗證成功並已加密儲存（本月剩餘 ${res.quota.serpapi.remainingThisMonth} / ${res.quota.serpapi.monthlyLimit} 次）`
+        );
+      } else {
+        notify("success", `已加密儲存 ${isSerp ? "SerpApi" : "HasData"} API Key`);
+      }
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "儲存失敗");
+    } finally {
+      if (isSerp) setSavingSerp(false);
+      else setSavingHasData(false);
+    }
+  }
+
+  async function saveFlightPrefs(patch: {
+    flightDefaultOrigin?: FlightOriginAirport;
+    flightDailyWarmupMode?: FlightWarmupMode;
+    flightCacheTtlMinutes?: number;
+  }) {
+    setSavingPrefs(true);
+    markAutoSave("saving");
+    try {
+      await api.updateSettings(patch);
+      await onRefresh();
+      markAutoSave("saved");
+    } catch (err) {
+      markAutoSave("idle");
+      notify("error", err instanceof Error ? err.message : "儲存航班設定失敗");
+    } finally {
+      setSavingPrefs(false);
+    }
+  }
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* Left Column: Encrypted API Keys */}
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100">
+        <div className="flex items-center justify-between gap-2 px-4 py-3.5">
+          <div className="flex items-center gap-2">
+            <div className="rounded-lg bg-sky-50 p-1.5 text-sky-600">
+              <KeyRound className="h-4 w-4" />
+            </div>
+            <h3 className="text-sm font-semibold text-slate-900">即時航班 API 金鑰</h3>
+          </div>
+          <SecretBadge ok={status.secrets.serpapiConfigured} />
+        </div>
+
+        {/* SerpApi Primary Key */}
+        <div className="space-y-2.5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div>
+              <div className="text-xs font-semibold text-slate-900">
+                SerpApi API Key（主引擎 · 每月 250 次免費）
+              </div>
+              <div className="text-[11px] text-slate-500">
+                狀態：
+                {status.secrets.serpapiConfigured
+                  ? status.secrets.serpapiSource === "d1_encrypted"
+                    ? "已加密儲存於系統"
+                    : "使用 Cloudflare Worker Secret"
+                  : "尚未設定（免信用卡註冊 serpapi.com）"}
+              </div>
+            </div>
+            {status.secrets.serpapiSource === "d1_encrypted" && (
+              <button
+                type="button"
+                disabled={savingSerp}
+                onClick={() => void handleSaveCredential("serpapi", "")}
+                className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+              >
+                清除金鑰
+              </button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={serpKeyInput}
+              onChange={(e) => setSerpKeyInput(e.target.value)}
+              placeholder={
+                status.secrets.serpapiConfigured
+                  ? "輸入新的 SerpApi Key 以覆蓋更新..."
+                  : "貼上 SerpApi Private API Key..."
+              }
+              className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={savingSerp || !serpKeyInput.trim()}
+              onClick={() => void handleSaveCredential("serpapi", serpKeyInput)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-45"
+            >
+              {savingSerp ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              <span>驗證儲存</span>
+            </button>
+          </div>
+        </div>
+
+        {/* HasData Optional Backup Key */}
+        <div className="space-y-2.5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+                <span>HasData API Key（選填備援 · 每月約 66 次）</span>
+                <SecretBadge ok={status.secrets.hasdataConfigured} />
+              </div>
+              <div className="text-[11px] text-slate-500">
+                SerpApi 額度用盡時，指定日期單程／來回會自動切換至 HasData 繼續即時查詢
+              </div>
+            </div>
+            {status.secrets.hasdataSource === "d1_encrypted" && (
+              <button
+                type="button"
+                disabled={savingHasData}
+                onClick={() => void handleSaveCredential("hasdata", "")}
+                className="rounded-lg border border-rose-200 px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+              >
+                清除金鑰
+              </button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="password"
+              value={hasDataKeyInput}
+              onChange={(e) => setHasDataKeyInput(e.target.value)}
+              placeholder={
+                status.secrets.hasdataConfigured
+                  ? "輸入新的 HasData Key 以覆蓋更新..."
+                  : "貼上 HasData API Key（選填）..."
+              }
+              className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-base sm:text-xs text-slate-800 focus:border-slate-900 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={savingHasData || !hasDataKeyInput.trim()}
+              onClick={() => void handleSaveCredential("hasdata", hasDataKeyInput)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-45"
+            >
+              {savingHasData ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Check className="h-3.5 w-3.5" />}
+              <span>儲存備援</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Right Column: Origin, Daily Warmup & Cache TTL */}
+      <section className="rounded-2xl border border-slate-200 bg-white shadow-xs divide-y divide-slate-100">
+        <div className="flex items-center gap-2 px-4 py-3.5">
+          <div className="rounded-lg bg-sky-50 p-1.5 text-sky-600">
+            <Plane className="h-4 w-4" />
+          </div>
+          <h3 className="text-sm font-semibold text-slate-900">預設出發地與額度保護策略</h3>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="text-xs font-semibold text-slate-800">預設出發機場</div>
+          <select
+            disabled={savingPrefs}
+            value={defaultOrigin}
+            onChange={(e) => {
+              const val = e.target.value as FlightOriginAirport;
+              setDefaultOrigin(val);
+              void saveFlightPrefs({ flightDefaultOrigin: val });
+            }}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+          >
+            {FLIGHT_ORIGIN_PRESETS.map((p) => (
+              <option key={p.code} value={p.code}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+          <div>
+            <div className="text-xs font-semibold text-slate-800">每日自動預熱（全域探索）</div>
+            <div className="text-[11px] text-slate-500">
+              併入每日 09:00 UTC 排程（不增 Cron），剩餘額度 ≤ 20 次自動暫停保護
+            </div>
+          </div>
+          <select
+            disabled={savingPrefs}
+            value={warmupMode}
+            onChange={(e) => {
+              const val = e.target.value as FlightWarmupMode;
+              setWarmupMode(val);
+              void saveFlightPrefs({ flightDailyWarmupMode: val });
+            }}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+          >
+            <option value="off">關閉（0 次/日，全手動）</option>
+            <option value="round_trip">僅預熱來回全域（1 次/日 · 月耗 31 次）</option>
+            <option value="both">預熱來回＋單程（2 次/日 · 月耗 62 次）</option>
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+          <div>
+            <div className="text-xs font-semibold text-slate-800">D1 查詢快取有效期</div>
+            <div className="text-[11px] text-slate-500">
+              同條件重複切換檢視直接讀快取（0 次額度消耗），仍可隨時按重整強制即時更新
+            </div>
+          </div>
+          <select
+            disabled={savingPrefs}
+            value={cacheTtlMinutes}
+            onChange={(e) => {
+              const val = Number(e.target.value);
+              setCacheTtlMinutes(val);
+              void saveFlightPrefs({ flightCacheTtlMinutes: val });
+            }}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 focus:border-slate-900 focus:outline-none disabled:opacity-50"
+          >
+            <option value={60}>60 分鐘（1 小時）</option>
+            <option value={120}>120 分鐘（2 小時 · 預設）</option>
+            <option value={240}>240 分鐘（4 小時）</option>
+            <option value={360}>360 分鐘（6 小時）</option>
+          </select>
         </div>
       </section>
     </div>

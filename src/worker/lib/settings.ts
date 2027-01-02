@@ -8,6 +8,8 @@ import {
   sanitizeGlobalPostStyle,
   sanitizePostStyleProfiles,
   type AmazonCaSearchIndex,
+  type FlightOriginAirport,
+  type FlightWarmupMode,
   type GlobalPostStyleConfig,
   type PostStyleProfile,
   type ThinkingLevel,
@@ -35,6 +37,11 @@ export interface SettingsMap {
   amazon_creators_last_error: string | null;
   amazon_creators_last_success_at: string | null;
   walmart_default_min_discount: number;
+  flight_default_origin: FlightOriginAirport;
+  flight_daily_warmup_mode: FlightWarmupMode;
+  flight_cache_ttl_minutes: number;
+  flight_serpapi_key_encrypted: string | null;
+  flight_hasdata_key_encrypted: string | null;
   product_history_retention_days: number;
   auto_refresh_threads_token: boolean;
   max_sources_per_cron: number;
@@ -172,6 +179,20 @@ export function parseSettingsRows(
       if (!Number.isFinite(n)) return DEFAULT_WALMART_MIN_DISCOUNT;
       return Math.max(0, Math.min(WALMART_MIN_DISCOUNT_MAX, n));
     })(),
+    flight_default_origin:
+      raw.get("flight_default_origin")?.trim().toUpperCase() === "YXX" ? "YXX" : "YVR",
+    flight_daily_warmup_mode: (() => {
+      const mode = raw.get("flight_daily_warmup_mode")?.trim();
+      if (mode === "off" || mode === "round_trip" || mode === "both") return mode;
+      return "round_trip";
+    })(),
+    flight_cache_ttl_minutes: (() => {
+      const n = Math.round(Number(raw.get("flight_cache_ttl_minutes") ?? "120"));
+      if (!Number.isFinite(n)) return 120;
+      return Math.max(30, Math.min(720, n));
+    })(),
+    flight_serpapi_key_encrypted: raw.get("flight_serpapi_key_encrypted")?.trim() || null,
+    flight_hasdata_key_encrypted: raw.get("flight_hasdata_key_encrypted")?.trim() || null,
     product_history_retention_days: (() => {
       const rawVal =
         raw.get("product_history_retention_days") ??

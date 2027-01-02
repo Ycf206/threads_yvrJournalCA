@@ -845,6 +845,269 @@ export interface WalmartClearanceResponse {
   sourceUrl: string;
 }
 
+// ========================
+// Real-Time Flights (SerpApi Google Flights + Optional HasData Backup)
+// ========================
+
+export type FlightSearchMode = "explore" | "one_way" | "round_trip" | "calendar";
+export type FlightTripType = "round_trip" | "one_way";
+export type FlightWarmupMode = "off" | "round_trip" | "both";
+export type FlightProvider = "serpapi" | "hasdata";
+export type FlightOriginAirport = "YVR" | "YXX";
+export type FlightTravelClass = 1 | 2 | 3 | 4; // 1 Economy, 2 Premium Economy, 3 Business, 4 First
+export type FlightStopsFilter = 0 | 1 | 2 | 3; // 0 Any, 1 Nonstop, 2 <=1 stop, 3 <=2 stops
+export type FlightExploreDuration = 1 | 2 | 3; // 1 Weekend, 2 1 week, 3 2 weeks
+
+export const FLIGHT_SERPAPI_FREE_MONTHLY_LIMIT = 250;
+export const FLIGHT_HASDATA_FREE_MONTHLY_CREDITS = 1000;
+export const FLIGHT_HASDATA_CREDITS_PER_SEARCH = 15;
+
+export const FLIGHT_ORIGIN_PRESETS: ReadonlyArray<{ code: FlightOriginAirport; label: string }> = [
+  { code: "YVR", label: "溫哥華 (YVR)" },
+  { code: "YXX", label: "亞博斯福 (YXX)" },
+];
+
+export const FLIGHT_EXPLORE_REGION_PRESETS: ReadonlyArray<{
+  id: string;
+  label: string;
+  kgmid: string | null;
+}> = [
+  { id: "global", label: "全球", kgmid: null },
+  { id: "asia", label: "亞洲", kgmid: "/m/0j0k" },
+  { id: "japan", label: "日本", kgmid: "/m/03_3d" },
+  { id: "taiwan", label: "台灣", kgmid: "/m/06f32" },
+  { id: "europe", label: "歐洲", kgmid: "/m/02j9z" },
+  { id: "usa", label: "美國", kgmid: "/m/09c7w0" },
+  { id: "canada", label: "加拿大", kgmid: "/m/0d060g" },
+  { id: "mexico", label: "墨西哥", kgmid: "/m/0b90_r" },
+];
+
+export const FLIGHT_POPULAR_DESTINATIONS: ReadonlyArray<{
+  code: string;
+  city: string;
+  region: string;
+}> = [
+  { code: "TYO", city: "東京", region: "亞洲" },
+  { code: "KIX", city: "大阪", region: "亞洲" },
+  { code: "TPE", city: "台北", region: "亞洲" },
+  { code: "HKG", city: "香港", region: "亞洲" },
+  { code: "ICN", city: "首爾", region: "亞洲" },
+  { code: "SIN", city: "新加坡", region: "亞洲" },
+  { code: "BKK", city: "曼谷", region: "亞洲" },
+  { code: "YYZ", city: "多倫多", region: "美加" },
+  { code: "YYC", city: "卡加利", region: "美加" },
+  { code: "YUL", city: "蒙特婁", region: "美加" },
+  { code: "LAX", city: "洛杉磯", region: "美加" },
+  { code: "SFO", city: "舊金山", region: "美加" },
+  { code: "LAS", city: "拉斯維加斯", region: "美加" },
+  { code: "HNL", city: "檀香山", region: "美加" },
+  { code: "CUN", city: "坎昆", region: "拉美" },
+  { code: "LHR", city: "倫敦", region: "歐洲" },
+  { code: "CDG", city: "巴黎", region: "歐洲" },
+];
+
+export interface FlightPriceInsights {
+  lowestPrice: number | null;
+  priceLevel: "low" | "typical" | "high" | null;
+  typicalPriceRange: [number, number] | null;
+}
+
+export interface FlightExploreDestination {
+  id: string;
+  originCode: string;
+  destinationCode: string | null;
+  destinationId: string | null;
+  cityName: string;
+  country: string | null;
+  thumbnail: string | null;
+  tripType: FlightTripType;
+  startDate: string | null;
+  endDate: string | null;
+  price: number;
+  currency: string;
+  flightDurationMinutes: number | null;
+  stops: number | null;
+  airline: string | null;
+  airlineCode: string | null;
+  hotelPrice: number | null;
+  googleFlightsUrl: string;
+}
+
+export interface FlightOfferLayover {
+  id: string;
+  name: string;
+  duration: number;
+  overnight?: boolean;
+}
+
+export interface FlightOfferLeg {
+  departureAirportCode: string;
+  departureAirportName: string;
+  departureTime: string;
+  arrivalAirportCode: string;
+  arrivalAirportName: string;
+  arrivalTime: string;
+  durationMinutes: number;
+  airline: string;
+  airlineLogo: string | null;
+  flightNumber: string | null;
+  travelClass: string | null;
+  overnight?: boolean;
+}
+
+export interface FlightOffer {
+  id: string;
+  originCode: string;
+  destinationCode: string;
+  tripType: FlightTripType;
+  outboundDate: string;
+  returnDate: string | null;
+  price: number;
+  currency: string;
+  airlines: string[];
+  airlineLogo: string | null;
+  stops: number;
+  totalDurationMinutes: number | null;
+  departureTime: string | null;
+  arrivalTime: string | null;
+  legs: FlightOfferLeg[];
+  layovers: FlightOfferLayover[];
+  extensions: string[];
+  travelClass: string | null;
+  isBestFlight: boolean;
+  googleFlightsUrl: string;
+}
+
+export interface FlightCalendarEntry {
+  id: string;
+  originCode: string;
+  destinationCode: string;
+  tripType: FlightTripType;
+  outboundDate: string;
+  returnDate: string | null;
+  price: number;
+  currency: string;
+  isLowPrice: boolean;
+  googleFlightsUrl: string;
+}
+
+export interface FlightQuotaStatus {
+  serpapi: {
+    configured: boolean;
+    source: "d1_encrypted" | "env" | "missing";
+    planName: string | null;
+    accountStatus: string | null;
+    monthlyLimit: number;
+    usedThisMonth: number;
+    remainingThisMonth: number;
+    usedToday: number;
+    dailyMaxAverage: number;
+    dailySafeRemaining: number;
+    daysLeftInCycle: number;
+    renewalDate: string | null;
+    thisHourSearches: number | null;
+    hourlyLimit: number | null;
+    accountSyncedAt: string | null;
+    accountError: string | null;
+  };
+  hasdata: {
+    configured: boolean;
+    source: "d1_encrypted" | "env" | "missing";
+    monthlyCreditsLimit: number;
+    creditsPerSearch: number;
+    usedCreditsThisMonth: number;
+    remainingCreditsEstimated: number;
+    remainingSearchesEstimated: number;
+    usedSearchesToday: number;
+  };
+  combined: {
+    totalRemainingSearches: number;
+    warmupMode: FlightWarmupMode;
+    warmupDailyCost: number;
+    manualDailySafeBudget: number;
+    cacheTtlMinutes: number;
+    activeCacheCount: number;
+  };
+}
+
+export interface FlightSearchRequest {
+  mode: FlightSearchMode;
+  origin?: string;
+  destination?: string;
+  tripType?: FlightTripType;
+  outboundDate?: string;
+  returnDate?: string;
+  dateRangeStart?: string;
+  dateRangeEnd?: string;
+  roundTripDays?: number;
+  month?: number; // 0 = next 6 months, 1..12
+  travelDuration?: FlightExploreDuration;
+  arrivalAreaId?: string | null;
+  stops?: FlightStopsFilter;
+  travelClass?: FlightTravelClass;
+  maxPrice?: number | null;
+  force?: boolean;
+}
+
+export interface FlightSearchResponse {
+  ok: boolean;
+  mode: FlightSearchMode;
+  provider: FlightProvider | null;
+  cached: boolean;
+  stale?: boolean;
+  fetchedAt: string | null;
+  expiresAt: string | null;
+  googleFlightsUrl: string | null;
+  exploreItems?: FlightExploreDestination[];
+  offers?: FlightOffer[];
+  calendarEntries?: FlightCalendarEntry[];
+  priceInsights?: FlightPriceInsights | null;
+  quota: FlightQuotaStatus;
+  warning?: string | null;
+  error?: string | null;
+}
+
+export interface FlightCachedExploreBundle {
+  ok: boolean;
+  roundTrip: {
+    items: FlightExploreDestination[];
+    fetchedAt: string | null;
+    expiresAt: string | null;
+    stale: boolean;
+    googleFlightsUrl: string | null;
+  };
+  oneWay: {
+    items: FlightExploreDestination[];
+    fetchedAt: string | null;
+    expiresAt: string | null;
+    stale: boolean;
+    googleFlightsUrl: string | null;
+  };
+  quota: FlightQuotaStatus;
+}
+
+export interface FlightPostDraftItem {
+  id: string;
+  mode: FlightSearchMode;
+  originCode: string;
+  destinationCode: string | null;
+  destinationLabel: string;
+  country: string | null;
+  tripType: FlightTripType;
+  outboundDate: string | null;
+  returnDate: string | null;
+  price: number;
+  currency: string;
+  airline: string | null;
+  stops: number | null;
+  durationMinutes: number | null;
+  travelClass: string | null;
+  priceInsights?: FlightPriceInsights | null;
+  thumbnail: string | null;
+  googleFlightsUrl: string;
+  extraDetails?: string | null;
+}
+
 export interface SystemStatus {
   crawlerEnabled: boolean;
   eventClusterEnabled: boolean;
@@ -863,6 +1126,9 @@ export interface SystemStatus {
   amazonSearchDefaultMinDiscount: number;
   amazonCreators: AmazonCreatorsRuntimeState;
   walmartDefaultMinDiscount: number;
+  flightDefaultOrigin: FlightOriginAirport;
+  flightDailyWarmupMode: FlightWarmupMode;
+  flightCacheTtlMinutes: number;
   productHistoryRetentionDays: number;
   autoRefreshThreadsToken: boolean;
   maxSourcesPerCron: number;
@@ -879,6 +1145,10 @@ export interface SystemStatus {
     amazonCredentialSecretConfigured: boolean;
     amazonPartnerTagConfigured: boolean;
     amazonPartnerTag: string | null;
+    serpapiConfigured: boolean;
+    serpapiSource: "d1_encrypted" | "env" | "missing";
+    hasdataConfigured: boolean;
+    hasdataSource: "d1_encrypted" | "env" | "missing";
   };
   threadsToken: {
     source: "d1_refreshed" | "env_seed" | "missing";

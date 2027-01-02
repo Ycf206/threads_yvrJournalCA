@@ -14,4 +14,6 @@ export interface WorkerEnv extends Env {
   AMAZON_CREDENTIAL_ID?: string;
   AMAZON_CREDENTIAL_SECRET?: string;
   AMAZON_PARTNER_TAG?: string;
+  SERPAPI_API_KEY?: string;
+  HASDATA_API_KEY?: string;
 }

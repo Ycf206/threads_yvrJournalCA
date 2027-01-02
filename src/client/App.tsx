@@ -9,6 +9,7 @@ import {
   LogOut,
   Newspaper,
   Palette,
+  Plane,
   Plus,
   RefreshCw,
   Rss,
@@ -23,6 +24,7 @@ import type {
   AmazonDeal,
   Channel,
   DataSource,
+  FlightPostDraftItem,
   FlippFlyer,
   GlobalPostStyleConfig,
   Post,
@@ -51,6 +53,9 @@ const AmazonEditorModal = lazy(() =>
 const WalmartEditorModal = lazy(() =>
   import("./components/WalmartEditorModal").then((m) => ({ default: m.WalmartEditorModal }))
 );
+const FlightEditorModal = lazy(() =>
+  import("./components/FlightEditorModal").then((m) => ({ default: m.FlightEditorModal }))
+);
 const EventsTab = lazy(() =>
   import("./tabs/EventsTab").then((m) => ({ default: m.EventsTab }))
 );
@@ -59,6 +64,9 @@ const AmazonTab = lazy(() =>
 );
 const WalmartTab = lazy(() =>
   import("./tabs/WalmartTab").then((m) => ({ default: m.WalmartTab }))
+);
+const FlightsTab = lazy(() =>
+  import("./tabs/FlightsTab").then((m) => ({ default: m.FlightsTab }))
 );
 const FlyerTab = lazy(() =>
   import("./tabs/FlyerTab").then((m) => ({ default: m.FlyerTab }))
@@ -84,6 +92,7 @@ type TabId =
   | "events"
   | "amazon"
   | "walmart"
+  | "flights"
   | "flyer"
   | "posts"
   | "analytics"
@@ -131,6 +140,8 @@ export function App() {
   }>({ open: false, deal: null });
   const [activeWalmartItemForEditor, setActiveWalmartItemForEditor] =
     useState<WalmartClearanceItem | null>(null);
+  const [activeFlightItemForEditor, setActiveFlightItemForEditor] =
+    useState<FlightPostDraftItem | null>(null);
 
   // Toasts
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -248,6 +259,7 @@ export function App() {
         tabId === "events" ||
         tabId === "amazon" ||
         tabId === "walmart" ||
+        tabId === "flights" ||
         tabId === "flyer" ||
         tabId === "posts" ||
         tabId === "publish_history"
@@ -286,6 +298,7 @@ export function App() {
   }, []);
   const openAmazonSettings = useCallback(() => openSettingsSubTab("amazon"), [openSettingsSubTab]);
   const openWalmartSettings = useCallback(() => openSettingsSubTab("walmart"), [openSettingsSubTab]);
+  const openFlightSettings = useCallback(() => openSettingsSubTab("flights"), [openSettingsSubTab]);
   const openPostStyleSettings = useCallback(() => openSettingsSubTab("styles"), [openSettingsSubTab]);
 
   async function handleLogin(e: React.FormEvent) {
@@ -340,6 +353,10 @@ export function App() {
 
   const handleOpenWalmartEditor = useCallback((item: WalmartClearanceItem) => {
     setActiveWalmartItemForEditor(item);
+  }, []);
+
+  const handleOpenFlightEditor = useCallback((item: FlightPostDraftItem) => {
+    setActiveFlightItemForEditor(item);
   }, []);
 
   const handleOpenFlyerEditor = useCallback((flyer: FlippFlyer) => {
@@ -517,6 +534,7 @@ export function App() {
     { id: "events", label: "活動", icon: <CalendarDays className="h-4 w-4" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-4 w-4" /> },
     { id: "walmart", label: "Walmart", icon: <Store className="h-4 w-4" /> },
+    { id: "flights", label: "航班", icon: <Plane className="h-4 w-4" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-4 w-4" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-4 w-4" /> },
     { id: "analytics", label: "數據分析", icon: <BarChart3 className="h-4 w-4" /> },
@@ -539,6 +557,7 @@ export function App() {
     { id: "events", label: "活動", icon: <CalendarDays className="h-5 w-5" /> },
     { id: "amazon", label: "Amazon", icon: <ShoppingBag className="h-5 w-5" /> },
     { id: "walmart", label: "Walmart", icon: <Store className="h-5 w-5" /> },
+    { id: "flights", label: "航班", icon: <Plane className="h-5 w-5" /> },
     { id: "flyer", label: "Flyer", icon: <Tag className="h-5 w-5" /> },
     { id: "posts", label: "帖文", icon: <FileText className="h-5 w-5" /> },
     { id: "analytics", label: "數據", icon: <BarChart3 className="h-5 w-5" /> },
@@ -614,6 +633,15 @@ export function App() {
       keywords: "walmart clearance deals 優惠 清倉",
       icon: <Store className="h-4 w-4" />,
       onSelect: () => handleSelectTab("walmart"),
+    },
+    {
+      id: "tab-flights",
+      group: "前往分頁",
+      label: "航班機票專區",
+      hint: "溫哥華出發全域探索、低價月曆與即時票價",
+      keywords: "flight flights yvr 機票 航班 旅遊 serpapi",
+      icon: <Plane className="h-4 w-4" />,
+      onSelect: () => handleSelectTab("flights"),
     },
     {
       id: "tab-flyer",
@@ -935,6 +963,22 @@ export function App() {
                 </div>
               )}
 
+              {visitedTabs.has("flights") && (
+                <div className={activeTab === "flights" ? undefined : "hidden"}>
+                  <Suspense fallback={<TabSkeleton />}>
+                    <FlightsTab
+                      isActive={activeTab === "flights"}
+                      defaultOrigin={status.flightDefaultOrigin}
+                      refreshSignal={refreshSignal}
+                      onOpenFlightEditor={handleOpenFlightEditor}
+                      onOpenPostComposer={openPostComposer}
+                      onOpenSettings={openFlightSettings}
+                      notify={notify}
+                    />
+                  </Suspense>
+                </div>
+              )}
+
               {visitedTabs.has("flyer") && (
                 <div className={activeTab === "flyer" ? undefined : "hidden"}>
                   <Suspense fallback={<TabSkeleton />}>
@@ -1160,6 +1204,33 @@ export function App() {
             username={status.threadsToken.username ?? "yvr_journal.ca"}
             r2UploadsConfigured={status.secrets.r2UploadsConfigured}
             onClose={() => setActiveWalmartItemForEditor(null)}
+            onPublished={() => {
+              void loadBootstrap({ silent: true });
+              setRefreshSignal((s) => s + 1);
+            }}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
+      {activeFlightItemForEditor && status && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/45">
+              <div className="inline-flex items-center gap-2 rounded-2xl bg-white px-4 py-3 text-xs font-medium text-slate-700 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-600" />
+                載入航班帖文編輯器中...
+              </div>
+            </div>
+          }
+        >
+          <FlightEditorModal
+            key={activeFlightItemForEditor.id}
+            item={activeFlightItemForEditor}
+            channels={channels}
+            username={status.threadsToken.username ?? "yvr_journal.ca"}
+            r2UploadsConfigured={status.secrets.r2UploadsConfigured}
+            onClose={() => setActiveFlightItemForEditor(null)}
             onPublished={() => {
               void loadBootstrap({ silent: true });
               setRefreshSignal((s) => s + 1);
